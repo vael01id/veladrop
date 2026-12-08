@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path name="sync_drop" path="Sync/Drop/" />
+    <external-path name="external_root" path="." />
+    <external-files-path name="app_drop" path="." />
+    <cache-path name="cache" path="." />
+    <cache-path name="clip_sync" path="clip_sync/" />
+</paths>

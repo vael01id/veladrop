@@ -1,0 +1,35 @@
+# Dependencies & builds
+node_modules/
+dist/
+dist-electron/
+android/app/build/
+android/build/
+android/.kotlin/
+.gradle/
+local.properties
+*.apk
+*.aab
+*.iml
+.idea/
+captures/
+.cxx/
+
+# Secrets & local runtime state
+.env
+dev.token
+*.token
+server/devices.json
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+
+# Root test screenshots & media
+/*.png
+/*.jpg
+/*.jpeg
+/*.mp4
+desktop/test-*.png
+desktop/capture-*.png
+desktop/v*-*.png

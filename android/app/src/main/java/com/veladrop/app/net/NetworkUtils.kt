@@ -1,0 +1,453 @@
+package com.veladrop.app.net
+
+import android.content.ContentResolver
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.util.Size
+import android.webkit.MimeTypeMap
+import com.veladrop.app.data.VelaConfig
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+data class SmartDestination(
+    val file: File,
+    val folderLabel: String,
+    val isMedia: Boolean,
+    val category: String = "Others",
+)
+
+data class SmartDestinationPlan(
+    val dirPath: String,
+    val safeName: String,
+    val folderLabel: String,
+    val isMedia: Boolean,
+    val category: String,
+)
+
+object NetworkUtils {
+    private val IMAGE_EXTENSIONS = setOf(
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "svg", "ico", "avif", "tiff", "tif",
+        "arw", "dng", "cr2", "cr3", "nef", "raf", "orf", "rw2", "pef", "srw", "raw",
+    )
+    private val VIDEO_EXTENSIONS = setOf(
+        "mp4", "mov", "mkv", "webm", "avi", "m4v", "3gp", "flv", "wmv",
+        "mts", "m2ts", "ts", "mpg", "mpeg", "mxf",
+    )
+    private val AUDIO_EXTENSIONS = setOf(
+        "mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma",
+    )
+    private val DOCUMENT_EXTENSIONS = setOf(
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv",
+        "json", "xml", "rtf", "odt", "ods", "odp", "epub", "log", "yaml", "yml",
+    )
+    private val ARCHIVE_EXTENSIONS = setOf(
+        "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso",
+    )
+    private val APP_EXTENSIONS = setOf(
+        "apk", "apks", "xapk", "exe", "msi", "msix", "dmg", "deb", "rpm", "appimage",
+    )
+
+    fun sha256Hex(text: String): String = sha256HexBytes(text.toByteArray(Charsets.UTF_8))
+
+    fun sha256HexBytes(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun classifyFileCategory(filename: String, mime: String? = null): String {
+        val ext = filename.substringAfterLast('.', "").lowercase(Locale.US)
+        val m = mime?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+
+        return when {
+            ext in IMAGE_EXTENSIONS || m.startsWith("image/") -> "Images"
+            ext in VIDEO_EXTENSIONS || m.startsWith("video/") -> "Videos"
+            ext in AUDIO_EXTENSIONS || m.startsWith("audio/") -> "Audio"
+            ext in DOCUMENT_EXTENSIONS ||
+                m.startsWith("text/") ||
+                m == "application/pdf" ||
+                m == "application/msword" ||
+                m == "application/rtf" ||
+                m == "application/json" ||
+                m == "application/xml" ||
+                m.startsWith("application/vnd.openxmlformats-officedocument") ||
+                m.startsWith("application/vnd.ms-excel") ||
+                m.startsWith("application/vnd.ms-powerpoint") ||
+                m.startsWith("application/vnd.oasis.opendocument") -> "Documents"
+            ext in ARCHIVE_EXTENSIONS ||
+                m == "application/zip" ||
+                m == "application/x-zip-compressed" ||
+                m == "application/x-rar-compressed" ||
+                m == "application/vnd.rar" ||
+                m == "application/x-7z-compressed" ||
+                m == "application/x-tar" ||
+                m == "application/gzip" ||
+                m == "application/x-bzip2" ||
+                m == "application/x-xz" -> "Archives"
+            ext in APP_EXTENSIONS ||
+                m == "application/vnd.android.package-archive" ||
+                m == "application/x-msdownload" ||
+                m == "application/x-msi" -> "Apps"
+            else -> "Others"
+        }
+    }
+
+    fun isMediaFile(filename: String, mime: String?): Boolean {
+        val cat = classifyFileCategory(filename, mime)
+        return cat == "Images" || cat == "Videos"
+    }
+
+    private val EXCLUDED_LAN_IFACE_REGEX = Regex(
+        "^(tun|tap|rmnet|ccmni|pdp|ppp|wg|tailscale|v4-|dummy|lo)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ALLOWED_LAN_IFACE_REGEX = Regex(
+        "^(wlan|eth|ap|swlan)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isGenuineLanInterfaceName(ifaceName: String): Boolean {
+        val clean = ifaceName.trim()
+        if (clean.isEmpty()) return false
+        if (EXCLUDED_LAN_IFACE_REGEX.containsMatchIn(clean)) return false
+        return ALLOWED_LAN_IFACE_REGEX.containsMatchIn(clean)
+    }
+
+    fun detectLanIp(): String {
+        val candidates = mutableListOf<Pair<String, String>>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return ""
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase(Locale.US)
+                if (!isGenuineLanInterfaceName(name)) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (!isTailscaleIp(ip) && !ip.startsWith("169.254.")) {
+                            candidates += name to ip
+                        }
+                    }
+                }
+            }
+        }
+        return candidates.firstOrNull { it.first.startsWith("wlan") }?.second
+            ?: candidates.firstOrNull { it.first.startsWith("eth") }?.second
+            ?: candidates.firstOrNull { it.second.startsWith("192.168.") || it.second.startsWith("10.") }?.second
+            ?: candidates.firstOrNull()?.second
+            ?: ""
+    }
+
+    fun detectTailscaleIp(): String {
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return ""
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address) {
+                        val ip = addr.hostAddress ?: continue
+                        if (isTailscaleIp(ip)) return ip
+                    }
+                }
+            }
+        }
+        return ""
+    }
+
+    fun isValidIpv4(ip: String): Boolean {
+        val parts = ip.split(".")
+        if (parts.size != 4) return false
+        return parts.all { part ->
+            part.isNotEmpty() && part.length <= 3 && part.all { it.isDigit() } &&
+                (part.toIntOrNull()?.let { it in 0..255 } == true)
+        }
+    }
+
+    fun isTailscaleIp(ip: String): Boolean {
+        if (!isValidIpv4(ip)) return false
+        val parts = ip.split(".")
+        val first = parts[0].toInt()
+        val second = parts[1].toInt()
+        return first == 100 && second in 64..127
+    }
+
+    fun isGenuineLanIp(ip: String): Boolean {
+        val clean = ip.trim()
+        if (!isValidIpv4(clean)) return false
+        if (isTailscaleIp(clean)) return false
+        if (clean == "0.0.0.0" || clean.startsWith("127.") || clean.startsWith("169.254.")) return false
+        val parts = clean.split(".")
+        val a = parts[0].toInt()
+        val b = parts[1].toInt()
+        return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
+    }
+
+    fun parseHostPort(raw: String): Pair<String, Int?>? {
+        val cleaned = raw.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore('/')
+            .trim()
+        if (cleaned.isEmpty() || cleaned.any { it.isWhitespace() }) return null
+
+        val colonIdx = cleaned.indexOf(':')
+        val host: String
+        val port: Int?
+        if (colonIdx >= 0) {
+            if (cleaned.indexOf(':', colonIdx + 1) >= 0) return null
+            host = cleaned.substring(0, colonIdx).trim()
+            val portStr = cleaned.substring(colonIdx + 1).trim()
+            val parsedPort = portStr.toIntOrNull() ?: return null
+            if (parsedPort !in 1..65535) return null
+            port = parsedPort
+        } else {
+            host = cleaned
+            port = null
+        }
+
+        if (host.isEmpty()) return null
+        val looksNumeric = host.all { it.isDigit() || it == '.' }
+        if (looksNumeric) {
+            if (!isValidIpv4(host)) return null
+        } else {
+            val hostRegex = Regex("^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$")
+            if (!hostRegex.matches(host) || host.contains("..")) return null
+        }
+        return host to port
+    }
+
+    fun sanitizeFilename(raw: String): String {
+        val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        val base = decoded.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\x00-\\x1F<>:\"|?*]"), "_")
+            .trim()
+            .trim('.')
+        return base.ifEmpty { "beam_${System.currentTimeMillis()}.bin" }.take(180)
+    }
+
+    fun encodeHeaderValue(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    fun planSmartDestination(
+        defaultDropDir: String,
+        rawName: String,
+        mime: String?,
+        sortByCategory: Boolean = true,
+    ): SmartDestinationPlan {
+        val safeName = sanitizeFilename(rawName)
+        val category = classifyFileCategory(safeName, mime)
+        val isMedia = category == "Images" || category == "Videos"
+        val (dirPath, folderLabel) = if (sortByCategory) {
+            when (category) {
+                "Images" -> VelaConfig.GALLERY_DIR to "Gallery · Pictures/Vela"
+                "Videos" -> VelaConfig.MOVIES_DIR to "Gallery · Movies/Vela"
+                else -> "${defaultDropDir.trimEnd('/', '\\')}/$category" to "Download/Vela/$category"
+            }
+        } else {
+            defaultDropDir to "Download/Vela"
+        }
+        return SmartDestinationPlan(
+            dirPath = dirPath,
+            safeName = safeName,
+            folderLabel = folderLabel,
+            isMedia = isMedia,
+            category = category,
+        )
+    }
+
+    fun resolveSmartDestination(
+        context: Context,
+        defaultDropDir: String,
+        rawName: String,
+        mime: String?,
+        sortByCategory: Boolean = true,
+    ): SmartDestination {
+        val plan = planSmartDestination(defaultDropDir, rawName, mime, sortByCategory)
+        val file = resolveUniqueFileInDir(context, plan.dirPath, plan.safeName)
+        return SmartDestination(
+            file = file,
+            folderLabel = plan.folderLabel,
+            isMedia = plan.isMedia,
+            category = plan.category,
+        )
+    }
+
+    fun resolveUniqueDropFile(context: Context, dropDirPath: String, rawName: String): File =
+        resolveUniqueFileInDir(context, dropDirPath, sanitizeFilename(rawName))
+
+    private fun resolveUniqueFileInDir(context: Context, dirPath: String, safeName: String): File {
+        val primaryDir = File(dirPath)
+        val targetDir = if ((primaryDir.exists() || primaryDir.mkdirs()) && primaryDir.canWrite()) {
+            primaryDir
+        } else {
+            File(context.getExternalFilesDir(null) ?: context.filesDir, "Drop").apply { mkdirs() }
+        }
+        var candidate = File(targetDir, safeName)
+        if (!candidate.exists()) return candidate
+        val dot = safeName.lastIndexOf('.')
+        val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+        val ext = if (dot > 0) safeName.substring(dot) else ""
+        var index = 1
+        while (candidate.exists()) {
+            candidate = File(targetDir, "${stem}_$index$ext")
+            index++
+        }
+        return candidate
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+        return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
+    fun formatThroughput(mbps: Double): String {
+        if (mbps <= 0.05 || mbps.isNaN() || mbps.isInfinite()) return ""
+        return if (mbps >= 100.0) {
+            String.format(Locale.US, "%.0f MB/s", mbps)
+        } else {
+            String.format(Locale.US, "%.1f MB/s", mbps)
+        }
+    }
+
+    fun stripBase64DataPrefix(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val idx = raw.indexOf("base64,")
+        return if (idx >= 0) raw.substring(idx + 7).trim() else raw.trim()
+    }
+
+    fun resolveUriMetadata(resolver: ContentResolver, uri: Uri): Triple<String, String, Long> {
+        var name = "file_${System.currentTimeMillis()}"
+        var size = -1L
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) name = c.getString(nameIdx)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx)
+                }
+            }
+        }
+        if (uri.scheme == "file") {
+            val f = File(uri.path ?: "")
+            if (f.exists()) {
+                name = f.name
+                size = f.length()
+            }
+        }
+        val mime = resolver.getType(uri) ?: guessMimeFromName(name)
+        return Triple(sanitizeFilename(name), mime, max(0L, size))
+    }
+
+    fun guessMimeFromName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        if (ext.isEmpty()) return "application/octet-stream"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    fun createImageThumbBase64(
+        resolver: ContentResolver,
+        uri: Uri,
+        maxDim: Int = 160,
+        quality: Int = 65,
+    ): String? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val scale = maxDim.toFloat() / max(decoded.width, decoded.height).coerceAtLeast(1)
+        val bmp = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).roundToInt().coerceAtLeast(1),
+                (decoded.height * scale).roundToInt().coerceAtLeast(1),
+                true,
+            ).also { if (it !== decoded) decoded.recycle() }
+        } else {
+            decoded
+        }
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 85), baos)
+        bmp.recycle()
+        Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+
+    fun createMediaMicroThumbBase64(
+        context: Context,
+        uri: Uri,
+        mime: String,
+        maxDim: Int = 96,
+        quality: Int = 62,
+    ): String? {
+        if (mime.startsWith("image/")) {
+            return createImageThumbBase64(context.contentResolver, uri, maxDim = maxDim, quality = quality)
+        }
+        if (mime.startsWith("video/")) {
+            return runCatching {
+                val frame = runCatching {
+                    context.contentResolver.loadThumbnail(uri, Size(maxDim, maxDim), null)
+                }.getOrNull() ?: runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }.getOrNull() ?: return null
+                val scale = maxDim.toFloat() / max(frame.width, frame.height).coerceAtLeast(1)
+                val scaled = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        frame,
+                        (frame.width * scale).roundToInt().coerceAtLeast(1),
+                        (frame.height * scale).roundToInt().coerceAtLeast(1),
+                        true,
+                    ).also { if (it !== frame) frame.recycle() }
+                } else {
+                    frame
+                }
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 85), baos)
+                scaled.recycle()
+                Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            }.getOrNull()
+        }
+        return null
+    }
+
+    fun decodeThumbBase64(b64: String?): Bitmap? {
+        val clean = stripBase64DataPrefix(b64) ?: return null
+        return runCatching {
+            val bytes = Base64.decode(clean, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
+    }
+}

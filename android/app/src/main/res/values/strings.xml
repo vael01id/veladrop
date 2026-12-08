@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vela</string>
+    <string name="share_target_label">Beam with Vela</string>
+    <string name="qs_tile_label">Vela</string>
+    <string name="qs_clipboard_tile_label">Sync Clipboard</string>
+    <string name="nfc_hce_desc">Vela Touch-to-Share</string>
+    <string name="nfc_hce_aid_desc">Vela Proximity Handshake</string>
+</resources>

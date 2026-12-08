@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://veladrop.local/schemas/protocol.v1.json",
+  "title": "Vela Wire Protocol v1",
+  "description": "HTTP and WebSocket contract for Vela P2P direct streaming, pairing, clipboard sync, and optional Homeserver Vault.",
+  "x-auth": {
+    "httpHeader": "X-Vela-Token",
+    "wsQueryParam": "token",
+    "tokenFile": "shared/dev.token"
+  },
+  "x-endpoints": {
+    "server": {
+      "health": "GET /health",
+      "devices": "GET /api/devices",
+      "vaultUpload": "POST /api/vault/upload",
+      "ws": "WS /ws/beam?token=<token>"
+    },
+    "peer": {
+      "upload": "POST /beam/upload",
+      "clipboard": "POST /beam/clipboard",
+      "clipboardImage": "POST /beam/clipboard-image"
+    },
+    "uploadHeaders": [
+      "X-Vela-Token",
+      "X-Vela-Transfer-Id",
+      "X-Vela-Filename",
+      "X-Vela-Sender",
+      "X-Vela-Target",
+      "X-Vela-Mime",
+      "X-Vela-Batch-Id",
+      "X-Vela-Batch-Index",
+      "X-Vela-Batch-Total",
+      "X-Vela-Batch-Total-Bytes",
+      "X-Vela-Clip-Hash"
+    ]
+  },
+  "$defs": {
+    "DeviceKind": {
+      "type": "string",
+      "enum": ["pc", "phone", "server"]
+    },
+    "TransferKind": {
+      "type": "string",
+      "enum": ["file", "image", "clipboard"]
+    },
+    "TransferVia": {
+      "type": "string",
+      "enum": ["direct_lan", "direct_tailscale", "homeserver_vault"]
+    },
+    "DeviceRecord": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "name",
+        "kind",
+        "online",
+        "lanIp",
+        "tailscaleIp",
+        "httpPort",
+        "rttMs",
+        "lastSeen",
+        "accentColor"
+      ],
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/DeviceKind" },
+        "online": { "type": "boolean" },
+        "alwaysOn": { "type": "boolean" },
+        "lanIp": { "type": "string" },
+        "tailscaleIp": { "type": "string" },
+        "httpPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "rttMs": { "type": ["number", "null"], "minimum": 0 },
+        "lastSeen": { "type": "integer", "minimum": 0 },
+        "accentColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+      },
+      "additionalProperties": false
+    },
+    "HealthResponse": {
+      "type": "object",
+      "required": ["ok", "service", "onlineDevices"],
+      "properties": {
+        "ok": { "const": true },
+        "service": { "const": "vela-server" },
+        "onlineDevices": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "DevicesResponse": {
+      "type": "object",
+      "required": ["devices"],
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DeviceRecord" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "UploadResponse": {
+      "type": "object",
+      "required": ["ok", "transferId", "filename", "savedPath", "sizeBytes", "via"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "transferId": { "type": "string" },
+        "filename": { "type": "string" },
+        "savedPath": { "type": "string" },
+        "savedFolder": { "type": "string" },
+        "autoOpened": { "type": "boolean" },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "via": { "$ref": "#/$defs/TransferVia" },
+        "error": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "PeerClipboardRequest": {
+      "type": "object",
+      "required": ["transferId", "fromId", "fromName", "text"],
+      "properties": {
+        "transferId": { "type": "string" },
+        "fromId": { "type": "string" },
+        "fromName": { "type": "string" },
+        "text": { "type": "string" },
+        "passive": { "type": "boolean" },
+        "hash": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "WsHelloMessage": {
+      "type": "object",
+      "required": ["type", "deviceId", "name", "kind", "lanIp", "tailscaleIp", "httpPort", "accentColor"],
+      "properties": {
+        "type": { "const": "hello" },
+        "deviceId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/DeviceKind" },
+        "lanIp": { "type": "string" },
+        "tailscaleIp": { "type": "string" },
+        "httpPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "accentColor": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "WsPingMessage": {
+      "type": "object",
+      "required": ["type", "ts"],
+      "properties": {
+        "type": { "const": "ping" },
+        "ts": { "type": "integer" },
+        "rttMs": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "WsPongMessage": {
+      "type": "object",
+      "required": ["type", "ts", "serverTs"],
+      "properties": {
+        "type": { "const": "pong" },
+        "ts": { "type": "integer" },
+        "serverTs": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "WsDevicesMessage": {
+      "type": "object",
+      "required": ["type", "devices", "serverTs"],
+      "properties": {
+        "type": { "const": "devices" },
+        "devices": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DeviceRecord" }
+        },
+        "serverTs": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "WsBeamPrepareMessage": {
+      "type": "object",
+      "required": ["type", "transferId", "fromId", "fromName", "toId", "kind", "filename", "mime", "sizeBytes"],
+      "properties": {
+        "type": { "const": "beam_prepare" },
+        "transferId": { "type": "string" },
+        "fromId": { "type": "string" },
+        "fromName": { "type": "string" },
+        "toId": { "type": "string" },
+        "kind": { "$ref": "#/$defs/TransferKind" },
+        "filename": { "type": "string" },
+        "mime": { "type": "string" },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "thumbBase64": { "type": "string" },
+        "textPreview": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "WsBeamProgressMessage": {
+      "type": "object",
+      "required": ["type", "transferId", "fromId", "toId", "sentBytes", "totalBytes", "pct"],
+      "properties": {
+        "type": { "const": "beam_progress" },
+        "transferId": { "type": "string" },
+        "fromId": { "type": "string" },
+        "toId": { "type": "string" },
+        "sentBytes": { "type": "integer", "minimum": 0 },
+        "totalBytes": { "type": "integer", "minimum": 0 },
+        "pct": { "type": "number", "minimum": 0, "maximum": 100 }
+      },
+      "additionalProperties": false
+    },
+    "WsBeamCompleteMessage": {
+      "type": "object",
+      "required": ["type", "transferId", "fromId", "toId", "filename", "savedPath", "via", "ok"],
+      "properties": {
+        "type": { "const": "beam_complete" },
+        "transferId": { "type": "string" },
+        "fromId": { "type": "string" },
+        "toId": { "type": "string" },
+        "filename": { "type": "string" },
+        "savedPath": { "type": "string" },
+        "savedFolder": { "type": "string" },
+        "autoOpened": { "type": "boolean" },
+        "via": { "$ref": "#/$defs/TransferVia" },
+        "ok": { "type": "boolean" },
+        "error": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "WsBeamClipboardMessage": {
+      "type": "object",
+      "required": ["type", "transferId", "fromId", "fromName", "text"],
+      "properties": {
+        "type": { "const": "beam_clipboard" },
+        "transferId": { "type": "string" },
+        "fromId": { "type": "string" },
+        "fromName": { "type": "string" },
+        "toId": { "type": "string" },
+        "text": { "type": "string" },
+        "passive": { "type": "boolean" },
+        "hash": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/WsHelloMessage" },
+    { "$ref": "#/$defs/WsPingMessage" },
+    { "$ref": "#/$defs/WsPongMessage" },
+    { "$ref": "#/$defs/WsDevicesMessage" },
+    { "$ref": "#/$defs/WsBeamPrepareMessage" },
+    { "$ref": "#/$defs/WsBeamProgressMessage" },
+    { "$ref": "#/$defs/WsBeamCompleteMessage" },
+    { "$ref": "#/$defs/WsBeamClipboardMessage" }
+  ]
+}

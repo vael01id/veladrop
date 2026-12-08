@@ -1,0 +1,396 @@
+package com.veladrop.app.protocol
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+object ProtocolConstants {
+    const val HEADER_TOKEN = "X-Vela-Token"
+    const val HEADER_TRANSFER_ID = "X-Vela-Transfer-Id"
+    const val HEADER_FILENAME = "X-Vela-Filename"
+    const val HEADER_SENDER_ID = "X-Vela-Sender"
+    const val HEADER_SENDER_ID_ALIAS = "X-Vela-Sender-Id"
+    const val HEADER_TARGET_ID = "X-Vela-Target"
+    const val HEADER_MIME = "X-Vela-Mime"
+    const val HEADER_CLIP_HASH = "X-Vela-Clip-Hash"
+    const val HEADER_BATCH_ID = "X-Vela-Batch-Id"
+    const val HEADER_BATCH_INDEX = "X-Vela-Batch-Index"
+    const val HEADER_BATCH_TOTAL = "X-Vela-Batch-Total"
+    const val HEADER_BATCH_TOTAL_BYTES = "X-Vela-Batch-Total-Bytes"
+
+    const val PATH_WS = "/ws/beam"
+    const val PATH_HEALTH = "/health"
+    const val PATH_PEER_UPLOAD = "/beam/upload"
+    const val PATH_PEER_CLIPBOARD = "/beam/clipboard"
+    const val PATH_PEER_CLIPBOARD_IMAGE = "/beam/clipboard-image"
+    const val PATH_BATCH_ANNOUNCE = "/beam/batch-announce"
+    const val PATH_BATCH_CANCEL = "/beam/batch-cancel"
+    const val PATH_VAULT_UPLOAD = "/api/vault/upload"
+    const val PATH_PAIR_REQUEST = "/pair/request"
+    const val PATH_PAIR_RESPOND = "/pair/respond"
+    const val PATH_PAIR_UNPAIR = "/pair/unpair"
+
+    const val DISCOVERY_UDP_PORT = 3105
+    const val DISCOVERY_MULTICAST_ADDR = "239.255.42.99"
+
+    const val BLE_COMPANY_ID = 0xFB01
+    const val BLE_PAYLOAD_LEN = 18
+    const val BLE_DEFAULT_TX_POWER: Byte = (-59).toByte()
+    const val NFC_HCE_AID = "F056454C4144524F50"
+    const val MAX_CLIPBOARD_IMAGE_BYTES = 12 * 1024 * 1024
+
+    const val VIA_DIRECT_LAN = "direct_lan"
+    const val VIA_DIRECT_TAILSCALE = "direct_tailscale"
+    const val VIA_HOMESERVER_VAULT = "homeserver_vault"
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+}
+
+@Serializable
+data class DeviceRecord(
+    val deviceId: String,
+    val name: String,
+    val kind: String,
+    val online: Boolean = false,
+    val paired: Boolean = false,
+    val alwaysOn: Boolean? = null,
+    val lanIp: String = "",
+    val tailscaleIp: String = "",
+    val httpPort: Int = 0,
+    val rttMs: Long? = null,
+    val route: String = "",
+    val lastSeen: Long = 0L,
+    val accentColor: String = "#0A59F7",
+) {
+    val isAlwaysOn: Boolean get() = alwaysOn == true
+    val isReady: Boolean get() = online || isAlwaysOn
+}
+
+@Serializable
+data class PairedDeviceRecord(
+    val deviceId: String,
+    val name: String,
+    val kind: String,
+    val sharedSecret: String,
+    val lanIp: String = "",
+    val tailscaleIp: String = "",
+    val httpPort: Int = 3102,
+    val accentColor: String = "#0A59F7",
+    val pairedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class DiscoveryBeacon(
+    val type: String = "vela_beacon",
+    val deviceId: String,
+    val name: String,
+    val kind: String,
+    val lanIp: String = "",
+    val tailscaleIp: String = "",
+    val httpPort: Int = 3103,
+    val accentColor: String = "#0A59F7",
+    val ts: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class PairRequestPayload(
+    val requestId: String,
+    val fromId: String,
+    val fromName: String,
+    val fromKind: String,
+    val fromLanIp: String = "",
+    val fromTailscaleIp: String = "",
+    val fromHttpPort: Int = 3102,
+    val accentColor: String = "#0A59F7",
+    val code: String,
+    val secret: String,
+    val nfcVerified: Boolean = false,
+)
+
+@Serializable
+data class PairRespondPayload(
+    val requestId: String,
+    val fromId: String,
+    val fromName: String,
+    val fromKind: String,
+    val fromLanIp: String = "",
+    val fromTailscaleIp: String = "",
+    val fromHttpPort: Int = 3102,
+    val accentColor: String = "#0A59F7",
+    val accepted: Boolean,
+)
+
+@Serializable
+data class PairUnpairPayload(
+    val fromId: String,
+)
+
+data class PendingPairRequest(
+    val requestId: String,
+    val direction: String, // "incoming" | "outgoing"
+    val peerId: String,
+    val peerName: String,
+    val peerKind: String,
+    val peerLanIp: String,
+    val peerTailscaleIp: String,
+    val peerHttpPort: Int,
+    val accentColor: String,
+    val code: String,
+    val secret: String,
+    val viaTailscale: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class WsEnvelopeType(
+    val type: String = "",
+)
+
+@Serializable
+data class WsHelloMessage(
+    val type: String = "hello",
+    val deviceId: String,
+    val name: String,
+    val kind: String = "phone",
+    val lanIp: String = "",
+    val tailscaleIp: String = "",
+    val httpPort: Int = 3103,
+    val accentColor: String = "#0A59F7",
+)
+
+@Serializable
+data class WsPingMessage(
+    val type: String = "ping",
+    val ts: Long,
+    val rttMs: Long? = null,
+)
+
+@Serializable
+data class WsPongMessage(
+    val type: String = "pong",
+    val ts: Long,
+    val serverTs: Long = 0L,
+)
+
+@Serializable
+data class WsDevicesMessage(
+    val type: String = "devices",
+    val devices: List<DeviceRecord> = emptyList(),
+    val serverTs: Long = 0L,
+)
+
+@Serializable
+data class WsBeamPrepareMessage(
+    val type: String = "beam_prepare",
+    val transferId: String,
+    val fromId: String,
+    val fromName: String,
+    val toId: String,
+    val kind: String,
+    val filename: String,
+    val mime: String,
+    val sizeBytes: Long,
+    val thumbBase64: String? = null,
+    val textPreview: String? = null,
+)
+
+@Serializable
+data class WsBeamProgressMessage(
+    val type: String = "beam_progress",
+    val transferId: String,
+    val fromId: String,
+    val toId: String,
+    val sentBytes: Long,
+    val totalBytes: Long,
+    val pct: Int,
+)
+
+@Serializable
+data class WsBeamCompleteMessage(
+    val type: String = "beam_complete",
+    val transferId: String,
+    val fromId: String,
+    val toId: String,
+    val filename: String,
+    val savedPath: String = "",
+    val savedFolder: String? = null,
+    val autoOpened: Boolean? = null,
+    val via: String,
+    val ok: Boolean,
+    val error: String? = null,
+)
+
+@Serializable
+data class WsBeamClipboardMessage(
+    val type: String = "beam_clipboard",
+    val transferId: String,
+    val fromId: String,
+    val fromName: String,
+    val toId: String? = null,
+    val text: String,
+    val passive: Boolean? = null,
+    val hash: String? = null,
+)
+
+@Serializable
+data class UploadResponse(
+    val ok: Boolean,
+    val transferId: String = "",
+    val filename: String = "",
+    val savedPath: String = "",
+    val savedFolder: String? = null,
+    val autoOpened: Boolean? = null,
+    val sizeBytes: Long = 0L,
+    val via: String = ProtocolConstants.VIA_DIRECT_LAN,
+    val error: String? = null,
+)
+
+@Serializable
+data class PeerClipboardRequest(
+    val transferId: String = "",
+    val fromId: String = "",
+    val fromName: String = "",
+    val text: String = "",
+    val passive: Boolean? = null,
+    val hash: String? = null,
+)
+
+@Serializable
+data class PeerClipboardResponse(
+    val ok: Boolean,
+    val transferId: String = "",
+    val error: String? = null,
+)
+
+@Serializable
+data class HealthResponse(
+    val ok: Boolean = true,
+    @SerialName("deviceId") val deviceId: String = "",
+    val name: String = "",
+    val service: String = "vela-android",
+    val lanIp: String = "",
+    val tailscaleIp: String = "",
+)
+
+object BatchItemStatus {
+    const val QUEUED = "queued"
+    const val RECEIVING = "receiving"
+    const val PEELING = "peeling"
+    const val COMPLETE = "complete"
+    const val ERROR = "error"
+    const val CANCELLED = "cancelled"
+}
+
+@Serializable
+data class BatchAnnounceItem(
+    val index: Int,
+    val transferId: String,
+    val filename: String,
+    val mime: String,
+    val kind: String,
+    val sizeBytes: Long,
+    val thumbBase64: String? = null,
+)
+
+@Serializable
+data class BatchAnnouncePayload(
+    val batchId: String,
+    val fromId: String,
+    val fromName: String,
+    val totalFiles: Int,
+    val totalBytes: Long,
+    val items: List<BatchAnnounceItem> = emptyList(),
+)
+
+@Serializable
+data class BatchCancelPayload(
+    val batchId: String = "",
+    val fromId: String = "",
+    val scope: String = "all", // "item" | "all"
+    val transferId: String? = null,
+    val reason: String? = null,
+)
+
+@Serializable
+data class BatchAckResponse(
+    val ok: Boolean = true,
+    val batchId: String = "",
+    val error: String? = null,
+)
+
+data class IncomingBatchItemState(
+    val index: Int,
+    val transferId: String,
+    val filename: String,
+    val mime: String,
+    val kind: String,
+    val sizeBytes: Long,
+    val receivedBytes: Long = 0L,
+    val pct: Int = 0,
+    val thumbBase64: String? = null,
+    val savedPath: String? = null,
+    val savedFolder: String? = null,
+    val status: String = BatchItemStatus.QUEUED,
+    val error: String? = null,
+)
+
+data class IncomingBatchState(
+    val batchId: String,
+    val fromId: String,
+    val fromName: String,
+    val totalFiles: Int,
+    val totalBytes: Long,
+    val receivedBytes: Long = 0L,
+    val completedCount: Int = 0,
+    val failedCount: Int = 0,
+    val activeIndex: Int = 0,
+    val throughputMbps: Double = 0.0,
+    val items: List<IncomingBatchItemState> = emptyList(),
+    val saveDir: String? = null,
+    val primarySavedPath: String? = null,
+    val via: String = ProtocolConstants.VIA_DIRECT_LAN,
+    val cancelled: Boolean = false,
+    val finished: Boolean = false,
+    val startedAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    val aggregatePct: Int
+        get() = when {
+            finished && !cancelled && failedCount < totalFiles -> 100
+            totalBytes > 0L -> ((receivedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+            totalFiles > 0 -> ((completedCount * 100) / totalFiles).coerceIn(0, 100)
+            else -> 0
+        }
+}
+
+data class OutgoingBatchState(
+    val batchId: String,
+    val targetDeviceId: String,
+    val targetName: String,
+    val totalFiles: Int,
+    val currentIndex: Int = 0,
+    val completedFiles: Int = 0,
+    val skippedFiles: Int = 0,
+    val failedFiles: Int = 0,
+    val currentTransferId: String = "",
+    val currentFilename: String = "",
+    val sentBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val pct: Int = 0,
+    val throughputMbps: Double = 0.0,
+    val via: String = ProtocolConstants.VIA_DIRECT_LAN,
+    val savedFolder: String? = null,
+    val cancelled: Boolean = false,
+    val completed: Boolean = false,
+    val ok: Boolean = true,
+    val error: String? = null,
+    val startedAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    val shouldShowFloatingOverlay: Boolean
+        get() = totalFiles > 1 || totalBytes >= 2L * 1024L * 1024L
+}

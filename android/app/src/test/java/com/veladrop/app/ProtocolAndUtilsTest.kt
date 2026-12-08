@@ -1,0 +1,1191 @@
+package com.veladrop.app
+
+import com.veladrop.app.data.AbortedTransferGuard
+import com.veladrop.app.data.AutoMinimizeGate
+import com.veladrop.app.data.VelaConfig
+import com.veladrop.app.data.VelaRepository
+import com.veladrop.app.net.BeamTransferEngine
+import com.veladrop.app.net.BleBeaconCodec
+import com.veladrop.app.net.BleProximityStateMachine
+import com.veladrop.app.net.LocalHttpReceiver
+import com.veladrop.app.net.NetworkUtils
+import com.veladrop.app.net.NfcPairUriCodec
+import com.veladrop.app.net.NfcPeerDescriptor
+import com.veladrop.app.net.ProximityPeerPhase
+import com.veladrop.app.service.ClipboardSyncEchoGuard
+import com.veladrop.app.service.VelaNfcHceService
+import com.veladrop.app.service.NfcHceProtocol
+import com.veladrop.app.ui.components.SEND_IMPACT_DELAY_MS
+import com.veladrop.app.ui.components.SEND_IMPACT_INGEST_MS
+import com.veladrop.app.ui.components.SEND_PORTAL_COLLAPSE_MS
+import com.veladrop.app.ui.components.SEND_PORTAL_HOLD_MS
+import com.veladrop.app.ui.components.SEND_VACUUM_TOTAL_MS
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import com.veladrop.app.protocol.BatchAckResponse
+import com.veladrop.app.protocol.BatchAnnounceItem
+import com.veladrop.app.protocol.BatchAnnouncePayload
+import com.veladrop.app.protocol.BatchCancelPayload
+import com.veladrop.app.protocol.BatchItemStatus
+import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.DiscoveryBeacon
+import com.veladrop.app.protocol.OutgoingBatchState
+import com.veladrop.app.protocol.PairRequestPayload
+import com.veladrop.app.protocol.PairRespondPayload
+import com.veladrop.app.protocol.PairedDeviceRecord
+import com.veladrop.app.protocol.PeerClipboardRequest
+import com.veladrop.app.protocol.ProtocolConstants
+import com.veladrop.app.protocol.UploadResponse
+import com.veladrop.app.protocol.WsBeamClipboardMessage
+import com.veladrop.app.protocol.WsBeamCompleteMessage
+import com.veladrop.app.protocol.WsBeamPrepareMessage
+import com.veladrop.app.protocol.WsBeamProgressMessage
+import com.veladrop.app.protocol.WsDevicesMessage
+import com.veladrop.app.protocol.WsHelloMessage
+import com.veladrop.app.ui.shaders.CARD_HALO_PAD_DP
+import com.veladrop.app.ui.shaders.PORTAL_CANVAS_HEIGHT_DP
+import com.veladrop.app.ui.shaders.computePortalArchMetrics
+import com.veladrop.app.ui.shaders.evaluateLiquidCardIn
+import com.veladrop.app.ui.shaders.evaluateLiquidCardOut
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProtocolAndUtilsTest {
+    private val json = ProtocolConstants.json
+
+    @Test
+    fun discoveryBeaconAndPairingRoundTrip() {
+        val beacon = DiscoveryBeacon(
+            type = "vela_beacon",
+            deviceId = "android-a1b2c3d4",
+            name = "Pixel 9",
+            kind = "phone",
+            lanIp = "10.0.0.15",
+            httpPort = 3103,
+        )
+        val encodedBeacon = json.encodeToString(beacon)
+        assertEquals(beacon, json.decodeFromString<DiscoveryBeacon>(encodedBeacon))
+
+        val pairReq = PairRequestPayload(
+            requestId = "req-1",
+            fromId = "pc-12345678",
+            fromName = "Workstation",
+            fromKind = "pc",
+            fromLanIp = "10.0.0.10",
+            fromHttpPort = 3102,
+            code = "482-915",
+            secret = "deadbeef",
+        )
+        assertEquals(pairReq, json.decodeFromString<PairRequestPayload>(json.encodeToString(pairReq)))
+
+        val pairResp = PairRespondPayload(
+            requestId = "req-1",
+            fromId = "android-a1b2c3d4",
+            fromName = "Pixel 9",
+            fromKind = "phone",
+            fromLanIp = "10.0.0.15",
+            fromHttpPort = 3103,
+            accepted = true,
+        )
+        assertEquals(pairResp, json.decodeFromString<PairRespondPayload>(json.encodeToString(pairResp)))
+    }
+
+    @Test
+    fun wsHelloRoundTripMatchesWireContract() {
+        val msg = WsHelloMessage(
+            deviceId = "android-1234",
+            name = "Demo Phone",
+            kind = "phone",
+            lanIp = "10.0.0.20",
+            tailscaleIp = "100.64.0.2",
+            httpPort = 3103,
+            accentColor = "#0A59F7",
+        )
+        val encoded = json.encodeToString(msg)
+        assertTrue(encoded.contains("\"type\":\"hello\""))
+        assertTrue(encoded.contains("\"deviceId\":\"android-1234\""))
+        assertTrue(encoded.contains("\"httpPort\":3103"))
+        assertEquals(msg, json.decodeFromString<WsHelloMessage>(encoded))
+    }
+
+    @Test
+    fun wsDevicesParsesServerPayloadWithNullableRtt() {
+        val raw = """
+            {
+              "type": "devices",
+              "serverTs": 1733400000000,
+              "devices": [
+                {
+                  "deviceId": "pc-alpha",
+                  "name": "Desktop Alpha",
+                  "kind": "pc",
+                  "online": true,
+                  "paired": true,
+                  "lanIp": "10.0.0.5",
+                  "tailscaleIp": "",
+                  "httpPort": 3102,
+                  "rttMs": null,
+                  "lastSeen": 1733400000000,
+                  "accentColor": "#0A59F7"
+                },
+                {
+                  "deviceId": "pc-beta",
+                  "name": "Desktop Beta",
+                  "kind": "pc",
+                  "online": false,
+                  "paired": false,
+                  "lanIp": "10.0.0.6",
+                  "tailscaleIp": "",
+                  "httpPort": 3102,
+                  "rttMs": 2,
+                  "lastSeen": 1733400000000,
+                  "accentColor": "#38BDF8"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val msg = json.decodeFromString<WsDevicesMessage>(raw)
+        assertEquals(2, msg.devices.size)
+        assertTrue(msg.devices[0].isReady)
+        assertTrue(msg.devices[0].paired)
+        assertFalse(msg.devices[1].isReady)
+        assertEquals(2L, msg.devices[1].rttMs)
+    }
+
+    @Test
+    fun relayMessagesPassiveClipboardAndSavedFolderSerializeCleanly() {
+        val hash = NetworkUtils.sha256Hex("hello vela v2")
+        assertEquals(64, hash.length)
+
+        val prep = WsBeamPrepareMessage(
+            transferId = "t-1",
+            fromId = "phone-a",
+            fromName = "Phone A",
+            toId = "pc-a",
+            kind = "image",
+            filename = "photo.jpg",
+            mime = "image/jpeg",
+            sizeBytes = 102400,
+            thumbBase64 = "abc123",
+        )
+        val prog = WsBeamProgressMessage(
+            transferId = "t-1",
+            fromId = "phone-a",
+            toId = "pc-a",
+            sentBytes = 51200,
+            totalBytes = 102400,
+            pct = 50,
+        )
+        val comp = WsBeamCompleteMessage(
+            transferId = "t-1",
+            fromId = "phone-a",
+            toId = "pc-a",
+            filename = "photo.jpg",
+            savedPath = "/Downloads/Vela/photo.jpg",
+            savedFolder = "Vela",
+            autoOpened = true,
+            via = ProtocolConstants.VIA_DIRECT_LAN,
+            ok = true,
+        )
+        val passiveClip = WsBeamClipboardMessage(
+            transferId = "t-2",
+            fromId = "phone-a",
+            fromName = "Phone A",
+            toId = "all",
+            text = "hello vela v2",
+            passive = true,
+            hash = hash,
+        )
+        val omittedToIdClip = json.decodeFromString<WsBeamClipboardMessage>(
+            """{"type":"beam_clipboard","transferId":"t-3","fromId":"pc-a","fromName":"PC A","text":"hi","passive":true,"hash":"$hash"}"""
+        )
+        val upload = UploadResponse(
+            ok = true,
+            transferId = "t-1",
+            filename = "photo.jpg",
+            savedPath = "/storage/emulated/0/Pictures/Vela/photo.jpg",
+            savedFolder = "Gallery · Pictures/Vela",
+            autoOpened = true,
+            sizeBytes = 102400,
+            via = ProtocolConstants.VIA_DIRECT_LAN,
+        )
+        val peerClip = PeerClipboardRequest("t-2", "pc-a", "PC A", "hello", passive = true, hash = hash)
+
+        assertEquals(prep, json.decodeFromString<WsBeamPrepareMessage>(json.encodeToString(prep)))
+        assertEquals(prog, json.decodeFromString<WsBeamProgressMessage>(json.encodeToString(prog)))
+        assertEquals(comp, json.decodeFromString<WsBeamCompleteMessage>(json.encodeToString(comp)))
+        assertEquals(passiveClip, json.decodeFromString<WsBeamClipboardMessage>(json.encodeToString(passiveClip)))
+        assertNull(omittedToIdClip.toId)
+        assertEquals(upload, json.decodeFromString<UploadResponse>(json.encodeToString(upload)))
+        assertEquals(peerClip, json.decodeFromString<PeerClipboardRequest>(json.encodeToString(peerClip)))
+    }
+
+    @Test
+    fun pairedDevicesOnlyAppearInPortalTargets() {
+        val self = DeviceRecord("phone-self", "My Phone", "phone", online = true, paired = false, httpPort = 3103)
+        val pairedOnline = DeviceRecord("pc-1", "Office PC", "pc", online = true, paired = true, httpPort = 3102)
+        val pairedOffline = DeviceRecord("pc-2", "Laptop", "pc", online = false, paired = true, httpPort = 3102)
+        val nearbyUnpaired = DeviceRecord("pc-3", "Guest PC", "pc", online = true, paired = false, httpPort = 3102)
+
+        val all = listOf(self, pairedOffline, nearbyUnpaired, pairedOnline)
+        val targets = VelaRepository.sortPairedTargetDevices(all, "phone-self")
+        assertEquals(listOf("pc-1", "pc-2"), targets.map { it.deviceId })
+
+        val nearby = VelaRepository.sortNearbyUnpairedDevices(all, "phone-self")
+        assertEquals(listOf("pc-3"), nearby.map { it.deviceId })
+    }
+
+    @Test
+    fun tailscaleIpCheckWorks() {
+        assertTrue(NetworkUtils.isTailscaleIp("100.64.0.1"))
+        assertTrue(NetworkUtils.isTailscaleIp("100.64.12.34"))
+        assertTrue(NetworkUtils.isTailscaleIp("100.127.255.254"))
+        assertFalse(NetworkUtils.isTailscaleIp("100.63.255.254"))
+        assertFalse(NetworkUtils.isTailscaleIp("100.128.0.1"))
+        assertFalse(NetworkUtils.isTailscaleIp("100.64.0.300"))
+        assertFalse(NetworkUtils.isTailscaleIp("10.0.0.5"))
+    }
+
+    @Test
+    fun parseHostPortValidatesIpAndOptionalPort() {
+        assertEquals("100.64.0.2" to null, NetworkUtils.parseHostPort(" 100.64.0.2 "))
+        assertEquals("100.64.0.2" to 3102, NetworkUtils.parseHostPort("100.64.0.2:3102"))
+        assertEquals("10.0.0.15" to 3103, NetworkUtils.parseHostPort("http://10.0.0.15:3103/health"))
+        assertEquals("workstation.ts.net" to null, NetworkUtils.parseHostPort("workstation.ts.net"))
+        assertNull(NetworkUtils.parseHostPort(""))
+        assertNull(NetworkUtils.parseHostPort("100.64.0.2:0"))
+        assertNull(NetworkUtils.parseHostPort("100.64.0.2:70000"))
+        assertNull(NetworkUtils.parseHostPort("100.64.0.2:abc"))
+        assertNull(NetworkUtils.parseHostPort("999.64.0.2"))
+        assertNull(NetworkUtils.parseHostPort("100.64.0.2 extra"))
+    }
+
+    @Test
+    fun mergePeerStatesHandlesTailscaleReachabilityAndLanPriority() {
+        val tsPeer = PairedDeviceRecord(
+            deviceId = "pc-remote",
+            name = "RemotePC",
+            kind = "pc",
+            sharedSecret = "sec-1",
+            lanIp = "",
+            tailscaleIp = "100.64.10.5",
+            httpPort = 3102,
+        )
+        val dualPeer = PairedDeviceRecord(
+            deviceId = "pc-dual",
+            name = "DualPC",
+            kind = "pc",
+            sharedSecret = "sec-2",
+            lanIp = "10.0.0.20",
+            tailscaleIp = "100.64.10.6",
+            httpPort = 3102,
+        )
+
+        val polled = mapOf(
+            "pc-remote" to VelaRepository.PolledPeerState(online = true, rttMs = 24L, viaTailscale = true),
+            "pc-dual" to VelaRepository.PolledPeerState(online = false, rttMs = null, viaTailscale = true),
+        )
+        val discovered = listOf(
+            DeviceRecord(
+                deviceId = "pc-dual",
+                name = "DualPC",
+                kind = "pc",
+                online = true,
+                lanIp = "10.0.0.20",
+                tailscaleIp = "",
+                httpPort = 3102,
+            )
+        )
+
+        val merged = VelaRepository.mergePeerStates(
+            paired = listOf(tsPeer, dualPeer),
+            polled = polled,
+            server = emptyList(),
+            discovered = discovered,
+        ).associateBy { it.deviceId }
+
+        val remote = merged.getValue("pc-remote")
+        assertTrue(remote.online)
+        assertTrue(remote.paired)
+        assertEquals(24L, remote.rttMs)
+        assertEquals(ProtocolConstants.VIA_DIRECT_TAILSCALE, remote.route)
+        assertEquals("", remote.lanIp)
+        assertEquals("100.64.10.5", remote.tailscaleIp)
+
+        val dual = merged.getValue("pc-dual")
+        assertTrue(dual.online)
+        assertTrue(dual.paired)
+        assertEquals(ProtocolConstants.VIA_DIRECT_LAN, dual.route)
+        assertEquals("10.0.0.20", dual.lanIp)
+        assertEquals("100.64.10.6", dual.tailscaleIp)
+    }
+
+    @Test
+    fun canonicalHeadersMatchSharedProtocol() {
+        assertEquals("X-Vela-Token", ProtocolConstants.HEADER_TOKEN)
+        assertEquals("X-Vela-Transfer-Id", ProtocolConstants.HEADER_TRANSFER_ID)
+        assertEquals("X-Vela-Filename", ProtocolConstants.HEADER_FILENAME)
+        assertEquals("X-Vela-Sender", ProtocolConstants.HEADER_SENDER_ID)
+        assertEquals("X-Vela-Target", ProtocolConstants.HEADER_TARGET_ID)
+        assertEquals("X-Vela-Mime", ProtocolConstants.HEADER_MIME)
+    }
+
+    @Test
+    fun classifyFileCategoryCoversAllSevenCategories() {
+        assertEquals("Images", NetworkUtils.classifyFileCategory("photo.jpg"))
+        assertEquals("Images", NetworkUtils.classifyFileCategory("shot.webp"))
+        assertEquals("Images", NetworkUtils.classifyFileCategory("unnamed", "image/png"))
+
+        assertEquals("Videos", NetworkUtils.classifyFileCategory("clip.mp4"))
+        assertEquals("Videos", NetworkUtils.classifyFileCategory("movie.mkv"))
+        assertEquals("Videos", NetworkUtils.classifyFileCategory("stream", "video/webm"))
+
+        assertEquals("Audio", NetworkUtils.classifyFileCategory("track.mp3"))
+        assertEquals("Audio", NetworkUtils.classifyFileCategory("voice.m4a"))
+        assertEquals("Audio", NetworkUtils.classifyFileCategory("snippet", "audio/flac"))
+
+        assertEquals("Documents", NetworkUtils.classifyFileCategory("report.pdf"))
+        assertEquals("Documents", NetworkUtils.classifyFileCategory("notes.md"))
+        assertEquals("Documents", NetworkUtils.classifyFileCategory("sheet.xlsx"))
+        assertEquals("Documents", NetworkUtils.classifyFileCategory("readme", "text/plain"))
+        assertEquals("Documents", NetworkUtils.classifyFileCategory("doc", "application/pdf"))
+
+        assertEquals("Archives", NetworkUtils.classifyFileCategory("bundle.zip"))
+        assertEquals("Archives", NetworkUtils.classifyFileCategory("backup.tar.gz"))
+        assertEquals("Archives", NetworkUtils.classifyFileCategory("disc.iso"))
+
+        assertEquals("Apps", NetworkUtils.classifyFileCategory("vela.apk"))
+        assertEquals("Apps", NetworkUtils.classifyFileCategory("installer.exe"))
+        assertEquals("Apps", NetworkUtils.classifyFileCategory("pkg.msi"))
+
+        assertEquals("Others", NetworkUtils.classifyFileCategory("firmware.bin"))
+        assertEquals("Others", NetworkUtils.classifyFileCategory("rawdata", "application/octet-stream"))
+    }
+
+    @Test
+    fun planSmartDestinationRoutesSortedAndUnsortedCleanly() {
+        val drop = VelaConfig.DEFAULT_DROP_DIR
+
+        val img = NetworkUtils.planSmartDestination(drop, "pic.png", "image/png", sortByCategory = true)
+        assertEquals(VelaConfig.GALLERY_DIR, img.dirPath)
+        assertEquals("Gallery · Pictures/Vela", img.folderLabel)
+        assertTrue(img.isMedia)
+
+        val vid = NetworkUtils.planSmartDestination(drop, "clip.mp4", "video/mp4", sortByCategory = true)
+        assertEquals(VelaConfig.MOVIES_DIR, vid.dirPath)
+        assertEquals("Gallery · Movies/Vela", vid.folderLabel)
+        assertTrue(vid.isMedia)
+
+        val doc = NetworkUtils.planSmartDestination(drop, "invoice.pdf", "application/pdf", sortByCategory = true)
+        assertEquals("$drop/Documents", doc.dirPath)
+        assertEquals("Download/Vela/Documents", doc.folderLabel)
+        assertFalse(doc.isMedia)
+
+        val arch = NetworkUtils.planSmartDestination(drop, "pack.zip", "application/zip", sortByCategory = true)
+        assertEquals("$drop/Archives", arch.dirPath)
+        assertEquals("Download/Vela/Archives", arch.folderLabel)
+
+        val aud = NetworkUtils.planSmartDestination(drop, "song.mp3", "audio/mpeg", sortByCategory = true)
+        assertEquals("$drop/Audio", aud.dirPath)
+        assertEquals("Download/Vela/Audio", aud.folderLabel)
+
+        val app = NetworkUtils.planSmartDestination(drop, "tool.apk", "application/vnd.android.package-archive", sortByCategory = true)
+        assertEquals("$drop/Apps", app.dirPath)
+        assertEquals("Download/Vela/Apps", app.folderLabel)
+
+        val other = NetworkUtils.planSmartDestination(drop, "blob.bin", "application/octet-stream", sortByCategory = true)
+        assertEquals("$drop/Others", other.dirPath)
+        assertEquals("Download/Vela/Others", other.folderLabel)
+
+        // When sortByCategory = false, all files save directly into defaultDropDir while preserving isMedia scan flag
+        val flatVid = NetworkUtils.planSmartDestination(drop, "clip.mp4", "video/mp4", sortByCategory = false)
+        assertEquals(drop, flatVid.dirPath)
+        assertEquals("Download/Vela", flatVid.folderLabel)
+        assertTrue(flatVid.isMedia)
+
+        val flatDoc = NetworkUtils.planSmartDestination(drop, "invoice.pdf", "application/pdf", sortByCategory = false)
+        assertEquals(drop, flatDoc.dirPath)
+        assertEquals("Download/Vela", flatDoc.folderLabel)
+        assertFalse(flatDoc.isMedia)
+    }
+
+    @Test
+    fun batchAnnounceAndCancelPayloadsRoundTripWireContract() {
+        assertEquals("/beam/batch-announce", ProtocolConstants.PATH_BATCH_ANNOUNCE)
+        assertEquals("/beam/batch-cancel", ProtocolConstants.PATH_BATCH_CANCEL)
+        assertEquals("X-Vela-Batch-Id", ProtocolConstants.HEADER_BATCH_ID)
+        assertEquals("X-Vela-Batch-Index", ProtocolConstants.HEADER_BATCH_INDEX)
+        assertEquals("X-Vela-Batch-Total", ProtocolConstants.HEADER_BATCH_TOTAL)
+        assertEquals("X-Vela-Batch-Total-Bytes", ProtocolConstants.HEADER_BATCH_TOTAL_BYTES)
+
+        val announce = BatchAnnouncePayload(
+            batchId = "batch-42",
+            fromId = "pc-alpha",
+            fromName = "Workstation",
+            totalFiles = 3,
+            totalBytes = 12_500_000L,
+            items = listOf(
+                BatchAnnounceItem(0, "t-0", "photo.jpg", "image/jpeg", "image", 4_000_000L, "data:image/jpeg;base64,/9j/4AAQ"),
+                BatchAnnounceItem(1, "t-1", "slides.pdf", "application/pdf", "file", 3_500_000L, null),
+                BatchAnnounceItem(2, "t-2", "clip.mp4", "video/mp4", "image", 5_000_000L, "AAAA"),
+            ),
+        )
+        val encodedAnnounce = json.encodeToString(announce)
+        assertEquals(announce, json.decodeFromString<BatchAnnouncePayload>(encodedAnnounce))
+
+        val cancel = BatchCancelPayload(
+            batchId = "batch-42",
+            fromId = "pc-alpha",
+            reason = "user_cancelled",
+        )
+        assertEquals(cancel, json.decodeFromString<BatchCancelPayload>(json.encodeToString(cancel)))
+
+        val ack = BatchAckResponse(ok = true, batchId = "batch-42")
+        assertEquals(ack, json.decodeFromString<BatchAckResponse>(json.encodeToString(ack)))
+    }
+
+    @Test
+    fun batchStateTransitionsPeelProgressFallbackAndCancel() {
+        val announce = BatchAnnouncePayload(
+            batchId = "b-1",
+            fromId = "pc-1",
+            fromName = "Workstation",
+            totalFiles = 2,
+            totalBytes = 10_000L,
+            items = listOf(
+                BatchAnnounceItem(0, "t-0", "a.jpg", "image/jpeg", "image", 4_000L, "data:image/jpeg;base64,QUJD"),
+                BatchAnnounceItem(1, "t-1", "b.pdf", "application/pdf", "file", 6_000L, null),
+            ),
+        )
+
+        var state = VelaRepository.reduceBatchAnnounce(announce, ProtocolConstants.VIA_DIRECT_LAN, 1000L)
+        assertEquals(0, state.activeIndex)
+        assertEquals(BatchItemStatus.RECEIVING, state.items[0].status)
+        assertEquals(BatchItemStatus.QUEUED, state.items[1].status)
+        assertEquals("QUJD", state.items[0].thumbBase64)
+
+        state = VelaRepository.reduceBatchItemProgress(state, 0, "t-0", 2_000L, 4_000L, 18.5, 1100L)
+        assertEquals(50, state.items[0].pct)
+        assertEquals(20, state.aggregatePct)
+
+        state = VelaRepository.reduceBatchItemPeeling(
+            cur = state,
+            index = 0,
+            transferId = "t-0",
+            savedPath = "/storage/emulated/0/Pictures/Vela/a.jpg",
+            saveDir = "/storage/emulated/0/Pictures/Vela",
+            savedFolder = "Gallery · Pictures/Vela",
+            writtenBytes = 4_000L,
+            ok = true,
+            nowMs = 1200L,
+        )
+        assertEquals(BatchItemStatus.PEELING, state.items[0].status)
+        assertEquals(1, state.completedCount)
+        assertFalse(state.finished)
+
+        state = VelaRepository.reduceBatchItemPeelDone(state, 0, "t-0", 1360L)
+        assertEquals(BatchItemStatus.COMPLETE, state.items[0].status)
+        assertEquals(1, state.activeIndex)
+        assertFalse(state.finished)
+
+        // Cancel after 1 file saved -> finalizes immediately to summary with savedCount = 1
+        val cancelledSummary = VelaRepository.reduceBatchCancel(state, "user_cancelled", 1400L)
+        assertTrue(cancelledSummary != null)
+        assertTrue(cancelledSummary!!.cancelled)
+        assertTrue(cancelledSummary.finished)
+        assertEquals(1, cancelledSummary.completedCount)
+        assertEquals(BatchItemStatus.CANCELLED, cancelledSummary.items[1].status)
+
+        // Cancel with 0 files saved -> returns null for clean dismissal
+        val fresh = VelaRepository.reduceBatchAnnounce(announce, ProtocolConstants.VIA_DIRECT_LAN, 2000L)
+        assertNull(VelaRepository.reduceBatchCancel(fresh, "user_cancelled", 2050L))
+
+        // Backward-compatible upload arriving without prior batch-announce
+        val fallback = VelaRepository.reduceBatchUploadStart(
+            cur = null,
+            batchId = "b-no-announce",
+            index = 0,
+            totalFiles = 3,
+            totalBytes = 9_000L,
+            transferId = "tx-0",
+            fromId = "pc-1",
+            fromName = "Workstation",
+            filename = "doc.pdf",
+            mime = "application/pdf",
+            kind = "file",
+            sizeBytes = 3_000L,
+            via = ProtocolConstants.VIA_DIRECT_LAN,
+            nowMs = 3000L,
+        )
+        assertEquals(3, fallback.items.size)
+        assertEquals("doc.pdf", fallback.items[0].filename)
+        assertEquals(BatchItemStatus.RECEIVING, fallback.items[0].status)
+        assertEquals(BatchItemStatus.QUEUED, fallback.items[1].status)
+
+        // Floating outgoing overlay rule: >1 file OR single file >= 2 MB
+        val smallSingle = OutgoingBatchState("o1", "pc", "PC", totalFiles = 1, totalBytes = 500_000L)
+        val largeSingle = OutgoingBatchState("o2", "pc", "PC", totalFiles = 1, totalBytes = 3L * 1024L * 1024L)
+        val multiBatch = OutgoingBatchState("o3", "pc", "PC", totalFiles = 4, totalBytes = 400_000L)
+        assertFalse(smallSingle.shouldShowFloatingOverlay)
+        assertTrue(largeSingle.shouldShowFloatingOverlay)
+        assertTrue(multiBatch.shouldShowFloatingOverlay)
+    }
+
+    @Test
+    fun strictUploadCopyThrowsOnTruncatedFixedAndChunkedStreams() {
+        // Exact fixed stream succeeds
+        val fullBytes = ByteArray(1024) { it.toByte() }
+        val outOk = ByteArrayOutputStream()
+        assertEquals(1024L, LocalHttpReceiver.copyFixedStrict(ByteArrayInputStream(fullBytes), outOk, 1024L) {})
+
+        // Truncated fixed stream MUST throw EOFException
+        var threwFixed = false
+        try {
+            LocalHttpReceiver.copyFixedStrict(ByteArrayInputStream(ByteArray(128)), ByteArrayOutputStream(), 1024L) {}
+        } catch (_: EOFException) {
+            threwFixed = true
+        }
+        assertTrue("Expected EOFException on truncated fixed upload", threwFixed)
+
+        // Valid chunked stream succeeds
+        val validChunked = "5\r\nhello\r\n0\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        val outChunkOk = ByteArrayOutputStream()
+        assertEquals(
+            5L,
+            LocalHttpReceiver.copyChunkedStrict(BufferedInputStream(ByteArrayInputStream(validChunked)), outChunkOk) {},
+        )
+        assertEquals("hello", outChunkOk.toString(Charsets.UTF_8.name()))
+
+        // Truncated chunked stream (missing 0 terminator or cut mid-chunk) MUST throw EOFException
+        var threwChunked = false
+        try {
+            val truncatedChunk = "a\r\nhel".toByteArray(Charsets.US_ASCII)
+            LocalHttpReceiver.copyChunkedStrict(BufferedInputStream(ByteArrayInputStream(truncatedChunk)), ByteArrayOutputStream()) {}
+        } catch (_: EOFException) {
+            threwChunked = true
+        }
+        assertTrue("Expected EOFException on truncated chunked upload", threwChunked)
+    }
+
+    @Test
+    fun twoWayCancelScopesAndOptimisticRapidConsecutiveSkips() {
+        // Wire contract: scope="item" + transferId AND legacy payload omitting scope defaults to "all"
+        val itemCancel = BatchCancelPayload(
+            batchId = "b-9",
+            fromId = "android-1",
+            scope = "item",
+            transferId = "t-2",
+            reason = "receiver_skipped",
+        )
+        val itemJson = json.encodeToString(itemCancel)
+        assertTrue(itemJson.contains("\"scope\":\"item\""))
+        assertTrue(itemJson.contains("\"transferId\":\"t-2\""))
+        assertEquals(itemCancel, json.decodeFromString<BatchCancelPayload>(itemJson))
+
+        val legacyCancel = json.decodeFromString<BatchCancelPayload>("""{"batchId":"b-9","fromId":"pc-1"}""")
+        assertEquals("all", legacyCancel.scope)
+        assertNull(legacyCancel.transferId)
+
+        // Optimistic rapid consecutive skip across 3-item batch
+        val announce = BatchAnnouncePayload(
+            batchId = "b-skip",
+            fromId = "pc-1",
+            fromName = "Workstation",
+            totalFiles = 3,
+            totalBytes = 9_000L,
+            items = listOf(
+                BatchAnnounceItem(0, "t-0", "one.jpg", "image/jpeg", "image", 3_000L, null),
+                BatchAnnounceItem(1, "t-1", "two.pdf", "application/pdf", "file", 3_000L, null),
+                BatchAnnounceItem(2, "t-2", "three.zip", "application/zip", "file", 3_000L, null),
+            ),
+        )
+        var s = VelaRepository.reduceBatchAnnounce(announce, ProtocolConstants.VIA_DIRECT_LAN, 1000L)
+        // Skip item 0 at 0ms -> activeIndex jumps to 1 immediately
+        s = VelaRepository.reduceBatchSkipItem(s, "t-0", "receiver_skipped", 1010L)!!
+        assertEquals(BatchItemStatus.CANCELLED, s.items[0].status)
+        assertEquals(1, s.activeIndex)
+        assertEquals(BatchItemStatus.RECEIVING, s.items[1].status)
+        assertFalse(s.finished)
+
+        // Rapid consecutive skip of item 1 -> activeIndex jumps to 2 immediately
+        s = VelaRepository.reduceBatchSkipItem(s, "t-1", "receiver_skipped", 1020L)!!
+        assertEquals(BatchItemStatus.CANCELLED, s.items[1].status)
+        assertEquals(2, s.activeIndex)
+        assertEquals(BatchItemStatus.RECEIVING, s.items[2].status)
+        assertFalse(s.finished)
+
+        // Skipping last remaining item with 0 saved -> returns null for immediate dismissal
+        assertNull(VelaRepository.reduceBatchSkipItem(s, "t-2", "receiver_skipped", 1030L))
+
+        // If 1 file was already completed, skipping last remaining item finalizes cleanly to summary
+        var s2 = VelaRepository.reduceBatchAnnounce(announce, ProtocolConstants.VIA_DIRECT_LAN, 2000L)
+        s2 = VelaRepository.reduceBatchItemPeeling(s2, 0, "t-0", "/p/one.jpg", "/p", "Pictures", 3_000L, true, null, 2100L)
+        s2 = VelaRepository.reduceBatchItemPeelDone(s2, 0, "t-0", 2260L)
+        s2 = VelaRepository.reduceBatchSkipItem(s2, "t-1", "receiver_skipped", 2270L)!!
+        val finalCancelled = VelaRepository.reduceBatchSkipItem(s2, "t-2", "receiver_skipped", 2280L)
+        assertTrue(finalCancelled != null)
+        assertTrue(finalCancelled!!.finished)
+        assertTrue(finalCancelled.cancelled)
+        assertEquals(1, finalCancelled.completedCount)
+    }
+
+    @Test
+    fun cameraRawAndVideoExtensionsAutoSortCorrectly() {
+        val rawExts = listOf("arw", "dng", "cr2", "cr3", "nef", "raf", "orf", "rw2", "pef", "srw", "raw")
+        for (ext in rawExts) {
+            assertEquals("RAW .$ext -> Images", "Images", NetworkUtils.classifyFileCategory("DSC001.$ext", "application/octet-stream"))
+            assertEquals("RAW .${ext.uppercase()} -> Images", "Images", NetworkUtils.classifyFileCategory("DSC001.${ext.uppercase()}", null))
+            assertTrue("RAW .$ext isMediaFile", NetworkUtils.isMediaFile("DSC001.$ext", "application/octet-stream"))
+        }
+
+        val camVideoExts = listOf("mts", "m2ts", "ts", "mpg", "mpeg", "mxf")
+        for (ext in camVideoExts) {
+            assertEquals("CamVideo .$ext -> Videos", "Videos", NetworkUtils.classifyFileCategory("CLIP001.$ext", "application/octet-stream"))
+            assertEquals("CamVideo .${ext.uppercase()} -> Videos", "Videos", NetworkUtils.classifyFileCategory("CLIP001.${ext.uppercase()}", null))
+            assertTrue("CamVideo .$ext isMediaFile", NetworkUtils.isMediaFile("CLIP001.$ext", "application/octet-stream"))
+        }
+    }
+
+    @Test
+    fun portalArchMetrics260dpMatchesLegacy450dpPixelParityAndLiquidKinematics() {
+        val density = 3.0f
+        val portal260Px = PORTAL_CANVAS_HEIGHT_DP * density
+        val legacy450Px = 450f * density
+
+        // Resting open dome (expand = 1, pull = 0, ingest = 0)
+        val rest = computePortalArchMetrics(portal260Px, expand = 1f, pull = 0f, ingest = 0f)
+        assertEquals(0.048f * legacy450Px, rest.archPeakPx, 0.02f)
+        assertEquals(0.145f * legacy450Px, rest.archCurvePx, 0.02f)
+        assertEquals(0.48f, rest.spanFraction, 0.0001f)
+
+        // Surging pull + peak ingest (expand = 1, pull = 0.95, ingest = 0.5)
+        val surge = computePortalArchMetrics(portal260Px, expand = 1f, pull = 0.95f, ingest = 0.5f)
+        val expectedPeak = (0.048f + 0.95f * 0.014f + 0.010f) * legacy450Px
+        assertEquals(expectedPeak, surge.archPeakPx, 0.02f)
+        assertEquals(0.145f * legacy450Px, surge.archCurvePx, 0.02f)
+        assertEquals(0.48f + 0.05f * 0.95f + 0.04f, surge.spanFraction, 0.001f)
+
+        // Liquid OUT kinematics: elastic vertical stretch early, top narrower than tail, piercing seam active at mid-swallow
+        val settledTopPx = (34f + 72f) * density
+        val cardH = 66f * density
+        val padPx = CARD_HALO_PAD_DP * density
+        val earlyOut = evaluateLiquidCardOut(0.28f, settledTopPx, settledTopPx, cardH, rest.archPeakPx, portal260Px, padPx)
+        assertTrue("Expected elastic vertical stretch on OUT (scaleY=${earlyOut.scaleY})", earlyOut.scaleY > 1.08f)
+        assertTrue("Expected top pinched narrower than tail", earlyOut.topWidth < earlyOut.botWidth)
+        assertTrue(earlyOut.visible)
+
+        val midOut = evaluateLiquidCardOut(0.48f, settledTopPx, settledTopPx, cardH, surge.archPeakPx, portal260Px, padPx)
+        assertTrue("Expected piercing seam bloom at mid-swallow (pierce=${midOut.pierceActive})", midOut.pierceActive > 0.8f)
+
+        // Liquid IN kinematics: hidden at p=0, 1.5% settle overshoot near end, warp=0 at p=1 (renderEffect=null)
+        val hiddenIn = evaluateLiquidCardIn(0f, settledTopPx, cardH, rest.archPeakPx, portal260Px, padPx)
+        assertFalse(hiddenIn.visible)
+        val settledIn = evaluateLiquidCardIn(1f, settledTopPx, cardH, rest.archPeakPx, portal260Px, padPx)
+        assertTrue(settledIn.visible)
+        assertEquals(0f, settledIn.warp, 0.0001f)
+        assertEquals(1f, settledIn.scaleX, 0.0001f)
+        assertEquals(1f, settledIn.scaleY, 0.0001f)
+        val settleOverIn = evaluateLiquidCardIn(0.87f, settledTopPx, cardH, rest.archPeakPx, portal260Px, padPx)
+        assertTrue("Expected subtle ~1.5% settle overshoot", settleOverIn.scaleX > 1.01f && settleOverIn.scaleX <= 1.02f)
+    }
+
+    @Test
+    fun bleBeacon18ByteEncodeDecodeRoundtrip() {
+        val deviceId = "pc-workstation-alpha"
+        val raw = BleBeaconCodec.encode(
+            deviceId = deviceId,
+            isPc = true,
+            hasPairedPeers = true,
+            lanIp = "192.168.1.42",
+            httpPort = 3102,
+            nonce = 0xABCD,
+        )
+        assertEquals(ProtocolConstants.BLE_PAYLOAD_LEN, raw.size)
+        assertEquals(0x56.toByte(), raw[0]) // 'V'
+        assertEquals(0x4C.toByte(), raw[1]) // 'L'
+        assertEquals(0x07.toByte(), raw[2]) // bit0=pc | bit1=paired | bit2=lanIpv4
+        assertEquals((-59).toByte(), raw[9])
+        assertEquals(0x0C.toByte(), raw[14]) // 3102 = 0x0C1E big-endian
+        assertEquals(0x1E.toByte(), raw[15])
+        assertEquals(0xAB.toByte(), raw[16])
+        assertEquals(0xCD.toByte(), raw[17])
+
+        val decoded = BleBeaconCodec.decode(raw)
+        assertTrue(decoded != null)
+        assertTrue(decoded!!.isPc)
+        assertEquals("pc", decoded.kind)
+        assertTrue(decoded.hasPairedPeers)
+        assertTrue(decoded.hasValidLanIpv4)
+        assertEquals(NetworkUtils.sha256Hex(deviceId).take(12), decoded.deviceIdHashHex)
+        assertEquals((-59).toByte(), decoded.txPower)
+        assertEquals("192.168.1.42", decoded.lanIp)
+        assertEquals(3102, decoded.httpPort)
+        assertEquals(0xABCD, decoded.nonce)
+
+        // Tailscale or blank IP encodes as 0.0.0.0 with hasValidLanIpv4 = false
+        val noLan = BleBeaconCodec.encode(
+            deviceId = "android-phone-1",
+            isPc = false,
+            hasPairedPeers = false,
+            lanIp = "100.64.10.5",
+            httpPort = 3103,
+            nonce = 0x0042,
+        )
+        val decNoLan = BleBeaconCodec.decode(noLan)!!
+        assertFalse(decNoLan.isPc)
+        assertEquals("phone", decNoLan.kind)
+        assertFalse(decNoLan.hasPairedPeers)
+        assertFalse(decNoLan.hasValidLanIpv4)
+        assertEquals("", decNoLan.lanIp)
+        assertEquals(3103, decNoLan.httpPort)
+
+        // Invalid magic / wrong length rejected
+        assertNull(BleBeaconCodec.decode(ByteArray(17)))
+        val badMagic = raw.copyOf().apply { this[0] = 0x00 }
+        assertNull(BleBeaconCodec.decode(badMagic))
+    }
+
+    @Test
+    fun bleProximity4StateMachineAntiFalseTriggerAndCooldown() {
+        val ownHash = BleBeaconCodec.hashDeviceIdHex("android-self")
+        val peerBeacon = BleBeaconCodec.decode(
+            BleBeaconCodec.encode(
+                deviceId = "pc-desk-1",
+                isPc = true,
+                hasPairedPeers = true,
+                lanIp = "192.168.1.25",
+                httpPort = 3102,
+                nonce = 1,
+            ),
+        )!!
+        val sm = BleProximityStateMachine(ownHash)
+
+        // 1. Static desk phone sitting right beside laptop at -45 dBm NEVER false-triggers
+        var t = 1_000L
+        val staticRssis = listOf(-45, -44, -46, -45, -44, -45, -46, -45, -44, -45)
+        for (rssi in staticRssis) {
+            assertNull("Static desk must never trigger lock", sm.onSample(peerBeacon, rssi, t))
+            t += 200L
+        }
+        assertEquals(ProximityPeerPhase.DETECTED, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+
+        // 2. Silence > 6s reverts cleanly to IDLE
+        t += 6_500L
+        assertEquals(ProximityPeerPhase.IDLE, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+
+        // 3. Real approach: -72 dBm -> rises >= +8 dBm within 1.5s & >= -62 dBm -> holds >= -48 dBm for >= 450ms -> LOCK
+        assertNull(sm.onSample(peerBeacon, -72, t))
+        assertEquals(ProximityPeerPhase.DETECTED, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+        t += 250L; assertNull(sm.onSample(peerBeacon, -66, t))
+        t += 250L; assertNull(sm.onSample(peerBeacon, -56, t))
+        t += 250L; assertNull(sm.onSample(peerBeacon, -49, t))
+        assertEquals(ProximityPeerPhase.APPROACHING, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+
+        // Hold >= -48 dBm: climb EMA above -48 dBm, then verify <450ms does not lock yet and >=450ms locks!
+        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -52.6
+        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -48.2
+        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -45.3 -> starts 450ms hold timer
+        t += 250L; assertNull(sm.onSample(peerBeacon, -42, t)) // 250ms < 450ms -> still APPROACHING
+        t += 250L
+        val lockEvent = sm.onSample(peerBeacon, -42, t) // 500ms >= 450ms -> PROXIMITY_LOCKED!
+        assertTrue("Expected PROXIMITY_LOCKED after continuous >=450ms hold >= -48 dBm", lockEvent != null)
+        assertEquals(peerBeacon.deviceIdHashHex, lockEvent!!.beacon.deviceIdHashHex)
+        assertEquals(ProximityPeerPhase.COOLDOWN, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+
+        // 4. 60s cooldown suppresses any re-triggers until 60_000ms elapses
+        val duringCooldown = t + 30_000L
+        assertNull(sm.onSample(peerBeacon, -72, duringCooldown))
+        assertNull(sm.onSample(peerBeacon, -40, duringCooldown + 500L))
+        assertEquals(ProximityPeerPhase.COOLDOWN, sm.phaseOf(peerBeacon.deviceIdHashHex, duringCooldown + 500L))
+
+        val afterCooldown = t + 60_001L
+        assertEquals(ProximityPeerPhase.IDLE, sm.phaseOf(peerBeacon.deviceIdHashHex, afterCooldown))
+    }
+
+    @Test
+    fun nfcPairUriBuildParseAndHceSelectAidRoundtrip() {
+        val uri = NfcPairUriCodec.buildPairUri(
+            deviceId = "pc-studio-01",
+            name = "My Workstation (Desk)",
+            lanIp = "192.168.1.88",
+            tailscaleIp = "100.88.12.34",
+            httpPort = 3102,
+            kind = "pc",
+        )
+        assertTrue(uri.startsWith("vela://pair?"))
+        val parsed = NfcPairUriCodec.parsePairUri(uri)
+        assertTrue(parsed != null)
+        assertEquals("pc-studio-01", parsed!!.deviceId)
+        assertEquals("My Workstation (Desk)", parsed.name)
+        assertEquals("192.168.1.88", parsed.lanIp)
+        assertEquals("100.88.12.34", parsed.tailscaleIp)
+        assertEquals(3102, parsed.httpPort)
+        assertEquals("pc", parsed.kind)
+
+        assertNull(NfcPairUriCodec.parsePairUri("https://example.com/pair?id=x"))
+        assertNull(NfcPairUriCodec.parsePairUri("vela://pair?name=MissingId"))
+
+        // HCE SELECT AID F056454C4144524F50 command -> JSON + 90 00 response roundtrip
+        val localDesc = NfcPeerDescriptor(
+            v = 1,
+            deviceId = "android-garnet-7",
+            name = "Redmi Note 13 Pro",
+            kind = "phone",
+            lanIp = "192.168.1.77",
+            tailscaleIp = "100.90.1.2",
+            httpPort = 3103,
+        )
+        assertTrue(NfcHceProtocol.isSelectVelaAid(NfcHceProtocol.SELECT_AID_APDU))
+        val resp = NfcHceProtocol.handleCommandApdu(NfcHceProtocol.SELECT_AID_APDU) { localDesc }
+        assertEquals(0x90.toByte(), resp[resp.size - 2])
+        assertEquals(0x00.toByte(), resp[resp.size - 1])
+        val decodedDesc = NfcHceProtocol.parseSelectResponse(resp)
+        assertEquals(localDesc, decodedDesc)
+
+        // Wrong AID -> 6A 82, unsupported INS -> 6D 00
+        val wrongAid = NfcHceProtocol.SELECT_AID_APDU.copyOf().apply { this[5] = 0x00 }
+        val notFound = NfcHceProtocol.handleCommandApdu(wrongAid) { localDesc }
+        assertEquals(0x6A.toByte(), notFound[0])
+        assertEquals(0x82.toByte(), notFound[1])
+
+        val badIns = byteArrayOf(0x00, 0xB0.toByte(), 0x00, 0x00)
+        val insErr = NfcHceProtocol.handleCommandApdu(badIns) { localDesc }
+        assertEquals(0x6D.toByte(), insErr[0])
+        assertEquals(0x00.toByte(), insErr[1])
+
+        // HCE recent-touch window guard
+        VelaNfcHceService.markRecentHceTouch(10_000L)
+        assertTrue(VelaNfcHceService.wasTouchedRecently(15_000L, nowMs = 20_000L))
+        assertFalse(VelaNfcHceService.wasTouchedRecently(15_000L, nowMs = 30_000L))
+    }
+
+    @Test
+    fun abortedTransferGuardSuppressesZombieRevivalAndMatchesSingleFileTwoWayCancel() {
+        // 1. Bounded 64-entry / 2-minute TTL guard recorded BEFORE socket close suppresses zombie revival
+        val guard = AbortedTransferGuard(maxSize = 64, ttlMs = 120_000L)
+        val t0 = 10_000L
+        guard.markAborted("tx-single-1", t0)
+        assertTrue("Aborted transfer must be suppressed immediately", guard.isAborted("tx-single-1", t0 + 5L))
+        assertTrue("Still suppressed within 2-min TTL", guard.isAborted("tx-single-1", t0 + 119_000L))
+        assertFalse("Expires cleanly after 2-min TTL", guard.isAborted("tx-single-1", t0 + 120_001L))
+        assertFalse("Unrelated transfer is not suppressed", guard.isAborted("tx-other", t0 + 5L))
+
+        // LRU eviction keeps guard strictly bounded to 64 entries
+        for (i in 0 until 70) {
+            guard.markAborted("tx-fill-$i", t0 + 200_000L + i)
+        }
+        assertFalse("Oldest entry evicted past maxSize=64", guard.isAborted("tx-fill-0", t0 + 200_100L))
+        assertTrue("Newest entry retained", guard.isAborted("tx-fill-69", t0 + 200_100L))
+
+        // 2. Single-file 2-way cancel JSON supports omitted or blank batchId + transferId
+        val singleCancelOmitted = json.decodeFromString<BatchCancelPayload>(
+            """{"fromId":"pc-1","scope":"item","transferId":"tx-single-99","reason":"receiver_cancelled"}""",
+        )
+        assertEquals("", singleCancelOmitted.batchId)
+        assertEquals("tx-single-99", singleCancelOmitted.transferId)
+        assertTrue(
+            "Single outgoing transfer matches blank-batchId cancel by transferId",
+            BeamTransferEngine.matchesRemoteCancel(
+                activeBatchId = "tx-single-99",
+                activeTransferId = "tx-single-99",
+                payload = singleCancelOmitted,
+            ),
+        )
+        assertFalse(
+            "Unrelated single outgoing transfer must not match",
+            BeamTransferEngine.matchesRemoteCancel(
+                activeBatchId = "tx-single-100",
+                activeTransferId = "tx-single-100",
+                payload = singleCancelOmitted,
+            ),
+        )
+
+        // 3. Batch item skip matches by batchId OR active transferId
+        val batchItemCancel = BatchCancelPayload(
+            batchId = "batch-42",
+            fromId = "pc-1",
+            scope = "item",
+            transferId = "tx-item-3",
+        )
+        assertTrue(
+            BeamTransferEngine.matchesRemoteCancel(
+                activeBatchId = "batch-42",
+                activeTransferId = "tx-item-3",
+                payload = batchItemCancel,
+            ),
+        )
+        assertTrue(
+            "Matches even when batchId is blank if transferId matches active item",
+            BeamTransferEngine.matchesRemoteCancel(
+                activeBatchId = "batch-42",
+                activeTransferId = "tx-item-3",
+                payload = batchItemCancel.copy(batchId = ""),
+            ),
+        )
+    }
+
+    @Test
+    fun passiveClipboardImageHashValidationAndEchoGuard() {
+        // Wire contract constants
+        assertEquals("/beam/clipboard-image", ProtocolConstants.PATH_PEER_CLIPBOARD_IMAGE)
+        assertEquals("X-Vela-Clip-Hash", ProtocolConstants.HEADER_CLIP_HASH)
+        assertEquals(12 * 1024 * 1024, ProtocolConstants.MAX_CLIPBOARD_IMAGE_BYTES)
+
+        // MIME normalization, extension mapping, and 12 MB cap
+        assertEquals("image/png", ClipboardSyncEchoGuard.normalizeImageMime("image/png; charset=binary"))
+        assertEquals("image/jpeg", ClipboardSyncEchoGuard.normalizeImageMime("IMAGE/JPG"))
+        assertEquals("image/webp", ClipboardSyncEchoGuard.normalizeImageMime("image/webp"))
+        assertNull(ClipboardSyncEchoGuard.normalizeImageMime("text/plain"))
+        assertEquals("jpg", ClipboardSyncEchoGuard.extensionForImageMime("image/jpeg"))
+        assertEquals("webp", ClipboardSyncEchoGuard.extensionForImageMime("image/webp"))
+        assertEquals("png", ClipboardSyncEchoGuard.extensionForImageMime("image/png"))
+        assertFalse(ClipboardSyncEchoGuard.isWithinImageCap(0))
+        assertTrue(ClipboardSyncEchoGuard.isWithinImageCap(1))
+        assertTrue(ClipboardSyncEchoGuard.isWithinImageCap(12 * 1024 * 1024))
+        assertFalse(ClipboardSyncEchoGuard.isWithinImageCap(12 * 1024 * 1024 + 1))
+
+        // SHA-256 bytes hash + echo-loop suppression (both hash and FileProvider URI)
+        val pngStub = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val imgHash = NetworkUtils.sha256HexBytes(pngStub)
+        assertEquals(64, imgHash.length)
+        assertEquals(imgHash, NetworkUtils.sha256HexBytes(pngStub.copyOf()))
+
+        val guard = ClipboardSyncEchoGuard(windowMs = 8_000L)
+        val clipUri = "content://com.veladrop.app.fileprovider/clip_sync/clip_1.png"
+        val t0 = 50_000L
+        assertFalse(guard.shouldSkipOutgoingHash(imgHash, t0))
+        assertFalse(guard.shouldSkipOutgoingUri(clipUri, t0))
+
+        guard.recordIncoming(hash = imgHash, uriString = clipUri, nowMs = t0)
+        assertTrue("Incoming hash must not echo back", guard.shouldSkipOutgoingHash(imgHash, t0 + 500L))
+        assertTrue("Incoming FileProvider URI must not echo back within window", guard.shouldSkipOutgoingUri(clipUri, t0 + 500L))
+        assertFalse("URI echo window expires after 8s", guard.shouldSkipOutgoingUri(clipUri, t0 + 8_001L))
+
+        val secondHash = NetworkUtils.sha256HexBytes(byteArrayOf(1, 2, 3, 4))
+        assertFalse("New distinct image hash is allowed", guard.shouldSkipOutgoingHash(secondHash, t0 + 500L))
+        guard.markBroadcast(secondHash)
+        assertTrue("Already-broadcast hash is deduplicated", guard.shouldSkipOutgoingHash(secondHash, t0 + 10_000L))
+    }
+
+    @Test
+    fun autoMinimizeGateIgnoresProgressTicksAndSenderPortalTimingsMatchSpec() {
+        val gate = AutoMinimizeGate()
+        // First progress tick arms the 3.5s countdown once
+        assertTrue(
+            gate.tryArm(
+                activeId = "tx-1",
+                isActiveTransfer = true,
+                isMinimized = false,
+                isMinimizing = false,
+                isInteracting = false,
+            ),
+        )
+        // Subsequent 50ms progress ticks for the same transfer must NEVER re-arm / reset countdown
+        for (tick in 1..50) {
+            assertFalse(
+                "Progress tick $tick must not restart auto-minimize timer",
+                gate.tryArm(
+                    activeId = "tx-1",
+                    isActiveTransfer = true,
+                    isMinimized = false,
+                    isMinimizing = false,
+                    isInteracting = false,
+                ),
+            )
+        }
+        // Touch pause disarms and blocks re-arming while finger is held down
+        gate.disarm()
+        assertFalse(
+            gate.tryArm(
+                activeId = "tx-1",
+                isActiveTransfer = true,
+                isMinimized = false,
+                isMinimizing = false,
+                isInteracting = true,
+            ),
+        )
+        // Releasing touch without minimizing re-arms cleanly once
+        assertTrue(
+            gate.tryArm(
+                activeId = "tx-1",
+                isActiveTransfer = true,
+                isMinimized = false,
+                isMinimizing = false,
+                isInteracting = false,
+            ),
+        )
+        // While minimized or completed, never arms
+        gate.disarm()
+        assertFalse(gate.tryArm("tx-1", isActiveTransfer = true, isMinimized = true, isMinimizing = false, isInteracting = false))
+        assertFalse(gate.tryArm("tx-1", isActiveTransfer = false, isMinimized = false, isMinimizing = false, isInteracting = false))
+
+        // Tap-to-expand clears minimized + disarms so fresh 3.5s timer arms cleanly once
+        assertTrue(gate.tryArm("tx-1", isActiveTransfer = true, isMinimized = false, isMinimizing = false, isInteracting = false))
+        // New transfer ID arms cleanly without needing manual disarm
+        assertTrue(gate.tryArm("tx-2", isActiveTransfer = true, isMinimized = false, isMinimizing = false, isInteracting = false))
+
+        // v12.1 Sender portal timing contract:
+        // 0–520ms suction, 280–980ms impact bloom & rim sweep, 980–1380ms calm exhale pause (400ms), 420ms easeOutCubic collapse
+        assertEquals(520, SEND_VACUUM_TOTAL_MS)
+        assertEquals(280L, SEND_IMPACT_DELAY_MS)
+        assertEquals(700, SEND_IMPACT_INGEST_MS)
+        assertEquals(1380L, SEND_PORTAL_HOLD_MS)
+        assertEquals(400L, SEND_PORTAL_HOLD_MS - SEND_IMPACT_DELAY_MS - SEND_IMPACT_INGEST_MS)
+        assertEquals(420, SEND_PORTAL_COLLAPSE_MS)
+    }
+
+    @Test
+    fun detectLanInterfaceFilterAndPairedEndpointsIgnoreStaleOffline() {
+        // 1. Virtual/VPN/cellular interfaces must be rejected; genuine Wi-Fi/Ethernet/Hotspot accepted
+        val rejected = listOf(
+            "tun0", "TUN1", "tap0", "rmnet0", "rmnet_data0", "ccmni0",
+            "pdp0", "ppp0", "wg0", "tailscale0", "v4-rmnet0", "dummy0", "lo", "",
+        )
+        for (name in rejected) {
+            assertFalse("Expected interface '$name' to be rejected", NetworkUtils.isGenuineLanInterfaceName(name))
+        }
+        val accepted = listOf("wlan0", "WLAN1", "eth0", "ap0", "swlan0")
+        for (name in accepted) {
+            assertTrue("Expected interface '$name' to be accepted", NetworkUtils.isGenuineLanInterfaceName(name))
+        }
+
+        // 2. Paired peer with STALE online=false must STILL produce direct LAN + Tailscale endpoints
+        val stalePairedTs = DeviceRecord(
+            deviceId = "pc-1",
+            name = "Workstation",
+            kind = "pc",
+            online = false,
+            paired = true,
+            lanIp = "192.168.1.50",
+            tailscaleIp = "100.64.10.20",
+            httpPort = 3102,
+            route = ProtocolConstants.VIA_DIRECT_TAILSCALE,
+        )
+        val tsFirst = BeamTransferEngine.buildDirectEndpoints(stalePairedTs, ProtocolConstants.PATH_PEER_UPLOAD)
+        assertEquals(
+            listOf(
+                ProtocolConstants.VIA_DIRECT_TAILSCALE to "http://100.64.10.20:3102/beam/upload",
+                ProtocolConstants.VIA_DIRECT_LAN to "http://192.168.1.50:3102/beam/upload",
+            ),
+            tsFirst,
+        )
+
+        // Blank LAN IP also prefers Tailscale directly even when stale offline
+        val blankLanPaired = stalePairedTs.copy(lanIp = "", route = "")
+        val tsOnly = BeamTransferEngine.buildDirectEndpoints(blankLanPaired, ProtocolConstants.PATH_PEER_CLIPBOARD)
+        assertEquals(
+            listOf(ProtocolConstants.VIA_DIRECT_TAILSCALE to "http://100.64.10.20:3102/beam/clipboard"),
+            tsOnly,
+        )
+
+        // Active LAN route keeps LAN first with Tailscale fallback
+        val lanFirst = BeamTransferEngine.buildDirectEndpoints(
+            stalePairedTs.copy(online = true, route = ProtocolConstants.VIA_DIRECT_LAN),
+            ProtocolConstants.PATH_PEER_CLIPBOARD_IMAGE,
+        )
+        assertEquals(
+            listOf(
+                ProtocolConstants.VIA_DIRECT_LAN to "http://192.168.1.50:3102/beam/clipboard-image",
+                ProtocolConstants.VIA_DIRECT_TAILSCALE to "http://100.64.10.20:3102/beam/clipboard-image",
+            ),
+            lanFirst,
+        )
+
+        // Unpaired offline peer and always-on vault return no direct endpoints
+        assertTrue(
+            BeamTransferEngine.buildDirectEndpoints(stalePairedTs.copy(paired = false, online = false), ProtocolConstants.PATH_PEER_UPLOAD).isEmpty(),
+        )
+        assertTrue(
+            BeamTransferEngine.buildDirectEndpoints(stalePairedTs.copy(alwaysOn = true), ProtocolConstants.PATH_PEER_UPLOAD).isEmpty(),
+        )
+
+        // Host ordering respects preferTailscale and deduplicates
+        assertEquals(
+            listOf("100.64.10.20", "192.168.1.50"),
+            BeamTransferEngine.orderPeerHosts("192.168.1.50", "100.64.10.20", preferTailscale = true),
+        )
+        assertEquals(
+            listOf("192.168.1.50", "100.64.10.20"),
+            BeamTransferEngine.orderPeerHosts("192.168.1.50", "100.64.10.20", preferTailscale = false),
+        )
+        assertTrue(BeamTransferEngine.isTimeoutFailure(java.net.SocketTimeoutException("connect timed out")))
+        assertFalse(BeamTransferEngine.isTimeoutFailure(IllegalStateException("HTTP 401")))
+
+        // 3. Fast-fail LAN (800-900ms) & Tailscale (5000ms) connect timeouts
+        assertTrue(BeamTransferEngine.LAN_CONNECT_TIMEOUT_MS in 800L..900L)
+        assertEquals(5_000L, BeamTransferEngine.TAILSCALE_CONNECT_TIMEOUT_MS)
+
+        // 4. Self-healing LAN & Tailscale IP sync from /health
+        val health = json.decodeFromString<com.veladrop.app.protocol.HealthResponse>(
+            """{"ok":true,"deviceId":"pc-1","name":"Workstation-New","service":"vela-desktop","lanIp":"192.168.1.99","tailscaleIp":"100.64.20.30"}""",
+        )
+        assertEquals("192.168.1.99", health.lanIp)
+        assertEquals("100.64.20.30", health.tailscaleIp)
+
+        val basePaired = PairedDeviceRecord(
+            deviceId = "pc-1",
+            name = "Workstation",
+            kind = "pc",
+            sharedSecret = "sec-1",
+            lanIp = "192.168.1.50",
+            tailscaleIp = "100.64.10.20",
+            httpPort = 3102,
+        )
+        val healed = VelaRepository.mergeSelfHealedPeer(
+            existing = basePaired,
+            updatedName = health.name,
+            updatedLanIp = health.lanIp,
+            updatedTailscaleIp = health.tailscaleIp,
+        )
+        assertEquals("Workstation-New", healed.name)
+        assertEquals("192.168.1.99", healed.lanIp)
+        assertEquals("100.64.20.30", healed.tailscaleIp)
+
+        // Blank, CGNAT, or link-local lanIp must NEVER overwrite saved lanIp; non-CGNAT must NEVER overwrite tailscaleIp
+        val preserved = VelaRepository.mergeSelfHealedPeer(
+            existing = healed,
+            updatedName = "",
+            updatedLanIp = "100.64.20.30",
+            updatedTailscaleIp = "192.168.1.99",
+        )
+        assertEquals("Workstation-New", preserved.name)
+        assertEquals("192.168.1.99", preserved.lanIp)
+        assertEquals("100.64.20.30", preserved.tailscaleIp)
+        assertFalse(NetworkUtils.isGenuineLanIp("100.64.20.30"))
+        assertFalse(NetworkUtils.isGenuineLanIp("169.254.1.2"))
+        assertFalse(NetworkUtils.isGenuineLanIp("127.0.0.1"))
+        assertTrue(NetworkUtils.isGenuineLanIp("192.168.1.99"))
+        assertTrue(NetworkUtils.isGenuineLanIp("10.0.0.15"))
+
+        // 5. Zero-side-effect pair-check on /beam/clipboard (omitted fromName or malformed JSON never writes raw JSON to clipboard)
+        val (pairCheckParsed, pairCheckText) = LocalHttpReceiver.parseClipboardPayload(
+            bodyStr = """{"transferId":"pair-check","fromId":"pc-1","text":"","passive":true}""",
+            contentType = "application/json; charset=utf-8",
+        )
+        assertTrue(pairCheckParsed != null)
+        assertEquals("pair-check", pairCheckParsed?.transferId)
+        assertEquals("pc-1", pairCheckParsed?.fromId)
+        assertEquals("", pairCheckText)
+
+        val (badJsonParsed, badJsonText) = LocalHttpReceiver.parseClipboardPayload(
+            bodyStr = """{"fromId":"pc-1","broken":""",
+            contentType = "application/json",
+        )
+        assertNull(badJsonParsed)
+        assertEquals("Malformed JSON must never fall back to raw clipboard text", "", badJsonText)
+
+        val (plainParsed, plainText) = LocalHttpReceiver.parseClipboardPayload(
+            bodyStr = "hello plain clipboard",
+            contentType = "text/plain",
+        )
+        assertNull(plainParsed)
+        assertEquals("hello plain clipboard", plainText)
+    }
+}

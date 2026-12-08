@@ -1,0 +1,341 @@
+package com.veladrop.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.veladrop.app.data.VelaRepository
+import com.veladrop.app.data.QuickBeamItem
+import com.veladrop.app.net.NetworkUtils
+import com.veladrop.app.net.NfcPairUriCodec
+import com.veladrop.app.net.NfcProximityManager
+import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.service.VelaService
+import com.veladrop.app.ui.screens.VelaHomeScreen
+import com.veladrop.app.ui.screens.PermissionStatusItem
+import com.veladrop.app.ui.theme.VelaTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private val app: VelaApp get() = application as VelaApp
+    private var pendingPickTarget: DeviceRecord? = null
+    private var resumeTick by mutableIntStateOf(0)
+    private var activityResumed = false
+    private var nfcWriteTarget by mutableStateOf<DeviceRecord?>(null)
+    private var nfcWriteStatus by mutableStateOf<String?>(null)
+    private var nfcWriteSuccess by mutableStateOf(false)
+
+    private val blePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        app.setBleProximityEnabled(app.config.bleProximityEnabled)
+        resumeTick++
+    }
+
+    private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        val target = pendingPickTarget ?: app.repository.resolveActiveTarget()
+        pendingPickTarget = null
+        if (uris.isNotEmpty() && target != null) {
+            app.haptics.suctionThud()
+            app.beamUris(uris, target)
+            val label = if (uris.size == 1) "Sending to ${target.name}…" else "Sending ${uris.size} files to ${target.name}…"
+            app.showToast(label)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        VelaService.start(this)
+        handleDeepLinkIntent(intent)
+
+        setContent {
+            VelaTheme {
+                val connection by app.repository.connection.collectAsState()
+                val localRunning by app.repository.localServerRunning.collectAsState()
+                val allDevices by app.repository.devices.collectAsState()
+                val activeTargetId by app.repository.activeTargetId.collectAsState()
+                val proximityLockedDeviceId by app.repository.proximityLockedDeviceId.collectAsState()
+                val bleStatus by app.bleProximity.status.collectAsState()
+                val pendingPair by app.repository.pendingPairRequest.collectAsState()
+                val history by app.repository.history.collectAsState()
+                val outgoing by app.repository.activeOutgoing.collectAsState()
+                val outgoingBatch by app.repository.activeOutgoingBatch.collectAsState()
+                var quickItems by remember { mutableStateOf<List<QuickBeamItem>>(emptyList()) }
+                var refreshCounter by remember { mutableIntStateOf(0) }
+                var autoClip by remember { mutableStateOf(app.config.autoClipboardSync) }
+                var autoGallery by remember { mutableStateOf(app.config.autoOpenGallery) }
+                var sortByCategory by remember { mutableStateOf(app.config.sortByCategory) }
+                var bleProximityEnabled by remember { mutableStateOf(app.config.bleProximityEnabled) }
+
+                val pairedPeers = remember(allDevices, activeTargetId) {
+                    val sorted = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
+                    if (activeTargetId == null) sorted
+                    else sorted.sortedByDescending { it.deviceId == activeTargetId }
+                }
+                val nearbyPeers = remember(allDevices) {
+                    VelaRepository.sortNearbyUnpairedDevices(allDevices, app.config.deviceId)
+                }
+
+                LaunchedEffect(refreshCounter, resumeTick) {
+                    val clip = app.readClipboardText()
+                    quickItems = app.repository.loadQuickBeamItems(clip, app.config.dropDirPath)
+                }
+
+                val perms = remember(resumeTick) { buildPermissionStatuses() }
+                val nfcStatus = remember(resumeTick) { NfcProximityManager.getStatus(this@MainActivity) }
+                val myTailscaleIp = remember(refreshCounter, resumeTick) { NetworkUtils.detectTailscaleIp() }
+
+                VelaHomeScreen(
+                    connection = connection,
+                    localServerRunning = localRunning,
+                    autoClipboardSync = autoClip,
+                    autoOpenGallery = autoGallery,
+                    sortByCategory = sortByCategory,
+                    bleProximityEnabled = bleProximityEnabled,
+                    bleStatus = bleStatus,
+                    nfcStatus = nfcStatus,
+                    proximityLockedDeviceId = proximityLockedDeviceId,
+                    nfcWriteTarget = nfcWriteTarget,
+                    nfcWriteStatus = nfcWriteStatus,
+                    nfcWriteSuccess = nfcWriteSuccess,
+                    pairedPeers = pairedPeers,
+                    nearbyPeers = nearbyPeers,
+                    activeTargetId = activeTargetId,
+                    pendingPairRequest = pendingPair,
+                    quickItems = quickItems,
+                    history = history,
+                    outgoing = outgoing,
+                    outgoingBatch = outgoingBatch,
+                    permissions = perms,
+                    haptics = app.haptics,
+                    currentDeviceName = app.config.deviceName,
+                    currentToken = app.config.token,
+                    currentLanServer = app.config.lanServer,
+                    currentTsServer = app.config.tailscaleServer,
+                    myTailscaleIp = myTailscaleIp,
+                    onCopyText = { text ->
+                        app.copyTextToClipboard("Vela", text)
+                        app.showToast("Copied $text")
+                    },
+                    onPairByIp = { address, onResult ->
+                        app.pairByIp(address, onResult)
+                    },
+                    onToggleAutoClipboard = { enabled ->
+                        autoClip = enabled
+                        app.config.autoClipboardSync = enabled
+                    },
+                    onToggleAutoGallery = { enabled ->
+                        autoGallery = enabled
+                        app.config.autoOpenGallery = enabled
+                    },
+                    onToggleSortByCategory = { enabled ->
+                        sortByCategory = enabled
+                        app.config.sortByCategory = enabled
+                    },
+                    onToggleBleProximity = { enabled ->
+                        bleProximityEnabled = enabled
+                        app.setBleProximityEnabled(enabled)
+                        if (enabled && !app.bleProximity.hasRequiredPermissions()) {
+                            val reqPerms = app.bleProximity.requiredRuntimePermissions()
+                            if (reqPerms.isNotEmpty()) {
+                                blePermissionLauncher.launch(reqPerms)
+                            }
+                        }
+                    },
+                    onStartWriteNfcSticker = { device ->
+                        nfcWriteTarget = device
+                        nfcWriteSuccess = false
+                        nfcWriteStatus = null
+                        refreshNfcReaderMode()
+                    },
+                    onDismissWriteNfcSticker = {
+                        nfcWriteTarget = null
+                        nfcWriteSuccess = false
+                        nfcWriteStatus = null
+                        refreshNfcReaderMode()
+                    },
+                    onSelectActiveTarget = { dev ->
+                        app.repository.setActiveTarget(dev.deviceId)
+                    },
+                    onRequestPair = { dev ->
+                        app.requestPair(dev)
+                    },
+                    onRespondPair = { requestId, accepted ->
+                        app.respondPair(requestId, accepted)
+                    },
+                    onUnpairDevice = { dev ->
+                        app.unpairDevice(dev.deviceId)
+                    },
+                    onBeamQuickItem = { item, target ->
+                        app.beamQuickItem(item, target)
+                    },
+                    onBeamClipboardTo = { target ->
+                        val text = app.readClipboardText()
+                        if (text.isNullOrBlank()) {
+                            app.showToast("Clipboard is empty")
+                        } else {
+                            app.beamClipboard(text, target)
+                            app.showToast("Sending clipboard to ${target.name}")
+                        }
+                    },
+                    onPickFileFor = { target ->
+                        pendingPickTarget = target
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onOpenQuickSheet = {
+                        startActivity(Intent(this, QuickBeamSheetActivity::class.java))
+                    },
+                    onRefreshItems = {
+                        VelaService.start(this, VelaService.ACTION_RECONNECT)
+                        refreshCounter++
+                        resumeTick++
+                    },
+                    onReconnect = {
+                        VelaService.start(this, VelaService.ACTION_RECONNECT)
+                    },
+                    onSaveSettings = { devName, token, lan, ts ->
+                        if (devName.isNotBlank()) app.config.deviceName = devName
+                        app.config.token = token
+                        app.config.lanServer = lan
+                        app.config.tailscaleServer = ts
+                        VelaService.start(this, VelaService.ACTION_RECONNECT)
+                        app.showToast("Saved & scanning LAN")
+                    },
+                    onOpenHistoryItem = { item ->
+                        if (!item.savedPath.isNullOrBlank()) {
+                            app.openFile(item.savedPath)
+                        } else if (!item.textPreview.isNullOrBlank()) {
+                            app.copyTextToClipboard("Vela", item.textPreview)
+                            app.showToast("Copied")
+                        }
+                    },
+                    onDismissOutgoing = {
+                        app.repository.setOutgoing(null)
+                    },
+                    onSkipOutgoingBatchItem = {
+                        app.skipActiveOutgoingBatchItem()
+                    },
+                    onCancelOutgoingBatch = {
+                        app.cancelActiveOutgoingBatch()
+                    },
+                    onDismissOutgoingBatch = {
+                        app.repository.setOutgoingBatch(null)
+                    },
+                    onSimulateIncomingPreview = {
+                        VelaService.start(this, VelaService.ACTION_SIMULATE_INCOMING)
+                    },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        app.repository.setMainActivityVisible(true)
+        resumeTick++
+        VelaService.start(this)
+        app.discoveryManager.scanNow()
+        app.bleProximity.startOrRefresh()
+        refreshNfcReaderMode()
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        NfcProximityManager.disableReaderMode(this)
+        app.repository.setMainActivityVisible(false)
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            app.clipboardSync.syncFromFocusedClipboard(forceManual = false)
+        }
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val peer = NfcProximityManager.extractPairDescriptorFromIntent(intent) ?: return
+        app.handleNfcPeerDiscovered(peer, viaHce = false)
+    }
+
+    private fun refreshNfcReaderMode() {
+        if (!activityResumed) return
+        val writeTarget = nfcWriteTarget
+        if (writeTarget != null) {
+            val pairUri = NfcPairUriCodec.buildPairUri(writeTarget)
+            NfcProximityManager.enableReaderMode(
+                activity = this,
+                onPeerDiscovered = { _, _ -> },
+                onTagForWrite = { tag ->
+                    app.appScope.launch(Dispatchers.IO) {
+                        val res = NfcProximityManager.writePairUriToTag(tag, pairUri)
+                        runOnUiThread {
+                            if (res.isSuccess) {
+                                app.haptics.completeChime()
+                                nfcWriteSuccess = true
+                                nfcWriteStatus = "Sticker written for ${writeTarget.name}!"
+                            } else {
+                                nfcWriteSuccess = false
+                                nfcWriteStatus = res.exceptionOrNull()?.message ?: "Could not write sticker — hold steady and retry"
+                            }
+                        }
+                    }
+                },
+            )
+        } else {
+            NfcProximityManager.enableReaderMode(
+                activity = this,
+                onPeerDiscovered = { peer, viaHce ->
+                    app.handleNfcPeerDiscovered(peer, viaHce)
+                },
+            )
+        }
+    }
+
+    private fun buildPermissionStatuses(): List<PermissionStatusItem> {
+        val overlayOk = Settings.canDrawOverlays(this)
+        val filesOk = Environment.isExternalStorageManager()
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
+
+        return listOf(
+            PermissionStatusItem("overlay", "Overlay", overlayOk) {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            },
+            PermissionStatusItem("files", "Storage", filesOk) {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+                }.onFailure {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            },
+            PermissionStatusItem("battery", "Battery", batteryOk) {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                }
+            },
+        )
+    }
+}

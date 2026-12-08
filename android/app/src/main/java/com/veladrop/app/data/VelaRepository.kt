@@ -1,0 +1,1352 @@
+package com.veladrop.app.data
+
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import com.veladrop.app.net.BleBeaconCodec
+import com.veladrop.app.net.NetworkUtils
+import com.veladrop.app.protocol.BatchAnnouncePayload
+import com.veladrop.app.protocol.BatchItemStatus
+import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.IncomingBatchItemState
+import com.veladrop.app.protocol.IncomingBatchState
+import com.veladrop.app.protocol.OutgoingBatchState
+import com.veladrop.app.protocol.PairedDeviceRecord
+import com.veladrop.app.protocol.PendingPairRequest
+import com.veladrop.app.protocol.ProtocolConstants
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+sealed interface ConnectionStatus {
+    data object Connecting : ConnectionStatus
+    data class Connected(val routeLabel: String, val rttMs: Long?) : ConnectionStatus
+    data class Disconnected(val reason: String = "Offline") : ConnectionStatus
+}
+
+data class IncomingBeamState(
+    val transferId: String,
+    val fromId: String,
+    val fromName: String,
+    val kind: String,
+    val filename: String,
+    val mime: String,
+    val sizeBytes: Long,
+    val sentBytes: Long = 0L,
+    val pct: Int = 0,
+    val thumbBase64: String? = null,
+    val textContent: String? = null,
+    val savedPath: String? = null,
+    val savedFolder: String? = null,
+    val autoOpened: Boolean = false,
+    val via: String = ProtocolConstants.VIA_DIRECT_LAN,
+    val completed: Boolean = false,
+    val ok: Boolean = true,
+    val error: String? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class PassiveClipBanner(
+    val id: String,
+    val fromName: String,
+    val preview: String,
+    val isImage: Boolean = false,
+    val customLabel: String? = null,
+    val timestamp: Long = System.currentTimeMillis(),
+)
+
+data class ProximityNearbyBanner(
+    val id: String,
+    val deviceId: String,
+    val peerName: String,
+    val kind: String = "pc",
+    val timestamp: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Bounded TTL guard (default 64 IDs / 2-minute TTL) preventing aborted transfers from reviving
+ * as zombie error cards or replaying IN animations when the cancelled HTTP socket throws IOException.
+ */
+class AbortedTransferGuard(
+    private val maxSize: Int = 64,
+    private val ttlMs: Long = 120_000L,
+) {
+    private val entries = LinkedHashMap<String, Long>()
+
+    @Synchronized
+    fun markAborted(transferId: String, nowMs: Long = System.currentTimeMillis()) {
+        if (transferId.isBlank()) return
+        pruneLocked(nowMs)
+        entries.remove(transferId)
+        entries[transferId] = nowMs + ttlMs
+        while (entries.size > maxSize) {
+            val it = entries.entries.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            } else break
+        }
+    }
+
+    @Synchronized
+    fun isAborted(transferId: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (transferId.isNullOrBlank()) return false
+        pruneLocked(nowMs)
+        val exp = entries[transferId] ?: return false
+        return nowMs <= exp
+    }
+
+    @Synchronized
+    fun clear(transferId: String) {
+        entries.remove(transferId)
+    }
+
+    private fun pruneLocked(nowMs: Long) {
+        val it = entries.entries.iterator()
+        while (it.hasNext()) {
+            if (nowMs > it.next().value) it.remove()
+        }
+    }
+}
+
+/**
+ * Pure per-transfer 3.5s auto-minimize gate preventing 50ms progress ticks from ever
+ * cancelling or restarting the countdown timer. Re-arms ONLY on a new transfer ID,
+ * after touch interaction ends without minimizing, or after tapping the pill to expand.
+ */
+class AutoMinimizeGate {
+    private var armedId: String? = null
+
+    @Synchronized
+    fun tryArm(
+        activeId: String,
+        isActiveTransfer: Boolean,
+        isMinimized: Boolean,
+        isMinimizing: Boolean,
+        isInteracting: Boolean,
+    ): Boolean {
+        if (activeId.isBlank() || !isActiveTransfer || isMinimized || isMinimizing || isInteracting) {
+            return false
+        }
+        if (armedId == activeId) return false
+        armedId = activeId
+        return true
+    }
+
+    @Synchronized
+    fun disarm() {
+        armedId = null
+    }
+
+    @Synchronized
+    fun currentArmedId(): String? = armedId
+}
+
+data class OutgoingBeamState(
+    val transferId: String,
+    val targetDeviceId: String,
+    val targetName: String,
+    val filename: String,
+    val pct: Int = 0,
+    val via: String = ProtocolConstants.VIA_DIRECT_LAN,
+    val savedFolder: String? = null,
+    val completed: Boolean = false,
+    val ok: Boolean = true,
+    val error: String? = null,
+)
+
+@Serializable
+data class TransferHistoryItem(
+    val id: String,
+    val direction: String,
+    val peerName: String,
+    val filename: String,
+    val kind: String,
+    val sizeBytes: Long,
+    val via: String,
+    val savedPath: String? = null,
+    val savedFolder: String? = null,
+    val autoOpened: Boolean = false,
+    val textPreview: String? = null,
+    val ok: Boolean = true,
+    val error: String? = null,
+    val timestamp: Long = System.currentTimeMillis(),
+)
+
+data class QuickBeamItem(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val kind: String,
+    val uri: Uri? = null,
+    val file: File? = null,
+    val text: String? = null,
+    val mime: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+)
+
+class VelaRepository(
+    private val context: Context,
+    private val config: VelaConfig,
+) {
+    private val historyPrefs = context.getSharedPreferences("vela_history", Context.MODE_PRIVATE)
+    private val sentTransferIds = LinkedHashSet<String>()
+
+    private val pairedMap = ConcurrentHashMap<String, PairedDeviceRecord>()
+    private val discoveredMap = ConcurrentHashMap<String, DeviceRecord>()
+    private val serverMap = ConcurrentHashMap<String, DeviceRecord>()
+    private val polledMap = ConcurrentHashMap<String, PolledPeerState>()
+
+    private val _connection = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Connected("LAN Ready", null))
+    val connection: StateFlow<ConnectionStatus> = _connection.asStateFlow()
+
+    private val _localServerRunning = MutableStateFlow(false)
+    val localServerRunning: StateFlow<Boolean> = _localServerRunning.asStateFlow()
+
+    private val _devices = MutableStateFlow<List<DeviceRecord>>(emptyList())
+    val devices: StateFlow<List<DeviceRecord>> = _devices.asStateFlow()
+
+    private val _activeTargetId = MutableStateFlow<String?>(config.activeTargetId)
+    val activeTargetId: StateFlow<String?> = _activeTargetId.asStateFlow()
+
+    private val _pendingPairRequest = MutableStateFlow<PendingPairRequest?>(null)
+    val pendingPairRequest: StateFlow<PendingPairRequest?> = _pendingPairRequest.asStateFlow()
+
+    private val _activeIncoming = MutableStateFlow<IncomingBeamState?>(null)
+    val activeIncoming: StateFlow<IncomingBeamState?> = _activeIncoming.asStateFlow()
+
+    private val _activeIncomingBatch = MutableStateFlow<IncomingBatchState?>(null)
+    val activeIncomingBatch: StateFlow<IncomingBatchState?> = _activeIncomingBatch.asStateFlow()
+
+    private val _activeOutgoing = MutableStateFlow<OutgoingBeamState?>(null)
+    val activeOutgoing: StateFlow<OutgoingBeamState?> = _activeOutgoing.asStateFlow()
+
+    private val _activeOutgoingBatch = MutableStateFlow<OutgoingBatchState?>(null)
+    val activeOutgoingBatch: StateFlow<OutgoingBatchState?> = _activeOutgoingBatch.asStateFlow()
+
+    private val _mainActivityVisible = MutableStateFlow(false)
+    val mainActivityVisible: StateFlow<Boolean> = _mainActivityVisible.asStateFlow()
+
+    private val _passiveClipBanner = MutableStateFlow<PassiveClipBanner?>(null)
+    val passiveClipBanner: StateFlow<PassiveClipBanner?> = _passiveClipBanner.asStateFlow()
+
+    private val _proximityLockedDeviceId = MutableStateFlow<String?>(null)
+    val proximityLockedDeviceId: StateFlow<String?> = _proximityLockedDeviceId.asStateFlow()
+
+    private val _proximityNearbyBanner = MutableStateFlow<ProximityNearbyBanner?>(null)
+    val proximityNearbyBanner: StateFlow<ProximityNearbyBanner?> = _proximityNearbyBanner.asStateFlow()
+
+    private val incomingBatchLock = Any()
+    private val cancelledBatchIds = LinkedHashSet<String>()
+    private val skippedTransferIds = LinkedHashSet<String>()
+    val abortedTransferGuard = AbortedTransferGuard(maxSize = 64, ttlMs = 120_000L)
+    private var incomingBatchLastSampleBytes = 0L
+    private var incomingBatchLastSampleMs = 0L
+
+    private val _history = MutableStateFlow<List<TransferHistoryItem>>(loadHistory())
+    val history: StateFlow<List<TransferHistoryItem>> = _history.asStateFlow()
+
+    init {
+        for (p in config.loadPairedDevices()) {
+            pairedMap[p.deviceId] = p
+        }
+        rebuildDevices()
+    }
+
+    fun setConnection(status: ConnectionStatus) {
+        _connection.value = status
+    }
+
+    fun setLocalServerRunning(running: Boolean) {
+        _localServerRunning.value = running
+    }
+
+    fun updateDiscoveredPeers(peers: List<DeviceRecord>) {
+        discoveredMap.clear()
+        var metadataChanged = false
+        for (p in peers) {
+            if (p.deviceId == config.deviceId) continue
+            discoveredMap[p.deviceId] = p
+            val existing = pairedMap[p.deviceId]
+            if (existing != null) {
+                if (existing.lanIp != p.lanIp || existing.httpPort != p.httpPort || existing.name != p.name) {
+                    pairedMap[p.deviceId] = existing.copy(
+                        name = p.name,
+                        lanIp = p.lanIp,
+                        tailscaleIp = p.tailscaleIp.ifBlank { existing.tailscaleIp },
+                        httpPort = p.httpPort,
+                    )
+                    metadataChanged = true
+                }
+            }
+        }
+        if (metadataChanged) persistPaired()
+        rebuildDevices()
+    }
+
+    fun updateDevices(serverDevices: List<DeviceRecord>) {
+        serverMap.clear()
+        for (d in serverDevices) {
+            if (d.deviceId != config.deviceId) {
+                serverMap[d.deviceId] = d
+            }
+        }
+        rebuildDevices()
+    }
+
+    fun addPairedPeer(record: PairedDeviceRecord) {
+        pairedMap[record.deviceId] = record
+        persistPaired()
+        _activeTargetId.value = record.deviceId
+        config.activeTargetId = record.deviceId
+        rebuildDevices()
+    }
+
+    fun removePairedPeer(deviceId: String): PairedDeviceRecord? {
+        val removed = pairedMap.remove(deviceId)
+        polledMap.remove(deviceId)
+        if (removed != null) {
+            persistPaired()
+            if (_activeTargetId.value == deviceId) {
+                _activeTargetId.value = null
+                config.activeTargetId = null
+            }
+            rebuildDevices()
+        }
+        return removed
+    }
+
+    fun pairedDevicesSnapshot(): List<PairedDeviceRecord> = pairedMap.values.toList()
+
+    fun getPairedPeer(deviceId: String): PairedDeviceRecord? = pairedMap[deviceId]
+
+    fun isDiscoveredOnLan(deviceId: String): Boolean = discoveredMap.containsKey(deviceId)
+
+    fun evictStaleDiscoveredPeer(deviceId: String) {
+        if (discoveredMap.remove(deviceId) != null) {
+            rebuildDevices()
+        }
+    }
+
+    fun clearDiscoveredPeers() {
+        if (discoveredMap.isNotEmpty()) {
+            discoveredMap.clear()
+            rebuildDevices()
+        }
+    }
+
+    fun updatePolledReachability(
+        deviceId: String,
+        online: Boolean,
+        rttMs: Long?,
+        viaTailscale: Boolean,
+        updatedName: String? = null,
+        updatedLanIp: String? = null,
+        updatedTailscaleIp: String? = null,
+    ) {
+        val prevPoll = polledMap[deviceId]
+        polledMap[deviceId] = PolledPeerState(
+            online = online,
+            rttMs = rttMs ?: if (online && prevPoll?.viaTailscale == viaTailscale) prevPoll.rttMs else null,
+            viaTailscale = viaTailscale,
+            updatedAt = System.currentTimeMillis(),
+        )
+        val existing = pairedMap[deviceId]
+        if (existing != null) {
+            val healed = mergeSelfHealedPeer(
+                existing = existing,
+                updatedName = updatedName,
+                updatedLanIp = updatedLanIp,
+                updatedTailscaleIp = updatedTailscaleIp,
+            )
+            if (healed != existing) {
+                pairedMap[deviceId] = healed
+                persistPaired()
+            }
+        }
+        rebuildDevices()
+    }
+
+    fun setActiveTarget(deviceId: String?) {
+        if (deviceId != null && !pairedMap.containsKey(deviceId)) return
+        _activeTargetId.value = deviceId
+        config.activeTargetId = deviceId
+    }
+
+    fun setProximityLockedDevice(deviceId: String?) {
+        _proximityLockedDeviceId.value = deviceId
+        if (deviceId != null && pairedMap.containsKey(deviceId)) {
+            _activeTargetId.value = deviceId
+            config.activeTargetId = deviceId
+        }
+    }
+
+    fun showProximityNearbyBanner(banner: ProximityNearbyBanner?) {
+        _proximityNearbyBanner.value = banner
+    }
+
+    fun findPairedByDeviceIdHash(hashHex: String): PairedDeviceRecord? {
+        if (hashHex.isBlank()) return null
+        return pairedMap.values.firstOrNull { BleBeaconCodec.hashDeviceIdHex(it.deviceId) == hashHex }
+    }
+
+    fun updatePairedEndpoint(
+        deviceId: String,
+        lanIp: String = "",
+        tailscaleIp: String = "",
+        httpPort: Int = 0,
+        name: String? = null,
+    ): DeviceRecord? {
+        val existing = pairedMap[deviceId] ?: return null
+        val nextLan = lanIp.takeIf { it.isNotBlank() && NetworkUtils.isValidIpv4(it) && !NetworkUtils.isTailscaleIp(it) } ?: existing.lanIp
+        val nextTs = tailscaleIp.takeIf { it.isNotBlank() && NetworkUtils.isValidIpv4(it) } ?: existing.tailscaleIp
+        val nextPort = if (httpPort in 1..65535) httpPort else existing.httpPort
+        val nextName = name?.takeIf { it.isNotBlank() } ?: existing.name
+        if (nextLan != existing.lanIp || nextTs != existing.tailscaleIp || nextPort != existing.httpPort || nextName != existing.name) {
+            pairedMap[deviceId] = existing.copy(
+                name = nextName,
+                lanIp = nextLan,
+                tailscaleIp = nextTs,
+                httpPort = nextPort,
+            )
+            persistPaired()
+            rebuildDevices()
+        }
+        return findDevice(deviceId)
+    }
+
+    fun setPendingPairRequest(request: PendingPairRequest?) {
+        _pendingPairRequest.value = request
+    }
+
+    fun resolvePeerSecret(deviceId: String): String? = pairedMap[deviceId]?.sharedSecret
+
+    fun isPaired(deviceId: String): Boolean = pairedMap.containsKey(deviceId)
+
+    fun targetDevices(): List<DeviceRecord> =
+        sortPairedTargetDevices(_devices.value, config.deviceId)
+
+    fun resolveActiveTarget(): DeviceRecord? {
+        val paired = targetDevices()
+        if (paired.isEmpty()) return null
+        val curId = _activeTargetId.value
+        val matched = paired.firstOrNull { it.deviceId == curId && it.online }
+            ?: paired.firstOrNull { it.online }
+            ?: paired.firstOrNull { it.deviceId == curId }
+            ?: paired.firstOrNull()
+        return matched
+    }
+
+    fun findDevice(deviceId: String): DeviceRecord? =
+        _devices.value.firstOrNull { it.deviceId == deviceId }
+
+    private fun persistPaired() {
+        config.savePairedDevices(pairedMap.values.toList())
+    }
+
+    private fun rebuildDevices() {
+        val list = mergePeerStates(
+            paired = pairedMap.values.toList(),
+            polled = polledMap.toMap(),
+            server = serverMap.values.toList(),
+            discovered = discoveredMap.values.toList(),
+        )
+        _devices.value = list
+
+        val cur = _activeTargetId.value
+        if (cur == null || !pairedMap.containsKey(cur)) {
+            val next = sortPairedTargetDevices(list, config.deviceId).firstOrNull()?.deviceId
+            _activeTargetId.value = next
+            config.activeTargetId = next
+        }
+    }
+
+    fun showPassiveClipBanner(
+        id: String,
+        fromName: String,
+        text: String,
+        isImage: Boolean = false,
+        customLabel: String? = null,
+    ) {
+        _passiveClipBanner.value = PassiveClipBanner(
+            id = id,
+            fromName = fromName,
+            preview = text.trim().replace('\n', ' ').take(48),
+            isImage = isImage,
+            customLabel = customLabel,
+        )
+    }
+
+    fun dismissPassiveClipBanner(id: String? = null) {
+        if (id == null || _passiveClipBanner.value?.id == id) {
+            _passiveClipBanner.value = null
+        }
+    }
+
+    fun markTransferAborted(transferId: String, nowMs: Long = System.currentTimeMillis()) {
+        if (transferId.isBlank()) return
+        abortedTransferGuard.markAborted(transferId, nowMs)
+        synchronized(incomingBatchLock) {
+            skippedTransferIds.add(transferId)
+            if (skippedTransferIds.size > 128) {
+                skippedTransferIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            }
+        }
+        if (_activeIncoming.value?.transferId == transferId) {
+            _activeIncoming.value = null
+        }
+    }
+
+    fun isTransferAborted(transferId: String?, nowMs: Long = System.currentTimeMillis()): Boolean =
+        abortedTransferGuard.isAborted(transferId, nowMs)
+
+    fun showIncomingPrepare(state: IncomingBeamState) {
+        if (isTransferAborted(state.transferId)) return
+        _activeIncoming.update { cur ->
+            if (cur != null && cur.transferId == state.transferId) {
+                cur.copy(
+                    fromName = state.fromName.ifBlank { cur.fromName },
+                    thumbBase64 = state.thumbBase64 ?: cur.thumbBase64,
+                    textContent = state.textContent ?: cur.textContent,
+                    sizeBytes = if (cur.sizeBytes > 0L) cur.sizeBytes else state.sizeBytes,
+                    savedFolder = cur.savedFolder ?: state.savedFolder,
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    fun updateIncomingProgress(transferId: String, sentBytes: Long, totalBytes: Long, pct: Int) {
+        if (isTransferAborted(transferId)) return
+        _activeIncoming.update { cur ->
+            if (cur == null || cur.transferId != transferId) cur
+            else cur.copy(
+                sentBytes = sentBytes,
+                sizeBytes = if (totalBytes > 0) totalBytes else cur.sizeBytes,
+                pct = pct.coerceIn(0, 100),
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun completeIncoming(
+        transferId: String,
+        filename: String,
+        savedPath: String?,
+        via: String,
+        ok: Boolean,
+        error: String? = null,
+        fromId: String = "peer",
+        fromName: String = "Peer",
+        kind: String = "file",
+        sizeBytes: Long = 0L,
+        textContent: String? = null,
+        savedFolder: String? = null,
+        autoOpened: Boolean = false,
+    ) {
+        if (isTransferAborted(transferId)) return
+        val cur = _activeIncoming.value
+        val resolvedFromName = if (cur != null && cur.transferId == transferId) cur.fromName else fromName
+        val resolvedFromId = if (cur != null && cur.transferId == transferId) cur.fromId else fromId
+        val resolvedSize = if (sizeBytes > 0) sizeBytes else (cur?.sizeBytes ?: 0L)
+        val resolvedKind = if (cur != null && cur.transferId == transferId) cur.kind else kind
+        val resolvedFolder = savedFolder ?: cur?.savedFolder
+
+        _activeIncoming.value = if (cur != null && cur.transferId == transferId) {
+            cur.copy(
+                filename = filename.ifBlank { cur.filename },
+                savedPath = savedPath ?: cur.savedPath,
+                savedFolder = resolvedFolder,
+                autoOpened = autoOpened || cur.autoOpened,
+                textContent = textContent ?: cur.textContent,
+                via = via,
+                pct = if (ok) 100 else cur.pct,
+                sizeBytes = resolvedSize,
+                completed = true,
+                ok = ok,
+                error = error,
+                updatedAt = System.currentTimeMillis(),
+            )
+        } else {
+            IncomingBeamState(
+                transferId = transferId,
+                fromId = resolvedFromId,
+                fromName = resolvedFromName,
+                kind = resolvedKind,
+                filename = filename,
+                mime = NetworkUtils.guessMimeFromName(filename),
+                sizeBytes = resolvedSize,
+                sentBytes = resolvedSize,
+                pct = if (ok) 100 else 0,
+                textContent = textContent,
+                savedPath = savedPath,
+                savedFolder = resolvedFolder,
+                autoOpened = autoOpened,
+                via = via,
+                completed = true,
+                ok = ok,
+                error = error,
+            )
+        }
+
+        addHistory(
+            TransferHistoryItem(
+                id = transferId,
+                direction = "in",
+                peerName = resolvedFromName,
+                filename = filename,
+                kind = resolvedKind,
+                sizeBytes = resolvedSize,
+                via = via,
+                savedPath = savedPath,
+                savedFolder = resolvedFolder,
+                autoOpened = autoOpened,
+                textPreview = textContent?.take(120),
+                ok = ok,
+                error = error,
+            )
+        )
+    }
+
+    fun registerOutgoingTransfer(transferId: String) {
+        synchronized(sentTransferIds) {
+            sentTransferIds.add(transferId)
+            if (sentTransferIds.size > 100) {
+                sentTransferIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            }
+        }
+    }
+
+    fun isOutgoingTransfer(transferId: String): Boolean =
+        synchronized(sentTransferIds) { sentTransferIds.contains(transferId) }
+
+    fun dismissIncoming() {
+        _activeIncoming.value = null
+    }
+
+    fun startIncomingBatch(payload: BatchAnnouncePayload, via: String) {
+        synchronized(incomingBatchLock) {
+            val now = System.currentTimeMillis()
+            cancelledBatchIds.remove(payload.batchId)
+            payload.items.forEach { skippedTransferIds.remove(it.transferId) }
+            incomingBatchLastSampleBytes = 0L
+            incomingBatchLastSampleMs = now
+            _activeIncoming.value = null
+            _activeIncomingBatch.value = reduceBatchAnnounce(payload, via, now)
+        }
+    }
+
+    fun isIncomingBatchCancelled(batchId: String): Boolean = synchronized(incomingBatchLock) {
+        cancelledBatchIds.contains(batchId) ||
+            (_activeIncomingBatch.value?.let { it.batchId == batchId && it.cancelled } == true)
+    }
+
+    fun isTransferSkipped(transferId: String): Boolean = synchronized(incomingBatchLock) {
+        skippedTransferIds.contains(transferId)
+    }
+
+    fun skipIncomingBatchItem(batchId: String, transferId: String, reason: String? = "skipped"): IncomingBatchState? {
+        if (transferId.isNotBlank()) {
+            abortedTransferGuard.markAborted(transferId)
+        }
+        synchronized(incomingBatchLock) {
+            if (transferId.isNotBlank()) {
+                skippedTransferIds.add(transferId)
+                if (skippedTransferIds.size > 128) {
+                    skippedTransferIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+                }
+            }
+            val cur = _activeIncomingBatch.value ?: return null
+            if (cur.batchId != batchId) return cur
+            val next = reduceBatchSkipItem(cur, transferId, reason, System.currentTimeMillis())
+            _activeIncomingBatch.value = next
+            return next
+        }
+    }
+
+    fun onIncomingBatchUploadStart(
+        batchId: String,
+        index: Int,
+        totalFiles: Int,
+        totalBytes: Long,
+        transferId: String,
+        fromId: String,
+        fromName: String,
+        filename: String,
+        mime: String,
+        kind: String,
+        sizeBytes: Long,
+        via: String,
+    ) {
+        synchronized(incomingBatchLock) {
+            if (cancelledBatchIds.contains(batchId) || skippedTransferIds.contains(transferId)) return
+            val now = System.currentTimeMillis()
+            _activeIncoming.value = null
+            val cur = _activeIncomingBatch.value
+            if (cur == null || cur.batchId != batchId) {
+                incomingBatchLastSampleBytes = 0L
+                incomingBatchLastSampleMs = now
+            }
+            _activeIncomingBatch.value = reduceBatchUploadStart(
+                cur = cur,
+                batchId = batchId,
+                index = index,
+                totalFiles = totalFiles,
+                totalBytes = totalBytes,
+                transferId = transferId,
+                fromId = fromId,
+                fromName = fromName,
+                filename = filename,
+                mime = mime,
+                kind = kind,
+                sizeBytes = sizeBytes,
+                via = via,
+                nowMs = now,
+            )
+        }
+    }
+
+    fun updateIncomingBatchItemProgress(
+        batchId: String,
+        index: Int,
+        transferId: String,
+        receivedBytes: Long,
+        itemTotalBytes: Long,
+    ) {
+        synchronized(incomingBatchLock) {
+            if (cancelledBatchIds.contains(batchId) || skippedTransferIds.contains(transferId)) return
+            val cur = _activeIncomingBatch.value ?: return
+            if (cur.batchId != batchId || cur.cancelled) return
+            val now = System.currentTimeMillis()
+            val provisional = reduceBatchItemProgress(
+                cur = cur,
+                index = index,
+                transferId = transferId,
+                receivedBytes = receivedBytes,
+                itemTotalBytes = itemTotalBytes,
+                throughputMbps = cur.throughputMbps,
+                nowMs = now,
+            )
+            val dtMs = now - incomingBatchLastSampleMs
+            val nextMbps = if (dtMs >= 120L && provisional.receivedBytes >= incomingBatchLastSampleBytes) {
+                val deltaBytes = provisional.receivedBytes - incomingBatchLastSampleBytes
+                val instMbps = (deltaBytes.toDouble() / (1024.0 * 1024.0)) / (dtMs.toDouble() / 1000.0)
+                incomingBatchLastSampleBytes = provisional.receivedBytes
+                incomingBatchLastSampleMs = now
+                if (cur.throughputMbps <= 0.05) instMbps else cur.throughputMbps * 0.65 + instMbps * 0.35
+            } else {
+                cur.throughputMbps
+            }
+            _activeIncomingBatch.value = provisional.copy(throughputMbps = nextMbps)
+        }
+    }
+
+    fun markIncomingBatchItemPeeling(
+        batchId: String,
+        index: Int,
+        transferId: String,
+        savedPath: String?,
+        saveDir: String?,
+        savedFolder: String?,
+        writtenBytes: Long,
+        ok: Boolean,
+        error: String? = null,
+    ) {
+        synchronized(incomingBatchLock) {
+            if (cancelledBatchIds.contains(batchId) || skippedTransferIds.contains(transferId)) return
+            val cur = _activeIncomingBatch.value ?: return
+            if (cur.batchId != batchId) return
+            val now = System.currentTimeMillis()
+            _activeIncomingBatch.value = reduceBatchItemPeeling(
+                cur = cur,
+                index = index,
+                transferId = transferId,
+                savedPath = savedPath,
+                saveDir = saveDir,
+                savedFolder = savedFolder,
+                writtenBytes = writtenBytes,
+                ok = ok,
+                error = error,
+                nowMs = now,
+            )
+        }
+    }
+
+    fun finalizeIncomingBatchItemPeel(batchId: String, index: Int, transferId: String) {
+        synchronized(incomingBatchLock) {
+            if (skippedTransferIds.contains(transferId)) return
+            val cur = _activeIncomingBatch.value ?: return
+            if (cur.batchId != batchId) return
+            _activeIncomingBatch.value = reduceBatchItemPeelDone(
+                cur = cur,
+                index = index,
+                transferId = transferId,
+                nowMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun cancelIncomingBatch(batchId: String, reason: String? = null) {
+        synchronized(incomingBatchLock) {
+            cancelledBatchIds.add(batchId)
+            if (cancelledBatchIds.size > 32) {
+                cancelledBatchIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            }
+            val cur = _activeIncomingBatch.value ?: return
+            if (cur.batchId != batchId) return
+            cur.items.forEach { item ->
+                if (item.status != BatchItemStatus.COMPLETE && item.status != BatchItemStatus.PEELING) {
+                    abortedTransferGuard.markAborted(item.transferId)
+                }
+            }
+            _activeIncomingBatch.value = reduceBatchCancel(cur, reason, System.currentTimeMillis())
+        }
+    }
+
+    fun dismissIncomingBatch(batchId: String? = null) {
+        synchronized(incomingBatchLock) {
+            val cur = _activeIncomingBatch.value
+            if (batchId == null || cur?.batchId == batchId) {
+                _activeIncomingBatch.value = null
+            }
+        }
+    }
+
+    fun setOutgoing(state: OutgoingBeamState?) {
+        _activeOutgoing.value = state
+    }
+
+    fun setOutgoingBatch(state: OutgoingBatchState?) {
+        _activeOutgoingBatch.value = state
+    }
+
+    fun setMainActivityVisible(visible: Boolean) {
+        _mainActivityVisible.value = visible
+    }
+
+    fun addHistory(item: TransferHistoryItem) {
+        _history.update { list ->
+            val deduped = list.filterNot { it.id == item.id && it.direction == item.direction }
+            val next = (listOf(item) + deduped).take(40)
+            persistHistory(next)
+            next
+        }
+    }
+
+    private fun persistHistory(items: List<TransferHistoryItem>) {
+        runCatching {
+            historyPrefs.edit()
+                .putString("items", ProtocolConstants.json.encodeToString(items))
+                .apply()
+        }
+    }
+
+    private fun loadHistory(): List<TransferHistoryItem> = runCatching {
+        val raw = historyPrefs.getString("items", null) ?: return emptyList()
+        ProtocolConstants.json.decodeFromString<List<TransferHistoryItem>>(raw)
+    }.getOrDefault(emptyList())
+
+    suspend fun loadQuickBeamItems(clipboardText: String?, dropDirPath: String): List<QuickBeamItem> =
+        withContext(Dispatchers.IO) {
+            val result = mutableListOf<QuickBeamItem>()
+            if (!clipboardText.isNullOrBlank()) {
+                result += QuickBeamItem(
+                    id = "clip_${clipboardText.hashCode()}",
+                    label = "Clipboard",
+                    subtitle = clipboardText.trim().replace('\n', ' ').take(44),
+                    kind = "clipboard",
+                    text = clipboardText,
+                    mime = "text/plain",
+                    sizeBytes = clipboardText.toByteArray().size.toLong(),
+                )
+            }
+
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.Images.Media._ID,
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                    MediaStore.Images.Media.SIZE,
+                    MediaStore.Images.Media.MIME_TYPE,
+                )
+                val sort = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+                context.contentResolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    sort,
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                    val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
+                    var count = 0
+                    while (cursor.moveToNext() && count < 12) {
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol) ?: "IMG_$id.jpg"
+                        val size = cursor.getLong(sizeCol)
+                        val mime = cursor.getString(mimeCol) ?: "image/jpeg"
+                        val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
+                        result += QuickBeamItem(
+                            id = "img_$id",
+                            label = name,
+                            subtitle = NetworkUtils.formatBytes(size),
+                            kind = "image",
+                            uri = uri,
+                            mime = mime,
+                            sizeBytes = size,
+                        )
+                        count++
+                    }
+                }
+            }
+
+            val dirs = listOf(File(dropDirPath), File("/storage/emulated/0/Download"))
+            val files = dirs.flatMap { dir ->
+                runCatching { dir.listFiles()?.filter { it.isFile && !it.name.startsWith(".") } ?: emptyList() }
+                    .getOrDefault(emptyList())
+            }.sortedByDescending { it.lastModified() }.take(8)
+
+            for (f in files) {
+                val mime = NetworkUtils.guessMimeFromName(f.name)
+                result += QuickBeamItem(
+                    id = "file_${f.absolutePath.hashCode()}",
+                    label = f.name,
+                    subtitle = NetworkUtils.formatBytes(f.length()),
+                    kind = if (mime.startsWith("image/")) "image" else "file",
+                    file = f,
+                    uri = Uri.fromFile(f),
+                    mime = mime,
+                    sizeBytes = f.length(),
+                )
+            }
+            result
+        }
+
+    data class PolledPeerState(
+        val online: Boolean,
+        val rttMs: Long?,
+        val viaTailscale: Boolean,
+        val updatedAt: Long = System.currentTimeMillis(),
+    )
+
+    companion object {
+        fun mergeSelfHealedPeer(
+            existing: PairedDeviceRecord,
+            updatedName: String? = null,
+            updatedLanIp: String? = null,
+            updatedTailscaleIp: String? = null,
+        ): PairedDeviceRecord {
+            val nextName = updatedName?.trim()?.takeIf { it.isNotBlank() } ?: existing.name
+            val nextLan = updatedLanIp?.trim()
+                ?.takeIf { it.isNotBlank() && NetworkUtils.isGenuineLanIp(it) }
+                ?: existing.lanIp
+            val nextTs = updatedTailscaleIp?.trim()
+                ?.takeIf { it.isNotBlank() && NetworkUtils.isTailscaleIp(it) }
+                ?: existing.tailscaleIp
+            return existing.copy(
+                name = nextName,
+                lanIp = nextLan,
+                tailscaleIp = nextTs,
+            )
+        }
+
+        fun mergePeerStates(
+            paired: List<PairedDeviceRecord>,
+            polled: Map<String, PolledPeerState>,
+            server: List<DeviceRecord>,
+            discovered: List<DeviceRecord>,
+        ): List<DeviceRecord> {
+            val pairedIds = paired.mapTo(HashSet()) { it.deviceId }
+            val merged = LinkedHashMap<String, DeviceRecord>()
+
+            for (p in paired) {
+                val poll = polled[p.deviceId]
+                val route = when {
+                    poll != null && poll.online -> if (poll.viaTailscale) {
+                        ProtocolConstants.VIA_DIRECT_TAILSCALE
+                    } else {
+                        ProtocolConstants.VIA_DIRECT_LAN
+                    }
+                    else -> ""
+                }
+                merged[p.deviceId] = DeviceRecord(
+                    deviceId = p.deviceId,
+                    name = p.name,
+                    kind = p.kind,
+                    online = poll?.online == true,
+                    paired = true,
+                    lanIp = p.lanIp,
+                    tailscaleIp = p.tailscaleIp,
+                    httpPort = p.httpPort,
+                    rttMs = if (poll?.online == true) poll.rttMs else null,
+                    route = route,
+                    lastSeen = if (poll?.online == true) poll.updatedAt else p.pairedAt,
+                    accentColor = p.accentColor,
+                )
+            }
+
+            for (srv in server) {
+                val prev = merged[srv.deviceId]
+                merged[srv.deviceId] = srv.copy(
+                    paired = pairedIds.contains(srv.deviceId),
+                    lanIp = srv.lanIp.ifBlank { prev?.lanIp.orEmpty() },
+                    tailscaleIp = srv.tailscaleIp.ifBlank { prev?.tailscaleIp.orEmpty() },
+                    route = srv.route.ifBlank { prev?.route.orEmpty() },
+                )
+            }
+
+            for (disc in discovered) {
+                val prev = merged[disc.deviceId]
+                merged[disc.deviceId] = disc.copy(
+                    online = true,
+                    paired = pairedIds.contains(disc.deviceId),
+                    lanIp = disc.lanIp.ifBlank { prev?.lanIp.orEmpty() },
+                    tailscaleIp = disc.tailscaleIp.ifBlank { prev?.tailscaleIp.orEmpty() },
+                    route = ProtocolConstants.VIA_DIRECT_LAN,
+                )
+            }
+
+            return merged.values.toList()
+        }
+
+        fun sortPairedTargetDevices(
+            devices: List<DeviceRecord>,
+            localDeviceId: String,
+        ): List<DeviceRecord> =
+            devices.filter { it.deviceId != localDeviceId && it.paired }
+                .sortedWith(
+                    compareByDescending<DeviceRecord> { it.online }
+                        .thenBy { it.name }
+                )
+
+        fun sortNearbyUnpairedDevices(
+            devices: List<DeviceRecord>,
+            localDeviceId: String,
+        ): List<DeviceRecord> =
+            devices.filter { it.deviceId != localDeviceId && !it.paired && it.online }
+                .sortedBy { it.name }
+
+        fun reduceBatchAnnounce(
+            payload: BatchAnnouncePayload,
+            via: String = ProtocolConstants.VIA_DIRECT_LAN,
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBatchState {
+            val ordered = payload.items.sortedBy { it.index }.mapIndexed { idx, it ->
+                IncomingBatchItemState(
+                    index = it.index,
+                    transferId = it.transferId,
+                    filename = it.filename,
+                    mime = it.mime,
+                    kind = it.kind,
+                    sizeBytes = it.sizeBytes.coerceAtLeast(0L),
+                    thumbBase64 = NetworkUtils.stripBase64DataPrefix(it.thumbBase64),
+                    status = if (idx == 0) BatchItemStatus.RECEIVING else BatchItemStatus.QUEUED,
+                )
+            }
+            val resolvedTotalFiles = maxOf(payload.totalFiles, ordered.size, 1)
+            val resolvedTotalBytes = maxOf(payload.totalBytes, ordered.sumOf { it.sizeBytes })
+            return IncomingBatchState(
+                batchId = payload.batchId,
+                fromId = payload.fromId,
+                fromName = payload.fromName.ifBlank { payload.fromId },
+                totalFiles = resolvedTotalFiles,
+                totalBytes = resolvedTotalBytes,
+                items = ordered,
+                activeIndex = 0,
+                via = via,
+                startedAt = nowMs,
+                updatedAt = nowMs,
+            )
+        }
+
+        fun reduceBatchUploadStart(
+            cur: IncomingBatchState?,
+            batchId: String,
+            index: Int,
+            totalFiles: Int,
+            totalBytes: Long,
+            transferId: String,
+            fromId: String,
+            fromName: String,
+            filename: String,
+            mime: String,
+            kind: String,
+            sizeBytes: Long,
+            via: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBatchState {
+            val safeTotal = maxOf(totalFiles, index + 1, 1)
+            val base = if (cur != null && cur.batchId == batchId) {
+                cur
+            } else {
+                val placeholders = (0 until safeTotal).map { i ->
+                    IncomingBatchItemState(
+                        index = i,
+                        transferId = if (i == index) transferId else "$batchId-$i",
+                        filename = if (i == index) filename else "File ${i + 1}",
+                        mime = if (i == index) mime else "application/octet-stream",
+                        kind = if (i == index) kind else "file",
+                        sizeBytes = if (i == index) sizeBytes.coerceAtLeast(0L) else 0L,
+                        status = if (i == index) BatchItemStatus.RECEIVING else BatchItemStatus.QUEUED,
+                    )
+                }
+                IncomingBatchState(
+                    batchId = batchId,
+                    fromId = fromId,
+                    fromName = fromName.ifBlank { fromId },
+                    totalFiles = safeTotal,
+                    totalBytes = maxOf(totalBytes, sizeBytes.coerceAtLeast(0L)),
+                    items = placeholders,
+                    activeIndex = index.coerceIn(0, safeTotal - 1),
+                    via = via,
+                    startedAt = nowMs,
+                    updatedAt = nowMs,
+                )
+            }
+            val list = base.items.toMutableList()
+            while (list.size <= index) {
+                val i = list.size
+                list += IncomingBatchItemState(
+                    index = i,
+                    transferId = "$batchId-$i",
+                    filename = "File ${i + 1}",
+                    mime = "application/octet-stream",
+                    kind = "file",
+                    sizeBytes = 0L,
+                    status = BatchItemStatus.QUEUED,
+                )
+            }
+            val existing = list[index]
+            if (existing.status == BatchItemStatus.QUEUED || existing.status == BatchItemStatus.RECEIVING) {
+                list[index] = existing.copy(
+                    transferId = transferId,
+                    filename = filename.ifBlank { existing.filename },
+                    mime = mime.ifBlank { existing.mime },
+                    kind = kind.ifBlank { existing.kind },
+                    sizeBytes = if (sizeBytes > 0L) sizeBytes else existing.sizeBytes,
+                    status = BatchItemStatus.RECEIVING,
+                )
+            }
+            val nextActive = if (base.items.getOrNull(base.activeIndex)?.status == BatchItemStatus.PEELING) {
+                base.activeIndex
+            } else {
+                index.coerceIn(0, list.lastIndex)
+            }
+            val resolvedTotalBytes = maxOf(base.totalBytes, totalBytes, list.sumOf { it.sizeBytes })
+            return base.copy(
+                totalFiles = maxOf(base.totalFiles, safeTotal, list.size),
+                totalBytes = resolvedTotalBytes,
+                items = list,
+                activeIndex = nextActive,
+                updatedAt = nowMs,
+            )
+        }
+
+        fun reduceBatchItemProgress(
+            cur: IncomingBatchState,
+            index: Int,
+            transferId: String,
+            receivedBytes: Long,
+            itemTotalBytes: Long,
+            throughputMbps: Double,
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBatchState {
+            val matchIdx = cur.items.indexOfFirst { it.transferId == transferId }.takeIf { it >= 0 }
+                ?: index.takeIf { it in cur.items.indices }
+                ?: return cur
+            val list = cur.items.toMutableList()
+            val item = list[matchIdx]
+            if (item.status == BatchItemStatus.COMPLETE || item.status == BatchItemStatus.CANCELLED) return cur
+            val totalForItem = if (itemTotalBytes > 0L) itemTotalBytes else item.sizeBytes
+            val safeReceived = receivedBytes.coerceAtLeast(item.receivedBytes)
+            val pct = if (totalForItem > 0L) ((safeReceived * 100L) / totalForItem).toInt().coerceIn(0, 99) else 50
+            list[matchIdx] = item.copy(
+                receivedBytes = safeReceived,
+                sizeBytes = maxOf(item.sizeBytes, totalForItem),
+                pct = pct,
+                status = if (item.status == BatchItemStatus.PEELING) BatchItemStatus.PEELING else BatchItemStatus.RECEIVING,
+            )
+            val aggReceived = list.sumOf { it.receivedBytes }
+            val aggTotal = maxOf(cur.totalBytes, list.sumOf { it.sizeBytes }, aggReceived)
+            return cur.copy(
+                items = list,
+                receivedBytes = aggReceived,
+                totalBytes = aggTotal,
+                throughputMbps = throughputMbps,
+                updatedAt = nowMs,
+            )
+        }
+
+        fun reduceBatchItemPeeling(
+            cur: IncomingBatchState,
+            index: Int,
+            transferId: String,
+            savedPath: String?,
+            saveDir: String?,
+            savedFolder: String?,
+            writtenBytes: Long,
+            ok: Boolean,
+            error: String? = null,
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBatchState {
+            val matchIdx = cur.items.indexOfFirst { it.transferId == transferId }.takeIf { it >= 0 }
+                ?: index.takeIf { it in cur.items.indices }
+                ?: return cur
+            val list = cur.items.toMutableList()
+            val item = list[matchIdx]
+            val finalSize = maxOf(item.sizeBytes, writtenBytes)
+            list[matchIdx] = item.copy(
+                receivedBytes = if (ok) finalSize else writtenBytes.coerceAtLeast(item.receivedBytes),
+                sizeBytes = finalSize,
+                pct = if (ok) 100 else item.pct,
+                savedPath = savedPath ?: item.savedPath,
+                savedFolder = savedFolder ?: item.savedFolder,
+                status = if (ok) BatchItemStatus.PEELING else BatchItemStatus.ERROR,
+                error = error,
+            )
+            val aggReceived = list.sumOf { it.receivedBytes }
+            val aggTotal = maxOf(cur.totalBytes, list.sumOf { it.sizeBytes }, aggReceived)
+            val completed = list.count { it.status == BatchItemStatus.COMPLETE || it.status == BatchItemStatus.PEELING }
+            val failed = list.count { it.status == BatchItemStatus.ERROR }
+            val allTerminalNoPeel = list.none {
+                it.status == BatchItemStatus.QUEUED || it.status == BatchItemStatus.RECEIVING || it.status == BatchItemStatus.PEELING
+            }
+            return cur.copy(
+                items = list,
+                receivedBytes = aggReceived,
+                totalBytes = aggTotal,
+                completedCount = completed,
+                failedCount = failed,
+                saveDir = cur.saveDir ?: saveDir,
+                primarySavedPath = cur.primarySavedPath ?: savedPath,
+                finished = cur.finished || allTerminalNoPeel,
+                updatedAt = nowMs,
+            )
+        }
+
+        fun reduceBatchItemPeelDone(
+            cur: IncomingBatchState,
+            index: Int,
+            transferId: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBatchState {
+            val matchIdx = cur.items.indexOfFirst { it.transferId == transferId }.takeIf { it >= 0 }
+                ?: index.takeIf { it in cur.items.indices }
+                ?: return cur
+            val list = cur.items.toMutableList()
+            val item = list[matchIdx]
+            if (item.status == BatchItemStatus.PEELING) {
+                list[matchIdx] = item.copy(status = BatchItemStatus.COMPLETE, pct = 100)
+            }
+            val nextIdx = list.indexOfFirst {
+                it.status == BatchItemStatus.PEELING ||
+                    it.status == BatchItemStatus.RECEIVING ||
+                    it.status == BatchItemStatus.QUEUED
+            }
+            val done = nextIdx < 0
+            val completed = list.count { it.status == BatchItemStatus.COMPLETE || it.status == BatchItemStatus.PEELING }
+            val failed = list.count { it.status == BatchItemStatus.ERROR }
+            return cur.copy(
+                items = list,
+                activeIndex = if (done) (list.lastIndex).coerceAtLeast(0) else nextIdx,
+                completedCount = completed,
+                failedCount = failed,
+                finished = done,
+                updatedAt = nowMs,
+            )
+        }
+
+        fun reduceBatchCancel(
+            cur: IncomingBatchState,
+            reason: String? = null,
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBatchState? {
+            val list = cur.items.map { item ->
+                when (item.status) {
+                    BatchItemStatus.PEELING -> item.copy(status = BatchItemStatus.COMPLETE, pct = 100)
+                    BatchItemStatus.QUEUED, BatchItemStatus.RECEIVING -> item.copy(
+                        status = BatchItemStatus.CANCELLED,
+                        error = reason ?: "Cancelled by sender",
+                    )
+                    else -> item
+                }
+            }
+            val savedCount = list.count { it.status == BatchItemStatus.COMPLETE }
+            if (savedCount == 0) return null
+            val failedCount = list.count { it.status == BatchItemStatus.ERROR }
+            return cur.copy(
+                items = list,
+                completedCount = savedCount,
+                failedCount = failedCount,
+                cancelled = true,
+                finished = true,
+                updatedAt = nowMs,
+            )
+        }
+
+        fun reduceBatchSkipItem(
+            cur: IncomingBatchState,
+            transferId: String,
+            reason: String? = null,
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBatchState? {
+            val matchIdx = cur.items.indexOfFirst { it.transferId == transferId }.takeIf { it >= 0 }
+                ?: cur.activeIndex.takeIf { it in cur.items.indices }
+                ?: return cur
+            val list = cur.items.toMutableList()
+            val item = list[matchIdx]
+            if (item.status == BatchItemStatus.COMPLETE) return cur
+            list[matchIdx] = item.copy(
+                receivedBytes = 0L,
+                pct = 0,
+                status = BatchItemStatus.CANCELLED,
+                error = reason ?: "Skipped",
+            )
+            val nextIdx = list.indexOfFirst {
+                it.status == BatchItemStatus.PEELING ||
+                    it.status == BatchItemStatus.RECEIVING ||
+                    it.status == BatchItemStatus.QUEUED
+            }
+            val completed = list.count { it.status == BatchItemStatus.COMPLETE || it.status == BatchItemStatus.PEELING }
+            val failed = list.count { it.status == BatchItemStatus.ERROR }
+            val aggReceived = list.sumOf { it.receivedBytes }
+            val remainingBytes = list.filter { it.status != BatchItemStatus.CANCELLED }.sumOf { it.sizeBytes }
+            val aggTotal = maxOf(remainingBytes, aggReceived)
+
+            if (nextIdx < 0) {
+                if (completed == 0) return null
+                return cur.copy(
+                    items = list,
+                    receivedBytes = aggReceived,
+                    totalBytes = aggTotal,
+                    completedCount = completed,
+                    failedCount = failed,
+                    cancelled = true,
+                    finished = true,
+                    updatedAt = nowMs,
+                )
+            }
+            if (list[nextIdx].status == BatchItemStatus.QUEUED) {
+                list[nextIdx] = list[nextIdx].copy(status = BatchItemStatus.RECEIVING)
+            }
+            return cur.copy(
+                items = list,
+                activeIndex = nextIdx,
+                receivedBytes = aggReceived,
+                totalBytes = aggTotal,
+                completedCount = completed,
+                failedCount = failed,
+                updatedAt = nowMs,
+            )
+        }
+    }
+}

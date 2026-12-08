@@ -1,0 +1,1170 @@
+package com.veladrop.app
+
+import android.app.Application
+import android.app.DownloadManager
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.util.Log
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import com.veladrop.app.data.VelaConfig
+import com.veladrop.app.data.VelaRepository
+import com.veladrop.app.data.IncomingBeamState
+import com.veladrop.app.data.ProximityNearbyBanner
+import com.veladrop.app.data.QuickBeamItem
+import com.veladrop.app.net.BeamTransferEngine
+import com.veladrop.app.net.BleProximityManager
+import com.veladrop.app.net.VelaWsClient
+import com.veladrop.app.net.LanDiscoveryManager
+import com.veladrop.app.net.LocalHttpReceiver
+import com.veladrop.app.net.NetworkUtils
+import com.veladrop.app.net.NfcPeerDescriptor
+import com.veladrop.app.net.ProximityLockEvent
+import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.PairRequestPayload
+import com.veladrop.app.protocol.PairRespondPayload
+import com.veladrop.app.protocol.PairUnpairPayload
+import com.veladrop.app.protocol.PairedDeviceRecord
+import com.veladrop.app.protocol.PendingPairRequest
+import com.veladrop.app.protocol.ProtocolConstants
+import com.veladrop.app.service.VelaNfcHceService
+import com.veladrop.app.service.PassiveClipboardSyncManager
+import com.veladrop.app.ui.haptics.VelaHaptics
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import java.io.File
+import java.security.SecureRandom
+import java.util.Collections
+import java.util.UUID
+
+class VelaApp : Application() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val seenClipboardIds = Collections.synchronizedSet(LinkedHashSet<String>())
+    private val rng = SecureRandom()
+    private var pairExpiryJob: Job? = null
+    private var activeSendJob: Job? = null
+    private var proximityBannerJob: Job? = null
+    private var proximityLockExpiryJob: Job? = null
+    private var pendingNfcBeamPeerId: String? = null
+    private var pendingNfcBeamCallback: ((DeviceRecord) -> Unit)? = null
+    private var pendingNfcBeamExpiresAt: Long = 0L
+
+    lateinit var config: VelaConfig
+        private set
+    lateinit var repository: VelaRepository
+        private set
+    lateinit var haptics: VelaHaptics
+        private set
+    lateinit var wsClient: VelaWsClient
+        private set
+    lateinit var discoveryManager: LanDiscoveryManager
+        private set
+    lateinit var httpReceiver: LocalHttpReceiver
+        private set
+    lateinit var transferEngine: BeamTransferEngine
+        private set
+    lateinit var clipboardSync: PassiveClipboardSyncManager
+        private set
+    lateinit var bleProximity: BleProximityManager
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        config = VelaConfig(this)
+        repository = VelaRepository(this, config)
+        haptics = VelaHaptics(this)
+
+        wsClient = VelaWsClient(
+            config = config,
+            repo = repository,
+            scope = appScope,
+            onClipboardReceived = { msg ->
+                if (!repository.isPaired(msg.fromId)) return@VelaWsClient
+                handleIncomingClipboard(
+                    transferId = msg.transferId,
+                    fromId = msg.fromId,
+                    fromName = msg.fromName,
+                    text = msg.text,
+                    via = ProtocolConstants.VIA_DIRECT_LAN,
+                    passive = msg.passive == true,
+                    hash = msg.hash,
+                )
+            },
+        )
+
+        discoveryManager = LanDiscoveryManager(
+            context = this,
+            config = config,
+            scope = appScope,
+            onPeersChanged = { peers ->
+                repository.updateDiscoveredPeers(peers)
+            },
+        )
+
+        httpReceiver = LocalHttpReceiver(
+            context = this,
+            config = config,
+            repo = repository,
+            scope = appScope,
+            onClipboardText = { id, fromId, fromName, text, passive, hash ->
+                handleIncomingClipboard(id, fromId, fromName, text, ProtocolConstants.VIA_DIRECT_LAN, passive, hash)
+            },
+            onClipboardImage = { _, fromName, file, mime, hash ->
+                handleIncomingClipboardImage(fromName, file, mime, hash)
+            },
+            onMediaReadyForGallery = { file, contentUri, mime ->
+                openMediaInGallery(file, contentUri, mime)
+            },
+            onFileReceivedForClipboard = { file, mediaStoreUri, mime, kind ->
+                autoCopyReceivedItem(file, mediaStoreUri, mime, kind)
+            },
+            onPairRequest = { payload, viaTs -> handleIncomingPairRequest(payload, viaTs) },
+            onPairRespond = { payload -> handleIncomingPairResponse(payload) },
+            onPairUnpair = { peerId ->
+                repository.removePairedPeer(peerId)
+            },
+            onRemoteBatchCancel = { payload ->
+                if (::transferEngine.isInitialized) transferEngine.handleRemoteBatchCancel(payload) else false
+            },
+        )
+
+        transferEngine = BeamTransferEngine(
+            context = this,
+            config = config,
+            repo = repository,
+            wsClient = wsClient,
+        )
+
+        clipboardSync = PassiveClipboardSyncManager(this, appScope)
+        bleProximity = BleProximityManager(
+            context = this,
+            config = config,
+            scope = appScope,
+            hasPairedPeersProvider = { repository.pairedDevicesSnapshot().isNotEmpty() },
+            onProximityLocked = { event -> handleBleProximityLocked(event) },
+        )
+    }
+
+    fun setBleProximityEnabled(enabled: Boolean) {
+        config.bleProximityEnabled = enabled
+        bleProximity.startOrRefresh()
+    }
+
+    private fun surfaceProximityNearby(deviceId: String, peerName: String, kind: String) {
+        repository.setProximityLockedDevice(deviceId)
+        val banner = ProximityNearbyBanner(
+            id = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            peerName = peerName,
+            kind = kind,
+        )
+        repository.showProximityNearbyBanner(banner)
+        proximityBannerJob?.cancel()
+        proximityBannerJob = appScope.launch {
+            delay(2_400L)
+            if (repository.proximityNearbyBanner.value?.id == banner.id) {
+                repository.showProximityNearbyBanner(null)
+            }
+        }
+        proximityLockExpiryJob?.cancel()
+        proximityLockExpiryJob = appScope.launch {
+            delay(60_000L)
+            if (repository.proximityLockedDeviceId.value == deviceId) {
+                repository.setProximityLockedDevice(null)
+            }
+        }
+    }
+
+    private fun handleBleProximityLocked(event: ProximityLockEvent) {
+        val beacon = event.beacon
+        val paired = repository.findPairedByDeviceIdHash(beacon.deviceIdHashHex)
+        if (paired != null) {
+            if (beacon.hasValidLanIpv4 && beacon.httpPort in 1..65535) {
+                repository.updatePairedEndpoint(
+                    deviceId = paired.deviceId,
+                    lanIp = beacon.lanIp,
+                    httpPort = beacon.httpPort,
+                )
+            }
+            haptics.hoverTick()
+            surfaceProximityNearby(paired.deviceId, paired.name, paired.kind)
+            return
+        }
+
+        if (!beacon.hasValidLanIpv4 || beacon.httpPort !in 1..65535) return
+        if (repository.pendingPairRequest.value != null) return
+
+        appScope.launch {
+            val probe = transferEngine.probePeerHealth(beacon.lanIp, beacon.httpPort, timeoutMs = 2_000L).getOrNull()
+                ?: return@launch
+            val (health, rttMs) = probe
+            if (health.deviceId.isBlank() || health.deviceId == config.deviceId) return@launch
+
+            if (repository.isPaired(health.deviceId)) {
+                repository.updatePairedEndpoint(
+                    deviceId = health.deviceId,
+                    lanIp = beacon.lanIp,
+                    httpPort = beacon.httpPort,
+                    name = health.name,
+                )
+                haptics.hoverTick()
+                surfaceProximityNearby(health.deviceId, health.name.ifBlank { beacon.lanIp }, beacon.kind)
+                return@launch
+            }
+            if (repository.pendingPairRequest.value != null) return@launch
+
+            val peer = DeviceRecord(
+                deviceId = health.deviceId,
+                name = health.name.ifBlank { beacon.lanIp },
+                kind = beacon.kind,
+                online = true,
+                lanIp = beacon.lanIp,
+                httpPort = beacon.httpPort,
+                rttMs = rttMs,
+                route = ProtocolConstants.VIA_DIRECT_LAN,
+            )
+            haptics.hoverTick()
+            requestPair(peer, nfcVerified = false)
+        }
+    }
+
+    fun handleNfcPeerDiscovered(
+        peer: NfcPeerDescriptor,
+        viaHce: Boolean,
+        onReadyToBeam: ((DeviceRecord) -> Unit)? = null,
+    ) {
+        if (peer.deviceId.isBlank() || peer.deviceId == config.deviceId) return
+        haptics.hoverTick()
+
+        appScope.launch {
+            val port = peer.httpPort.takeIf { it in 1..65535 } ?: if (peer.kind == "phone") 3103 else 3102
+            var resolvedLan = peer.lanIp.takeIf { NetworkUtils.isValidIpv4(it) && !NetworkUtils.isTailscaleIp(it) }.orEmpty()
+            var resolvedTs = peer.tailscaleIp.takeIf { NetworkUtils.isValidIpv4(it) }.orEmpty()
+            var resolvedName = peer.name.ifBlank { "Vela Device" }
+            var rttMs: Long? = null
+            var reachableViaTs = false
+
+            if (resolvedLan.isNotBlank()) {
+                val lanProbe = transferEngine.probePeerHealth(resolvedLan, port, timeoutMs = 2_000L).getOrNull()
+                if (lanProbe != null) {
+                    if (lanProbe.first.name.isNotBlank()) resolvedName = lanProbe.first.name
+                    rttMs = lanProbe.second
+                }
+            }
+            if (rttMs == null && resolvedTs.isNotBlank()) {
+                val tsProbe = transferEngine.probePeerHealth(resolvedTs, port, timeoutMs = 2_200L).getOrNull()
+                if (tsProbe != null) {
+                    if (tsProbe.first.name.isNotBlank()) resolvedName = tsProbe.first.name
+                    rttMs = tsProbe.second
+                    reachableViaTs = true
+                }
+            }
+
+            if (repository.isPaired(peer.deviceId)) {
+                val updated = repository.updatePairedEndpoint(
+                    deviceId = peer.deviceId,
+                    lanIp = resolvedLan,
+                    tailscaleIp = resolvedTs,
+                    httpPort = port,
+                    name = resolvedName,
+                ) ?: DeviceRecord(
+                    deviceId = peer.deviceId,
+                    name = resolvedName,
+                    kind = peer.kind,
+                    online = rttMs != null,
+                    paired = true,
+                    lanIp = resolvedLan,
+                    tailscaleIp = resolvedTs,
+                    httpPort = port,
+                    rttMs = rttMs,
+                    route = if (reachableViaTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN,
+                )
+                if (rttMs != null) {
+                    repository.updatePolledReachability(
+                        deviceId = peer.deviceId,
+                        online = true,
+                        rttMs = rttMs,
+                        viaTailscale = reachableViaTs,
+                        updatedName = resolvedName,
+                    )
+                }
+                surfaceProximityNearby(peer.deviceId, resolvedName, peer.kind)
+                if (onReadyToBeam != null) {
+                    mainHandler.post { onReadyToBeam(updated) }
+                } else {
+                    showToast("Targeted $resolvedName via NFC")
+                }
+                return@launch
+            }
+
+            // Unpaired peer discovered via NFC HCE (<4cm) or passive sticker
+            if (resolvedLan.isBlank() && resolvedTs.isBlank()) {
+                showToast("No reachable IP for $resolvedName")
+                return@launch
+            }
+            val candidate = DeviceRecord(
+                deviceId = peer.deviceId,
+                name = resolvedName,
+                kind = peer.kind,
+                online = rttMs != null,
+                lanIp = resolvedLan,
+                tailscaleIp = resolvedTs,
+                httpPort = port,
+                rttMs = rttMs,
+                route = if (reachableViaTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN,
+            )
+            if (viaHce && onReadyToBeam != null) {
+                pendingNfcBeamPeerId = peer.deviceId
+                pendingNfcBeamCallback = onReadyToBeam
+                pendingNfcBeamExpiresAt = System.currentTimeMillis() + 10_000L
+            }
+            requestPair(candidate, nfcVerified = viaHce)
+            showToast(if (viaHce) "Pairing with $resolvedName via NFC…" else "Pair request sent to $resolvedName")
+        }
+    }
+
+    private fun generateSecretHex(): String {
+        val bytes = ByteArray(32)
+        rng.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun generateSixDigitCode(): String {
+        val n = 100_000 + rng.nextInt(900_000)
+        val s = n.toString()
+        return "${s.substring(0, 3)}-${s.substring(3)}"
+    }
+
+    private fun setPendingPairWithExpiry(req: PendingPairRequest?) {
+        pairExpiryJob?.cancel()
+        pairExpiryJob = null
+        repository.setPendingPairRequest(req)
+        if (req != null) {
+            pairExpiryJob = appScope.launch {
+                delay(60_000L)
+                if (repository.pendingPairRequest.value?.requestId == req.requestId) {
+                    repository.setPendingPairRequest(null)
+                }
+            }
+        }
+    }
+
+    private fun handleIncomingPairRequest(payload: PairRequestPayload, viaTailscale: Boolean = false) {
+        if (payload.fromId == config.deviceId) return
+        if (payload.nfcVerified && VelaNfcHceService.wasTouchedRecently(15_000L)) {
+            val resolvedLan = payload.fromLanIp.takeIf { it.isNotBlank() && !NetworkUtils.isTailscaleIp(it) }.orEmpty()
+            val resolvedTs = payload.fromTailscaleIp.takeIf { it.isNotBlank() }.orEmpty()
+            repository.addPairedPeer(
+                PairedDeviceRecord(
+                    deviceId = payload.fromId,
+                    name = payload.fromName,
+                    kind = payload.fromKind,
+                    sharedSecret = payload.secret,
+                    lanIp = resolvedLan,
+                    tailscaleIp = resolvedTs,
+                    httpPort = payload.fromHttpPort,
+                    accentColor = payload.accentColor,
+                )
+            )
+            haptics.suctionThud()
+            bleProximity.startOrRefresh()
+            appScope.launch {
+                val resp = PairRespondPayload(
+                    requestId = payload.requestId,
+                    fromId = config.deviceId,
+                    fromName = config.deviceName,
+                    fromKind = config.deviceKind,
+                    fromLanIp = NetworkUtils.detectLanIp(),
+                    fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
+                    fromHttpPort = config.httpPort,
+                    accentColor = config.accentColor,
+                    accepted = true,
+                )
+                transferEngine.postJsonToPeer(
+                    lanIp = payload.fromLanIp,
+                    tailscaleIp = payload.fromTailscaleIp,
+                    httpPort = payload.fromHttpPort,
+                    path = ProtocolConstants.PATH_PAIR_RESPOND,
+                    bodyJson = ProtocolConstants.json.encodeToString(resp),
+                    preferTailscale = viaTailscale || payload.fromLanIp.isBlank(),
+                )
+                showToast("NFC Paired with ${payload.fromName}")
+                pollPairedReachabilityOnce()
+            }
+            return
+        }
+        setPendingPairWithExpiry(
+            PendingPairRequest(
+                requestId = payload.requestId,
+                direction = "incoming",
+                peerId = payload.fromId,
+                peerName = payload.fromName,
+                peerKind = payload.fromKind,
+                peerLanIp = payload.fromLanIp,
+                peerTailscaleIp = payload.fromTailscaleIp,
+                peerHttpPort = payload.fromHttpPort,
+                accentColor = payload.accentColor,
+                code = payload.code,
+                secret = payload.secret,
+                viaTailscale = viaTailscale,
+            )
+        )
+        haptics.hoverTick()
+    }
+
+    private fun handleIncomingPairResponse(payload: PairRespondPayload) {
+        val cur = repository.pendingPairRequest.value ?: return
+        if (cur.requestId != payload.requestId) return
+        setPendingPairWithExpiry(null)
+        if (payload.accepted) {
+            val resolvedLan = payload.fromLanIp
+                .takeIf { it.isNotBlank() && !NetworkUtils.isTailscaleIp(it) }
+                ?: cur.peerLanIp.takeIf { it.isNotBlank() && !NetworkUtils.isTailscaleIp(it) }.orEmpty()
+            val resolvedTs = payload.fromTailscaleIp
+                .takeIf { it.isNotBlank() }
+                ?: cur.peerTailscaleIp
+            repository.addPairedPeer(
+                PairedDeviceRecord(
+                    deviceId = payload.fromId,
+                    name = payload.fromName,
+                    kind = payload.fromKind,
+                    sharedSecret = cur.secret,
+                    lanIp = resolvedLan,
+                    tailscaleIp = resolvedTs,
+                    httpPort = payload.fromHttpPort,
+                    accentColor = payload.accentColor,
+                )
+            )
+            haptics.suctionThud()
+            showToast("Paired with ${payload.fromName}")
+            bleProximity.startOrRefresh()
+            val autoBeamCb = pendingNfcBeamCallback
+            if (autoBeamCb != null &&
+                pendingNfcBeamPeerId == payload.fromId &&
+                System.currentTimeMillis() <= pendingNfcBeamExpiresAt
+            ) {
+                pendingNfcBeamCallback = null
+                pendingNfcBeamPeerId = null
+                val pairedDev = repository.findDevice(payload.fromId) ?: DeviceRecord(
+                    deviceId = payload.fromId,
+                    name = payload.fromName,
+                    kind = payload.fromKind,
+                    online = true,
+                    paired = true,
+                    lanIp = resolvedLan,
+                    tailscaleIp = resolvedTs,
+                    httpPort = payload.fromHttpPort,
+                )
+                mainHandler.post { autoBeamCb(pairedDev) }
+            }
+            appScope.launch { pollPairedReachabilityOnce() }
+        } else {
+            bleProximity.triggerCooldownForDevice(payload.fromId)
+            showToast("${payload.fromName} declined pairing")
+        }
+    }
+
+    fun requestPair(peer: DeviceRecord, nfcVerified: Boolean = false) {
+        if ((peer.lanIp.isBlank() && peer.tailscaleIp.isBlank()) || peer.httpPort <= 0) {
+            showToast("Device has no reachable IP or port")
+            return
+        }
+        bleProximity.clearCooldownForDevice(peer.deviceId)
+        val requestId = UUID.randomUUID().toString()
+        val code = generateSixDigitCode()
+        val secret = generateSecretHex()
+
+        setPendingPairWithExpiry(
+            PendingPairRequest(
+                requestId = requestId,
+                direction = "outgoing",
+                peerId = peer.deviceId,
+                peerName = peer.name,
+                peerKind = peer.kind,
+                peerLanIp = peer.lanIp,
+                peerTailscaleIp = peer.tailscaleIp,
+                peerHttpPort = peer.httpPort,
+                accentColor = peer.accentColor,
+                code = code,
+                secret = secret,
+            )
+        )
+
+        appScope.launch {
+            val payload = PairRequestPayload(
+                requestId = requestId,
+                fromId = config.deviceId,
+                fromName = config.deviceName,
+                fromKind = config.deviceKind,
+                fromLanIp = NetworkUtils.detectLanIp(),
+                fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
+                fromHttpPort = config.httpPort,
+                accentColor = config.accentColor,
+                code = code,
+                secret = secret,
+                nfcVerified = nfcVerified,
+            )
+            val res = transferEngine.postJsonToPeer(
+                lanIp = peer.lanIp,
+                tailscaleIp = peer.tailscaleIp,
+                httpPort = peer.httpPort,
+                path = ProtocolConstants.PATH_PAIR_REQUEST,
+                bodyJson = ProtocolConstants.json.encodeToString(payload),
+                preferTailscale = peer.route == ProtocolConstants.VIA_DIRECT_TAILSCALE || peer.lanIp.isBlank(),
+            )
+            if (res.isFailure) {
+                setPendingPairWithExpiry(null)
+                showToast("Could not contact ${peer.name}")
+            }
+        }
+    }
+
+    fun pairByIp(
+        rawAddress: String,
+        onResult: (ok: Boolean, message: String) -> Unit = { _, _ -> },
+    ) {
+        val parsed = NetworkUtils.parseHostPort(rawAddress)
+        if (parsed == null) {
+            mainHandler.post { onResult(false, "Enter a valid IP (e.g. 100.x.y.z or 100.x.y.z:3102)") }
+            return
+        }
+        val (host, explicitPort) = parsed
+        val candidatePorts = if (explicitPort != null) listOf(explicitPort) else listOf(3102, 3103)
+        val isTs = NetworkUtils.isTailscaleIp(host)
+        val isPrivateLan = !isTs && (
+            host.startsWith("192.168.") ||
+                host.startsWith("10.") ||
+                Regex("^172\\.(1[6-9]|2[0-9]|3[01])\\.").containsMatchIn(host)
+            )
+        val probeTimeoutMs = if (isTs || !isPrivateLan) 5_000L else 2_500L
+
+        appScope.launch {
+            val matched = transferEngine.probePortsParallel(
+                host = host,
+                ports = candidatePorts,
+                timeoutMs = probeTimeoutMs,
+                retryOnTimeout = true,
+            )
+            if (matched == null) {
+                mainHandler.post { onResult(false, "No Vela device found at $host") }
+                return@launch
+            }
+            val (health, rttMs, resolvedPort) = matched
+            if (health.deviceId == config.deviceId) {
+                mainHandler.post { onResult(false, "Cannot pair with this device") }
+                return@launch
+            }
+            val serviceLower = health.service.lowercase()
+            val kind = when {
+                serviceLower.contains("desktop") -> "pc"
+                serviceLower.contains("android") -> "phone"
+                serviceLower.contains("server") -> "server"
+                else -> "pc"
+            }
+            val resolvedName = health.name.ifBlank { host }
+            val existing = repository.getPairedPeer(health.deviceId)
+            if (existing != null) {
+                val updated = existing.copy(
+                    name = health.name.ifBlank { existing.name },
+                    lanIp = if (!isTs) host else existing.lanIp,
+                    tailscaleIp = if (isTs) host else existing.tailscaleIp,
+                    httpPort = resolvedPort,
+                )
+                repository.addPairedPeer(updated)
+                if (isTs) {
+                    repository.evictStaleDiscoveredPeer(health.deviceId)
+                }
+                repository.updatePolledReachability(
+                    deviceId = health.deviceId,
+                    online = true,
+                    rttMs = rttMs,
+                    viaTailscale = isTs,
+                    updatedName = updated.name,
+                    updatedLanIp = health.lanIp,
+                    updatedTailscaleIp = health.tailscaleIp,
+                )
+                val stillPairedRemotely = transferEngine.verifyPeerPairing(
+                    host = host,
+                    port = resolvedPort,
+                    sharedSecret = existing.sharedSecret,
+                    timeoutMs = probeTimeoutMs,
+                )
+                if (stillPairedRemotely == false) {
+                    val repairPeer = DeviceRecord(
+                        deviceId = health.deviceId,
+                        name = updated.name,
+                        kind = kind,
+                        online = true,
+                        lanIp = if (isTs) "" else host,
+                        tailscaleIp = if (isTs) host else "",
+                        httpPort = resolvedPort,
+                        rttMs = rttMs,
+                        route = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN,
+                    )
+                    requestPair(repairPeer)
+                    mainHandler.post { onResult(true, "Pair request sent to ${updated.name}") }
+                } else {
+                    val viaLabel = if (isTs) "Tailscale" else "LAN"
+                    mainHandler.post { onResult(true, "Connected to ${updated.name} via $viaLabel") }
+                }
+                return@launch
+            }
+
+            val peer = DeviceRecord(
+                deviceId = health.deviceId,
+                name = resolvedName,
+                kind = kind,
+                online = true,
+                lanIp = if (isTs) "" else host,
+                tailscaleIp = if (isTs) host else "",
+                httpPort = resolvedPort,
+                rttMs = rttMs,
+                route = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN,
+            )
+            requestPair(peer)
+            mainHandler.post { onResult(true, "Pair request sent to ${peer.name}") }
+        }
+    }
+
+    suspend fun handleNetworkChangeReconnect() {
+        val localLan = NetworkUtils.detectLanIp()
+        if (localLan.isBlank()) {
+            repository.clearDiscoveredPeers()
+        } else {
+            discoveryManager.scanNow()
+        }
+        bleProximity.startOrRefresh()
+        pollPairedReachabilityOnce()
+    }
+
+    suspend fun pollPairedReachabilityOnce() = coroutineScope {
+        // Poll ALL paired peers (even if a stale UDP discoveredPeers entry exists whose LAN probe fails!)
+        val candidates = repository.pairedDevicesSnapshot().filter { peer ->
+            peer.httpPort > 0 && (peer.tailscaleIp.isNotBlank() || peer.lanIp.isNotBlank())
+        }
+        candidates.map { peer ->
+            async(Dispatchers.IO) {
+                var reached = false
+                if (peer.lanIp.isNotBlank()) {
+                    val res = transferEngine.probePeerHealth(
+                        host = peer.lanIp,
+                        port = peer.httpPort,
+                        timeoutMs = BeamTransferEngine.LAN_CONNECT_TIMEOUT_MS,
+                    )
+                    val pair = res.getOrNull()
+                    if (pair != null) {
+                        val health = pair.first
+                        repository.updatePolledReachability(
+                            deviceId = peer.deviceId,
+                            online = true,
+                            rttMs = pair.second,
+                            viaTailscale = false,
+                            updatedName = health.name,
+                            updatedLanIp = health.lanIp,
+                            updatedTailscaleIp = health.tailscaleIp,
+                        )
+                        reached = true
+                    } else if (repository.isDiscoveredOnLan(peer.deviceId)) {
+                        repository.evictStaleDiscoveredPeer(peer.deviceId)
+                    }
+                } else if (repository.isDiscoveredOnLan(peer.deviceId)) {
+                    repository.evictStaleDiscoveredPeer(peer.deviceId)
+                }
+                if (!reached && peer.tailscaleIp.isNotBlank()) {
+                    val res = transferEngine.probePeerHealth(peer.tailscaleIp, peer.httpPort, timeoutMs = 4_000L)
+                    val pair = res.getOrNull()
+                    if (pair != null) {
+                        val health = pair.first
+                        repository.updatePolledReachability(
+                            deviceId = peer.deviceId,
+                            online = true,
+                            rttMs = pair.second,
+                            viaTailscale = true,
+                            updatedName = health.name,
+                            updatedLanIp = health.lanIp,
+                            updatedTailscaleIp = health.tailscaleIp,
+                        )
+                        reached = true
+                    }
+                }
+                if (!reached) {
+                    repository.updatePolledReachability(
+                        deviceId = peer.deviceId,
+                        online = false,
+                        rttMs = null,
+                        viaTailscale = peer.tailscaleIp.isNotBlank() && peer.lanIp.isBlank(),
+                    )
+                }
+            }
+        }.awaitAll()
+    }
+
+    fun respondPair(requestId: String, accepted: Boolean) {
+        val cur = repository.pendingPairRequest.value ?: return
+        if (cur.requestId != requestId) {
+            if (!accepted) setPendingPairWithExpiry(null)
+            return
+        }
+        if (cur.direction == "outgoing") {
+            setPendingPairWithExpiry(null)
+            return
+        }
+
+        if (accepted) {
+            repository.addPairedPeer(
+                PairedDeviceRecord(
+                    deviceId = cur.peerId,
+                    name = cur.peerName,
+                    kind = cur.peerKind,
+                    sharedSecret = cur.secret,
+                    lanIp = cur.peerLanIp,
+                    tailscaleIp = cur.peerTailscaleIp,
+                    httpPort = cur.peerHttpPort,
+                    accentColor = cur.accentColor,
+                )
+            )
+            haptics.suctionThud()
+            bleProximity.startOrRefresh()
+        } else {
+            bleProximity.triggerCooldownForDevice(cur.peerId)
+        }
+        setPendingPairWithExpiry(null)
+
+        appScope.launch {
+            val payload = PairRespondPayload(
+                requestId = requestId,
+                fromId = config.deviceId,
+                fromName = config.deviceName,
+                fromKind = config.deviceKind,
+                fromLanIp = NetworkUtils.detectLanIp(),
+                fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
+                fromHttpPort = config.httpPort,
+                accentColor = config.accentColor,
+                accepted = accepted,
+            )
+            transferEngine.postJsonToPeer(
+                lanIp = cur.peerLanIp,
+                tailscaleIp = cur.peerTailscaleIp,
+                httpPort = cur.peerHttpPort,
+                path = ProtocolConstants.PATH_PAIR_RESPOND,
+                bodyJson = ProtocolConstants.json.encodeToString(payload),
+                preferTailscale = cur.viaTailscale || cur.peerLanIp.isBlank(),
+            )
+            if (accepted) {
+                showToast("Paired with ${cur.peerName}")
+                pollPairedReachabilityOnce()
+            }
+        }
+    }
+
+    fun unpairDevice(deviceId: String) {
+        val existing = repository.removePairedPeer(deviceId) ?: return
+        appScope.launch {
+            transferEngine.postJsonToPeer(
+                lanIp = existing.lanIp,
+                tailscaleIp = existing.tailscaleIp,
+                httpPort = existing.httpPort,
+                path = ProtocolConstants.PATH_PAIR_UNPAIR,
+                bodyJson = ProtocolConstants.json.encodeToString(PairUnpairPayload(config.deviceId)),
+                extraHeaders = mapOf(
+                    ProtocolConstants.HEADER_SENDER_ID to config.deviceId,
+                    ProtocolConstants.HEADER_TOKEN to existing.sharedSecret,
+                ),
+                preferTailscale = existing.lanIp.isBlank(),
+            )
+        }
+        showToast("Unpaired ${existing.name}")
+        bleProximity.startOrRefresh()
+    }
+
+    fun showClipboardWhisper(label: String, isImage: Boolean = false) {
+        val id = UUID.randomUUID().toString()
+        repository.showPassiveClipBanner(
+            id = id,
+            fromName = "",
+            text = label,
+            isImage = isImage,
+            customLabel = label,
+        )
+        appScope.launch {
+            delay(1_600L)
+            repository.dismissPassiveClipBanner(id)
+        }
+    }
+
+    private fun handleIncomingClipboardImage(fromName: String, file: File, mime: String, hash: String) {
+        if (!config.autoClipboardSync) return
+        val uri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        }.getOrNull() ?: return
+        clipboardSync.applyIncomingImageUri(uri, hash = hash, mime = mime)
+        val id = "clip-img-$hash"
+        repository.showPassiveClipBanner(
+            id = id,
+            fromName = fromName,
+            text = "Image",
+            isImage = true,
+        )
+        appScope.launch {
+            delay(1_600L)
+            repository.dismissPassiveClipBanner(id)
+        }
+    }
+
+    fun handleIncomingClipboard(
+        transferId: String,
+        fromId: String,
+        fromName: String,
+        text: String,
+        via: String,
+        passive: Boolean = false,
+        hash: String? = null,
+    ) {
+        if (!seenClipboardIds.add(transferId)) return
+        if (seenClipboardIds.size > 64) {
+            seenClipboardIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+        }
+
+        clipboardSync.applyIncomingClipboard(text, hash)
+
+        if (passive) {
+            if (!config.autoClipboardSync) return
+            repository.showPassiveClipBanner(transferId, fromName, text)
+            appScope.launch {
+                delay(1400L)
+                repository.dismissPassiveClipBanner(transferId)
+            }
+            return
+        }
+
+        repository.completeIncoming(
+            transferId = transferId,
+            filename = "Clipboard",
+            savedPath = null,
+            via = via,
+            ok = true,
+            fromId = fromId,
+            fromName = fromName,
+            kind = "clipboard",
+            sizeBytes = text.toByteArray().size.toLong(),
+            textContent = text,
+        )
+    }
+
+    fun openMediaInGallery(file: File, mediaStoreUri: Uri?, mime: String) {
+        mainHandler.post {
+            runCatching {
+                val uri = mediaStoreUri ?: FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                }
+                startActivity(viewIntent)
+            }.onFailure { err ->
+                Log.w(TAG, "Auto-open Gallery fallback failed: ${err.message}")
+            }
+        }
+    }
+
+    fun copyTextToClipboard(label: String, text: String) {
+        clipboardSync.applyIncomingClipboard(text)
+    }
+
+    fun readClipboardText(): String? = runCatching {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        clip.getItemAt(0).coerceToText(this)?.toString()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    fun beamQuickItem(item: QuickBeamItem, target: DeviceRecord) {
+        activeSendJob = appScope.launch {
+            when {
+                item.kind == "clipboard" && !item.text.isNullOrBlank() -> transferEngine.sendClipboard(item.text, target)
+                item.file != null && item.file.exists() -> transferEngine.sendFile(item.file, target)
+                item.uri != null -> transferEngine.sendUri(item.uri, target)
+            }
+            clearOutgoingSoon()
+        }
+    }
+
+    fun beamUri(uri: Uri, target: DeviceRecord) {
+        activeSendJob = appScope.launch {
+            transferEngine.sendUri(uri, target)
+            clearOutgoingSoon()
+        }
+    }
+
+    fun beamFile(file: File, target: DeviceRecord) {
+        activeSendJob = appScope.launch {
+            transferEngine.sendFile(file, target)
+            clearOutgoingSoon()
+        }
+    }
+
+    fun beamFiles(files: List<File>, target: DeviceRecord) {
+        if (files.isEmpty()) return
+        activeSendJob = appScope.launch {
+            transferEngine.sendBatchFiles(files, target)
+            clearOutgoingSoon()
+        }
+    }
+
+    fun beamUris(uris: List<Uri>, target: DeviceRecord) {
+        if (uris.isEmpty()) return
+        activeSendJob = appScope.launch {
+            transferEngine.sendBatchUris(uris, target)
+            clearOutgoingSoon()
+        }
+    }
+
+    fun skipActiveOutgoingBatchItem(batchId: String? = null, transferId: String? = null) {
+        appScope.launch {
+            transferEngine.skipActiveBatchItem(batchId, transferId)
+        }
+    }
+
+    fun cancelActiveOutgoingBatch(batchId: String? = null) {
+        val batchSnapshot = batchId ?: repository.activeOutgoingBatch.value?.batchId
+        appScope.launch {
+            transferEngine.cancelActiveBatch(batchSnapshot)
+            activeSendJob?.cancel()
+            activeSendJob = null
+            delay(4_200L)
+            val cur = repository.activeOutgoingBatch.value
+            if (cur != null && cur.completed && (batchSnapshot == null || cur.batchId == batchSnapshot)) {
+                repository.setOutgoingBatch(null)
+            }
+        }
+    }
+
+    fun skipActiveIncomingBatchItem(batchId: String, transferId: String) {
+        val prev = repository.activeIncomingBatch.value
+        val senderId = prev?.fromId
+        // Optimistic 0ms card pop & instant socket kill
+        repository.skipIncomingBatchItem(batchId, transferId, "receiver_skipped")
+        httpReceiver.abortIncomingTransfer(transferId)
+        if (!senderId.isNullOrBlank()) {
+            appScope.launch {
+                transferEngine.sendBatchCancelToPeer(
+                    peerId = senderId,
+                    batchId = batchId,
+                    scope = "item",
+                    transferId = transferId,
+                    reason = "receiver_skipped",
+                )
+            }
+        }
+    }
+
+    fun cancelActiveIncomingBatch(batchId: String) {
+        val senderId = repository.activeIncomingBatch.value?.fromId
+        repository.cancelIncomingBatch(batchId, "receiver_cancelled")
+        httpReceiver.abortIncomingBatch(batchId)
+        if (!senderId.isNullOrBlank()) {
+            appScope.launch {
+                transferEngine.sendBatchCancelToPeer(
+                    peerId = senderId,
+                    batchId = batchId,
+                    scope = "all",
+                    transferId = null,
+                    reason = "receiver_cancelled",
+                )
+            }
+        }
+    }
+
+    fun cancelActiveIncomingSingle(transferId: String) {
+        val senderId = repository.activeIncoming.value
+            ?.takeIf { it.transferId == transferId }
+            ?.fromId
+        // Record in abortedTransferIds BEFORE closing socket so IOException cannot revive a zombie card!
+        repository.markTransferAborted(transferId)
+        httpReceiver.abortIncomingTransfer(transferId)
+        repository.dismissIncoming()
+        if (!senderId.isNullOrBlank()) {
+            appScope.launch {
+                transferEngine.sendBatchCancelToPeer(
+                    peerId = senderId,
+                    batchId = "",
+                    scope = "item",
+                    transferId = transferId,
+                    reason = "receiver_cancelled",
+                )
+            }
+        }
+    }
+
+    fun beamClipboard(text: String, target: DeviceRecord) {
+        appScope.launch {
+            transferEngine.sendClipboard(text, target)
+            clearOutgoingSoon()
+        }
+    }
+
+    private fun clearOutgoingSoon() {
+        val idSnapshot = repository.activeOutgoing.value?.transferId
+        val batchSnapshot = repository.activeOutgoingBatch.value?.batchId
+        appScope.launch {
+            delay(4_800L)
+            val cur = repository.activeOutgoing.value
+            if (cur != null && cur.completed && idSnapshot != null && cur.transferId == idSnapshot) {
+                repository.setOutgoing(null)
+            }
+            val curBatch = repository.activeOutgoingBatch.value
+            if (curBatch != null && curBatch.completed && batchSnapshot != null && curBatch.batchId == batchSnapshot) {
+                repository.setOutgoingBatch(null)
+            }
+        }
+    }
+
+    fun openFolder(saveDir: String?, primarySavedPath: String?) {
+        mainHandler.post {
+            val extRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+            val resolvedDir = saveDir?.takeIf { it.isNotBlank() }
+                ?: primarySavedPath?.let { File(it).parent }
+                ?: config.dropDirPath
+            val relPath = resolvedDir.removePrefix(extRoot).trimStart('/')
+
+            // 1. Open exact folder via ExternalStorage DocumentsProvider (HyperOS / Android Files)
+            if (relPath.isNotBlank()) {
+                val docUri = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:$relPath",
+                )
+                val openedDir = runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(docUri, "vnd.android.document/directory")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (openedDir) return@post
+            }
+
+            // 2. Fallback: primary saved file (e.g. Gallery/viewer) or Downloads view
+            val openedDownloads = runCatching {
+                val dl = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(dl)
+                true
+            }.getOrDefault(false)
+            if (!openedDownloads && !primarySavedPath.isNullOrBlank()) {
+                openFile(primarySavedPath)
+            }
+        }
+    }
+
+    fun openFile(path: String, mime: String? = null) {
+        val file = File(path)
+        if (!file.exists()) {
+            showToast("File not found: ${file.name}")
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime ?: NetworkUtils.guessMimeFromName(file.name))
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        }.onFailure {
+            showToast("No app to open ${file.name}")
+        }
+    }
+
+    fun shareFile(path: String, mime: String? = null) {
+        val file = File(path)
+        if (!file.exists()) {
+            showToast("File not found: ${file.name}")
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = mime ?: NetworkUtils.guessMimeFromName(file.name)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(share, "Share ${file.name}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(chooser)
+        }.onFailure {
+            showToast("Cannot share ${file.name}")
+        }
+    }
+
+    fun copyIncomingAction(state: IncomingBeamState) {
+        if (!state.textContent.isNullOrBlank()) {
+            copyTextToClipboard("Vela", state.textContent)
+            showToast("Copied")
+            return
+        }
+        val path = state.savedPath
+        if (!path.isNullOrBlank()) {
+            val file = File(path)
+            if (file.exists() && state.mime.startsWith("image/")) {
+                autoCopyReceivedItem(file, null, state.mime, state.kind)
+                showToast("Copied")
+                return
+            }
+            if (file.exists() && state.mime.startsWith("text/") && file.length() in 1L..262_144L) {
+                autoCopyReceivedItem(file, null, state.mime, state.kind)
+                showToast("Copied")
+                return
+            }
+        }
+        val text = path ?: state.filename
+        copyTextToClipboard("Vela", text)
+        showToast("Copied")
+    }
+
+    fun autoCopyReceivedItem(file: File, mediaStoreUri: Uri?, mime: String, kind: String) {
+        if (!file.exists()) return
+        runCatching {
+            if (mime.startsWith("image/") || kind == "image") {
+                val uri = mediaStoreUri ?: FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                clipboardSync.applyIncomingImageUri(uri, mime)
+            } else if (mime.startsWith("text/") && file.length() in 1L..262_144L) {
+                val text = file.readText(Charsets.UTF_8)
+                if (text.isNotEmpty()) {
+                    clipboardSync.applyIncomingClipboard(text)
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Auto-copy received item failed: ${err.message}")
+        }
+    }
+
+    fun showToast(msg: String) {
+        mainHandler.post {
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    companion object {
+        private const val TAG = "VelaApp"
+    }
+}
