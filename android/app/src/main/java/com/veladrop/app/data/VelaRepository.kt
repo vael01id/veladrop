@@ -909,6 +909,45 @@ class VelaRepository(
                 }
             }
 
+            runCatching {
+                val dlProj = arrayOf(
+                    MediaStore.Downloads._ID,
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.SIZE,
+                    MediaStore.Downloads.MIME_TYPE,
+                )
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    dlProj,
+                    null,
+                    null,
+                    "${MediaStore.Downloads.DATE_MODIFIED} DESC",
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+                    val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.MIME_TYPE)
+                    var count = 0
+                    while (cursor.moveToNext() && count < 8) {
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol) ?: continue
+                        val size = cursor.getLong(sizeCol)
+                        val mime = cursor.getString(mimeCol) ?: NetworkUtils.guessMimeFromName(name)
+                        val uri = Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
+                        result += QuickBeamItem(
+                            id = "dl_$id",
+                            label = name,
+                            subtitle = NetworkUtils.formatBytes(size),
+                            kind = if (mime.startsWith("image/")) "image" else "file",
+                            uri = uri,
+                            mime = mime,
+                            sizeBytes = size,
+                        )
+                        count++
+                    }
+                }
+            }
+
             val dirs = listOf(File(dropDirPath), File("/storage/emulated/0/Download"))
             val files = dirs.flatMap { dir ->
                 runCatching { dir.listFiles()?.filter { it.isFile && !it.name.startsWith(".") } ?: emptyList() }

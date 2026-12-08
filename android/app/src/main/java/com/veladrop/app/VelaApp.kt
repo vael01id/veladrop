@@ -866,10 +866,12 @@ class VelaApp : Application() {
         )
     }
 
-    fun openMediaInGallery(file: File, mediaStoreUri: Uri?, mime: String) {
+    fun openMediaInGallery(file: File?, mediaStoreUri: Uri?, mime: String) {
         mainHandler.post {
             runCatching {
-                val uri = mediaStoreUri ?: FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                val uri = mediaStoreUri
+                    ?: file?.let { FileProvider.getUriForFile(this, "$packageName.fileprovider", it) }
+                    ?: return@runCatching
                 val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, mime)
                     addFlags(
@@ -1076,43 +1078,64 @@ class VelaApp : Application() {
         }
     }
 
+    private fun resolveSharableUri(pathOrUri: String): Pair<Uri, String>? {
+        if (pathOrUri.startsWith("content://")) {
+            val uri = Uri.parse(pathOrUri)
+            val name = runCatching { NetworkUtils.resolveUriMetadata(contentResolver, uri).first }
+                .getOrNull()?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment
+                ?: "file"
+            return uri to name
+        }
+        val file = File(pathOrUri)
+        if (!file.exists()) return null
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        return uri to file.name
+    }
+
     fun openFile(path: String, mime: String? = null) {
-        val file = File(path)
-        if (!file.exists()) {
-            showToast("File not found: ${file.name}")
+        val resolved = resolveSharableUri(path)
+        if (resolved == null) {
+            showToast("File not found")
             return
         }
+        val (uri, name) = resolved
         runCatching {
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "*/*" }
+                ?: contentResolver.getType(uri)
+                ?: NetworkUtils.guessMimeFromName(name)
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mime ?: NetworkUtils.guessMimeFromName(file.name))
+                setDataAndType(uri, resolvedMime)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(intent)
         }.onFailure {
-            showToast("No app to open ${file.name}")
+            showToast("No app to open $name")
         }
     }
 
     fun shareFile(path: String, mime: String? = null) {
-        val file = File(path)
-        if (!file.exists()) {
-            showToast("File not found: ${file.name}")
+        val resolved = resolveSharableUri(path)
+        if (resolved == null) {
+            showToast("File not found")
             return
         }
+        val (uri, name) = resolved
         runCatching {
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "*/*" }
+                ?: contentResolver.getType(uri)
+                ?: NetworkUtils.guessMimeFromName(name)
             val share = Intent(Intent.ACTION_SEND).apply {
-                type = mime ?: NetworkUtils.guessMimeFromName(file.name)
+                type = resolvedMime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val chooser = Intent.createChooser(share, "Share ${file.name}").apply {
+            val chooser = Intent.createChooser(share, "Share $name").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(chooser)
         }.onFailure {
-            showToast("Cannot share ${file.name}")
+            showToast("Cannot share $name")
         }
     }
 
@@ -1124,31 +1147,35 @@ class VelaApp : Application() {
         }
         val path = state.savedPath
         if (!path.isNullOrBlank()) {
-            val file = File(path)
-            if (file.exists() && state.mime.startsWith("image/")) {
-                autoCopyReceivedItem(file, null, state.mime, state.kind)
-                showToast("Copied")
-                return
-            }
-            if (file.exists() && state.mime.startsWith("text/") && file.length() in 1L..262_144L) {
-                autoCopyReceivedItem(file, null, state.mime, state.kind)
+            val contentUri = if (path.startsWith("content://")) Uri.parse(path) else null
+            val file = if (contentUri == null) File(path).takeIf { it.exists() } else null
+            if ((contentUri != null || file != null) && (state.mime.startsWith("image/") || state.mime.startsWith("text/"))) {
+                autoCopyReceivedItem(file, contentUri, state.mime, state.kind)
                 showToast("Copied")
                 return
             }
         }
-        val text = path ?: state.filename
+        val text = state.filename
         copyTextToClipboard("Vela", text)
         showToast("Copied")
     }
 
-    fun autoCopyReceivedItem(file: File, mediaStoreUri: Uri?, mime: String, kind: String) {
-        if (!file.exists()) return
+    fun autoCopyReceivedItem(file: File?, mediaStoreUri: Uri?, mime: String, kind: String) {
         runCatching {
             if (mime.startsWith("image/") || kind == "image") {
-                val uri = mediaStoreUri ?: FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                val uri = mediaStoreUri
+                    ?: file?.takeIf { it.exists() }?.let { FileProvider.getUriForFile(this, "$packageName.fileprovider", it) }
+                    ?: return
                 clipboardSync.applyIncomingImageUri(uri, mime)
-            } else if (mime.startsWith("text/") && file.length() in 1L..262_144L) {
-                val text = file.readText(Charsets.UTF_8)
+            } else if (mime.startsWith("text/")) {
+                val text = when {
+                    mediaStoreUri != null -> contentResolver.openInputStream(mediaStoreUri)?.use { input ->
+                        val bytes = input.readNBytes(262_145)
+                        if (bytes.size in 1..262_144) bytes.toString(Charsets.UTF_8) else ""
+                    }.orEmpty()
+                    file != null && file.exists() && file.length() in 1L..262_144L -> file.readText(Charsets.UTF_8)
+                    else -> ""
+                }
                 if (text.isNotEmpty()) {
                     clipboardSync.applyIncomingClipboard(text)
                 }

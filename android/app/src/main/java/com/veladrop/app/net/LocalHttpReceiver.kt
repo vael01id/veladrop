@@ -50,8 +50,8 @@ class LocalHttpReceiver(
     private val scope: CoroutineScope,
     private val onClipboardText: (transferId: String, fromId: String, fromName: String, text: String, passive: Boolean, hash: String?) -> Unit,
     private val onClipboardImage: (fromId: String, fromName: String, file: File, mime: String, hash: String) -> Unit = { _, _, _, _, _ -> },
-    private val onMediaReadyForGallery: (file: File, contentUri: Uri?, mime: String) -> Unit,
-    private val onFileReceivedForClipboard: (file: File, mediaStoreUri: Uri?, mime: String, kind: String) -> Unit = { _, _, _, _ -> },
+    private val onMediaReadyForGallery: (file: File?, contentUri: Uri?, mime: String) -> Unit,
+    private val onFileReceivedForClipboard: (file: File?, mediaStoreUri: Uri?, mime: String, kind: String) -> Unit = { _, _, _, _ -> },
     private val onPairRequest: (PairRequestPayload, Boolean) -> Unit = { _, _ -> },
     private val onPairRespond: (PairRespondPayload) -> Unit = {},
     private val onPairUnpair: (fromId: String) -> Unit = {},
@@ -458,15 +458,14 @@ class LocalHttpReceiver(
         }
 
         val senderName = repo.findDevice(senderId)?.name ?: senderId
-        val dest = NetworkUtils.resolveSmartDestination(
+        val saveTarget = NetworkUtils.openScopedSaveTarget(
             context = context,
             defaultDropDir = config.dropDirPath,
             rawName = rawFilename,
             mime = mime,
             sortByCategory = config.sortByCategory,
         )
-        val targetFile = dest.file
-        val kind = if (dest.isMedia) "image" else "file"
+        val kind = if (saveTarget.isMedia) "image" else "file"
 
         if (isMultiFileBatch) {
             repo.onIncomingBatchUploadStart(
@@ -477,7 +476,7 @@ class LocalHttpReceiver(
                 transferId = transferId,
                 fromId = senderId,
                 fromName = senderName,
-                filename = targetFile.name,
+                filename = saveTarget.displayName,
                 mime = mime,
                 kind = kind,
                 sizeBytes = if (contentLength > 0L) contentLength else 0L,
@@ -492,10 +491,10 @@ class LocalHttpReceiver(
                         fromId = senderId,
                         fromName = senderName,
                         kind = kind,
-                        filename = targetFile.name,
+                        filename = saveTarget.displayName,
                         mime = mime,
                         sizeBytes = if (contentLength > 0) contentLength else 0L,
-                        savedFolder = dest.folderLabel,
+                        savedFolder = saveTarget.folderLabel,
                         via = via,
                     )
                 )
@@ -506,7 +505,7 @@ class LocalHttpReceiver(
         var lastReportMs = 0L
         activeIncomingSockets[transferId] = (batchId ?: transferId) to socket
         try {
-            FileOutputStream(targetFile).use { fos ->
+            saveTarget.openOutputStream().use { fos ->
                 val onBytes: (Long) -> Unit = { total ->
                     val now = System.currentTimeMillis()
                     if (now - lastReportMs >= 60L) {
@@ -534,24 +533,26 @@ class LocalHttpReceiver(
             }
 
             if (repo.isTransferAborted(transferId) || repo.isTransferSkipped(transferId) || (isMultiFileBatch && repo.isIncomingBatchCancelled(batchId!!))) {
-                runCatching { targetFile.delete() }
+                saveTarget.discard()
                 runCatching {
                     writeJson(output, 409, "Conflict", """{"ok":false,"error":"transfer skipped or batch cancelled"}""")
                 }
-                Log.i(TAG, "Discarded upload ${targetFile.name} for aborted/cancelled transfer $transferId")
+                Log.i(TAG, "Discarded upload ${saveTarget.displayName} for aborted/cancelled transfer $transferId")
                 return
             }
 
-            val shouldAutoOpenGallery = !isMultiFileBatch && dest.isMedia && config.autoOpenGallery
+            val finalName = saveTarget.commit()
+            val savedRef = saveTarget.savedRef
+            val shouldAutoOpenGallery = !isMultiFileBatch && saveTarget.isMedia && config.autoOpenGallery
 
             if (isMultiFileBatch) {
                 repo.markIncomingBatchItemPeeling(
                     batchId = batchId!!,
                     index = batchIndex,
                     transferId = transferId,
-                    savedPath = targetFile.absolutePath,
-                    saveDir = targetFile.parent,
-                    savedFolder = dest.folderLabel,
+                    savedPath = savedRef,
+                    saveDir = saveTarget.saveDir,
+                    savedFolder = saveTarget.folderLabel,
                     writtenBytes = written,
                     ok = true,
                 )
@@ -560,12 +561,12 @@ class LocalHttpReceiver(
                         id = transferId,
                         direction = "in",
                         peerName = senderName,
-                        filename = targetFile.name,
+                        filename = finalName,
                         kind = kind,
                         sizeBytes = written,
                         via = via,
-                        savedPath = targetFile.absolutePath,
-                        savedFolder = dest.folderLabel,
+                        savedPath = savedRef,
+                        savedFolder = saveTarget.folderLabel,
                         autoOpened = false,
                         ok = true,
                     )
@@ -577,9 +578,9 @@ class LocalHttpReceiver(
             } else {
                 repo.completeIncoming(
                     transferId = transferId,
-                    filename = targetFile.name,
-                    savedPath = targetFile.absolutePath,
-                    savedFolder = dest.folderLabel,
+                    filename = finalName,
+                    savedPath = savedRef,
+                    savedFolder = saveTarget.folderLabel,
                     autoOpened = shouldAutoOpenGallery,
                     via = via,
                     ok = true,
@@ -594,35 +595,51 @@ class LocalHttpReceiver(
             val clipCopiedFlag = AtomicBoolean(false)
             val isImageFile = mime.startsWith("image/")
             val isTextFile = !isMultiFileBatch && mime.startsWith("text/") && written in 1L..262_144L
+            val readyUri = saveTarget.contentUri
+            val fallbackFile = saveTarget.fallbackFile
+
             if (isTextFile && clipCopiedFlag.compareAndSet(false, true)) {
-                onFileReceivedForClipboard(targetFile, null, mime, kind)
+                onFileReceivedForClipboard(fallbackFile, readyUri, mime, kind)
             }
-            runCatching {
-                MediaScannerConnection.scanFile(context, arrayOf(targetFile.absolutePath), arrayOf(mime)) { _, uri ->
-                    if (!isMultiFileBatch && isImageFile && clipCopiedFlag.compareAndSet(false, true)) {
-                        onFileReceivedForClipboard(targetFile, uri, mime, kind)
+
+            if (readyUri != null) {
+                if (!isMultiFileBatch && isImageFile && clipCopiedFlag.compareAndSet(false, true)) {
+                    onFileReceivedForClipboard(null, readyUri, mime, kind)
+                }
+                if (shouldAutoOpenGallery && openedFlag.compareAndSet(false, true)) {
+                    scope.launch {
+                        delay(650L)
+                        onMediaReadyForGallery(null, readyUri, mime)
                     }
-                    if (shouldAutoOpenGallery && openedFlag.compareAndSet(false, true)) {
-                        scope.launch {
-                            delay(650L)
-                            onMediaReadyForGallery(targetFile, uri, mime)
+                }
+            } else if (fallbackFile != null) {
+                runCatching {
+                    MediaScannerConnection.scanFile(context, arrayOf(fallbackFile.absolutePath), arrayOf(mime)) { _, uri ->
+                        if (!isMultiFileBatch && isImageFile && clipCopiedFlag.compareAndSet(false, true)) {
+                            onFileReceivedForClipboard(fallbackFile, uri, mime, kind)
+                        }
+                        if (shouldAutoOpenGallery && openedFlag.compareAndSet(false, true)) {
+                            scope.launch {
+                                delay(650L)
+                                onMediaReadyForGallery(fallbackFile, uri, mime)
+                            }
                         }
                     }
                 }
-            }
-            if (!isMultiFileBatch && isImageFile) {
-                scope.launch {
-                    delay(450L)
-                    if (clipCopiedFlag.compareAndSet(false, true)) {
-                        onFileReceivedForClipboard(targetFile, null, mime, kind)
+                if (!isMultiFileBatch && isImageFile) {
+                    scope.launch {
+                        delay(450L)
+                        if (clipCopiedFlag.compareAndSet(false, true)) {
+                            onFileReceivedForClipboard(fallbackFile, null, mime, kind)
+                        }
                     }
                 }
-            }
-            if (shouldAutoOpenGallery) {
-                scope.launch {
-                    delay(1150L)
-                    if (openedFlag.compareAndSet(false, true)) {
-                        onMediaReadyForGallery(targetFile, null, mime)
+                if (shouldAutoOpenGallery) {
+                    scope.launch {
+                        delay(1150L)
+                        if (openedFlag.compareAndSet(false, true)) {
+                            onMediaReadyForGallery(fallbackFile, null, mime)
+                        }
                     }
                 }
             }
@@ -630,19 +647,19 @@ class LocalHttpReceiver(
             val resp = UploadResponse(
                 ok = true,
                 transferId = transferId,
-                filename = targetFile.name,
-                savedPath = targetFile.absolutePath,
-                savedFolder = dest.folderLabel,
+                filename = finalName,
+                savedPath = savedRef,
+                savedFolder = saveTarget.folderLabel,
                 autoOpened = shouldAutoOpenGallery,
                 sizeBytes = written,
                 via = via,
             )
             writeJson(output, 200, "OK", json.encodeToString(resp))
-            Log.i(TAG, "Received ${targetFile.name} ($written B) via $via")
+            Log.i(TAG, "Received $finalName ($written B) via $via")
         } catch (e: Exception) {
-            runCatching { targetFile.delete() }
+            saveTarget.discard()
             if (repo.isTransferAborted(transferId) || repo.isTransferSkipped(transferId) || (isMultiFileBatch && repo.isIncomingBatchCancelled(batchId!!))) {
-                Log.i(TAG, "Silently deleted partial upload ${targetFile.name} ($written B) for aborted/cancelled transfer $transferId")
+                Log.i(TAG, "Silently deleted partial upload ${saveTarget.displayName} ($written B) for aborted/cancelled transfer $transferId")
                 runCatching {
                     writeJson(output, 409, "Conflict", """{"ok":false,"error":"transfer aborted or cancelled"}""")
                 }
@@ -654,8 +671,8 @@ class LocalHttpReceiver(
                     index = batchIndex,
                     transferId = transferId,
                     savedPath = null,
-                    saveDir = targetFile.parent,
-                    savedFolder = dest.folderLabel,
+                    saveDir = saveTarget.saveDir,
+                    savedFolder = saveTarget.folderLabel,
                     writtenBytes = written,
                     ok = false,
                     error = e.message ?: "Write failed",
@@ -665,11 +682,11 @@ class LocalHttpReceiver(
                         id = transferId,
                         direction = "in",
                         peerName = senderName,
-                        filename = targetFile.name,
+                        filename = saveTarget.displayName,
                         kind = kind,
                         sizeBytes = written,
                         via = via,
-                        savedFolder = dest.folderLabel,
+                        savedFolder = saveTarget.folderLabel,
                         ok = false,
                         error = e.message ?: "Write failed",
                     )
@@ -681,9 +698,9 @@ class LocalHttpReceiver(
             } else {
                 repo.completeIncoming(
                     transferId = transferId,
-                    filename = targetFile.name,
+                    filename = saveTarget.displayName,
                     savedPath = null,
-                    savedFolder = dest.folderLabel,
+                    savedFolder = saveTarget.folderLabel,
                     via = via,
                     ok = false,
                     error = e.message ?: "Write failed",
@@ -695,7 +712,7 @@ class LocalHttpReceiver(
             val errResp = UploadResponse(
                 ok = false,
                 transferId = transferId,
-                filename = targetFile.name,
+                filename = saveTarget.displayName,
                 savedPath = "",
                 sizeBytes = written,
                 via = via,

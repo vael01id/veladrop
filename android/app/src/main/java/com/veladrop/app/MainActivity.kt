@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -374,7 +373,6 @@ class MainActivity : ComponentActivity() {
     private fun buildPermissionStatuses(): List<PermissionStatusItem> {
         val runtimeOk = missingRuntimePermissions().isEmpty()
         val overlayOk = Settings.canDrawOverlays(this)
-        val filesOk = Environment.isExternalStorageManager()
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
 
@@ -394,18 +392,6 @@ class MainActivity : ComponentActivity() {
                 description = "Show Celestial Portal & pill over other apps",
             ) {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            },
-            PermissionStatusItem(
-                id = "files",
-                label = "All Files",
-                granted = filesOk,
-                description = "Save & auto-sort files in Downloads/Vela",
-            ) {
-                runCatching {
-                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
-                }.onFailure {
-                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                }
             },
             PermissionStatusItem(
                 id = "battery",

@@ -414,6 +414,11 @@ class ProtocolAndUtilsTest {
         assertEquals(drop, flatDoc.dirPath)
         assertEquals("Download/Vela", flatDoc.folderLabel)
         assertFalse(flatDoc.isMedia)
+
+        assertEquals("Pictures/Vela", NetworkUtils.mediaStoreRelativePath(img))
+        assertEquals("Movies/Vela", NetworkUtils.mediaStoreRelativePath(vid))
+        assertEquals("Download/Vela/Documents", NetworkUtils.mediaStoreRelativePath(doc))
+        assertEquals("Download/Vela", NetworkUtils.mediaStoreRelativePath(flatDoc))
     }
 
     @Test

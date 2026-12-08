@@ -1,11 +1,14 @@
 package com.veladrop.app.net
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Size
@@ -13,6 +16,8 @@ import android.webkit.MimeTypeMap
 import com.veladrop.app.data.VelaConfig
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.URLDecoder
@@ -36,6 +41,75 @@ data class SmartDestinationPlan(
     val isMedia: Boolean,
     val category: String,
 )
+
+class ScopedSaveTarget(
+    private val context: Context,
+    val plan: SmartDestinationPlan,
+    val contentUri: Uri?,
+    val fallbackFile: File?,
+    initialDisplayName: String,
+) {
+    @Volatile
+    var displayName: String = initialDisplayName
+        private set
+
+    val savedRef: String
+        get() = contentUri?.toString() ?: fallbackFile?.absolutePath.orEmpty()
+
+    val saveDir: String
+        get() = plan.dirPath
+
+    val folderLabel: String
+        get() = plan.folderLabel
+
+    val isMedia: Boolean
+        get() = plan.isMedia
+
+    fun openOutputStream(): OutputStream {
+        if (contentUri != null) {
+            return context.contentResolver.openOutputStream(contentUri, "w")
+                ?: throw IllegalStateException("Unable to open MediaStore output stream")
+        }
+        val file = fallbackFile ?: throw IllegalStateException("No save target available")
+        return FileOutputStream(file)
+    }
+
+    fun commit(): String {
+        val uri = contentUri
+        if (uri != null) {
+            val done = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            runCatching { context.contentResolver.update(uri, done, null, null) }
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val name = cursor.getString(0)
+                        if (!name.isNullOrBlank()) displayName = name
+                    }
+                }
+            }
+        }
+        return displayName
+    }
+
+    fun discard() {
+        val uri = contentUri
+        if (uri != null) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+        val fb = fallbackFile
+        if (fb != null) {
+            runCatching { fb.delete() }
+        }
+    }
+}
 
 object NetworkUtils {
     private val IMAGE_EXTENSIONS = setOf(
@@ -270,6 +344,68 @@ object NetworkUtils {
             folderLabel = folderLabel,
             isMedia = isMedia,
             category = category,
+        )
+    }
+
+    fun mediaStoreRelativePath(plan: SmartDestinationPlan): String {
+        val raw = plan.dirPath.trim().replace('\\', '/').trimEnd('/')
+        val extPrefix = "/storage/emulated/0/"
+        val rel = when {
+            raw == VelaConfig.GALLERY_DIR -> "Pictures/Vela"
+            raw == VelaConfig.MOVIES_DIR -> "Movies/Vela"
+            raw.startsWith(extPrefix) -> raw.removePrefix(extPrefix)
+            else -> "Download/Vela"
+        }
+        return rel.trimStart('/')
+    }
+
+    fun openScopedSaveTarget(
+        context: Context,
+        defaultDropDir: String,
+        rawName: String,
+        mime: String?,
+        sortByCategory: Boolean = true,
+    ): ScopedSaveTarget {
+        val plan = planSmartDestination(defaultDropDir, rawName, mime, sortByCategory)
+        val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: guessMimeFromName(plan.safeName)
+        val relPath = mediaStoreRelativePath(plan)
+        val collection: Uri = when {
+            sortByCategory && plan.category == "Images" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            sortByCategory && plan.category == "Videos" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        }
+        val mediaUri = runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, plan.safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            context.contentResolver.insert(collection, values)
+        }.getOrNull()
+
+        if (mediaUri != null) {
+            return ScopedSaveTarget(
+                context = context,
+                plan = plan,
+                contentUri = mediaUri,
+                fallbackFile = null,
+                initialDisplayName = plan.safeName,
+            )
+        }
+
+        val fallbackDir = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+            "Vela",
+        ).apply { mkdirs() }
+        val fallbackFile = resolveUniqueFileInDir(context, fallbackDir.absolutePath, plan.safeName)
+        return ScopedSaveTarget(
+            context = context,
+            plan = plan,
+            contentUri = null,
+            fallbackFile = fallbackFile,
+            initialDisplayName = fallbackFile.name,
         )
     }
 
