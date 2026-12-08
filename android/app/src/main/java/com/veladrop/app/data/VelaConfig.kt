@@ -87,6 +87,12 @@ class VelaConfig(context: Context) {
             prefs.edit().putString(KEY_ACTIVE_TARGET, value).apply()
         }
 
+    var permissionOnboardingPrompted: Boolean
+        get() = prefs.getBoolean(KEY_PERMISSION_ONBOARDING_PROMPTED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PERMISSION_ONBOARDING_PROMPTED, value).apply()
+        }
+
     fun loadPairedDevices(): List<PairedDeviceRecord> {
         val raw = prefs.getString(KEY_PAIRED_DEVICES, null) ?: return emptyList()
         return runCatching {
@@ -146,6 +152,7 @@ class VelaConfig(context: Context) {
         private const val KEY_SORT_BY_CATEGORY = "sort_by_category"
         private const val KEY_BLE_PROXIMITY_ENABLED = "ble_proximity_enabled"
         private const val KEY_ACTIVE_TARGET = "active_target_id"
+        private const val KEY_PERMISSION_ONBOARDING_PROMPTED = "permission_onboarding_prompted"
         private const val KEY_PAIRED_DEVICES = "paired_devices_json"
         const val DEFAULT_DROP_DIR = "/storage/emulated/0/Download/Vela"
         const val GALLERY_DIR = "/storage/emulated/0/Pictures/Vela"

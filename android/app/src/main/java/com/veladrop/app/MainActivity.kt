@@ -1,11 +1,15 @@
 package com.veladrop.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -28,6 +32,7 @@ import com.veladrop.app.ui.screens.VelaHomeScreen
 import com.veladrop.app.ui.screens.PermissionStatusItem
 import com.veladrop.app.ui.theme.VelaTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -38,12 +43,23 @@ class MainActivity : ComponentActivity() {
     private var nfcWriteTarget by mutableStateOf<DeviceRecord?>(null)
     private var nfcWriteStatus by mutableStateOf<String?>(null)
     private var nfcWriteSuccess by mutableStateOf(false)
+    private var showPermissionDialog by mutableStateOf(false)
+    private var pendingSpecialAfterRuntime = false
+    private var runtimePromptAttempts = 0
 
-    private val blePermissionLauncher = registerForActivityResult(
+    private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
+        runtimePromptAttempts++
         app.setBleProximityEnabled(app.config.bleProximityEnabled)
+        VelaService.start(this)
         resumeTick++
+        if (pendingSpecialAfterRuntime) {
+            pendingSpecialAfterRuntime = false
+            if (buildPermissionStatuses().any { !it.granted }) {
+                showPermissionDialog = true
+            }
+        }
     }
 
     private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
@@ -100,6 +116,26 @@ class MainActivity : ComponentActivity() {
                 val nfcStatus = remember(resumeTick) { NfcProximityManager.getStatus(this@MainActivity) }
                 val myTailscaleIp = remember(refreshCounter, resumeTick) { NetworkUtils.detectTailscaleIp() }
 
+                LaunchedEffect(Unit) {
+                    if (!app.config.permissionOnboardingPrompted) {
+                        delay(220)
+                        app.config.permissionOnboardingPrompted = true
+                        val missing = missingRuntimePermissions()
+                        if (missing.isNotEmpty()) {
+                            pendingSpecialAfterRuntime = true
+                            runtimePermissionLauncher.launch(missing.toTypedArray())
+                        } else if (buildPermissionStatuses().any { !it.granted }) {
+                            showPermissionDialog = true
+                        }
+                    }
+                }
+
+                LaunchedEffect(perms) {
+                    if (showPermissionDialog && perms.all { it.granted }) {
+                        showPermissionDialog = false
+                    }
+                }
+
                 VelaHomeScreen(
                     connection = connection,
                     localServerRunning = localRunning,
@@ -122,6 +158,8 @@ class MainActivity : ComponentActivity() {
                     outgoing = outgoing,
                     outgoingBatch = outgoingBatch,
                     permissions = perms,
+                    showPermissionDialog = showPermissionDialog,
+                    onDismissPermissionDialog = { showPermissionDialog = false },
                     haptics = app.haptics,
                     currentDeviceName = app.config.deviceName,
                     currentToken = app.config.token,
@@ -153,7 +191,7 @@ class MainActivity : ComponentActivity() {
                         if (enabled && !app.bleProximity.hasRequiredPermissions()) {
                             val reqPerms = app.bleProximity.requiredRuntimePermissions()
                             if (reqPerms.isNotEmpty()) {
-                                blePermissionLauncher.launch(reqPerms)
+                                runtimePermissionLauncher.launch(reqPerms)
                             }
                         }
                     },
@@ -314,28 +352,93 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun missingRuntimePermissions(): List<String> =
+        missingRuntimePermissions(Build.VERSION.SDK_INT) { perm ->
+            ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun requestRuntimePermissionsOrOpenSettings() {
+        val missing = missingRuntimePermissions()
+        if (missing.isEmpty()) {
+            resumeTick++
+            return
+        }
+        val canPromptAgain = runtimePromptAttempts == 0 || missing.any { shouldShowRequestPermissionRationale(it) }
+        if (canPromptAgain) {
+            runtimePermissionLauncher.launch(missing.toTypedArray())
+        } else {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+    }
+
     private fun buildPermissionStatuses(): List<PermissionStatusItem> {
+        val runtimeOk = missingRuntimePermissions().isEmpty()
         val overlayOk = Settings.canDrawOverlays(this)
         val filesOk = Environment.isExternalStorageManager()
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
 
         return listOf(
-            PermissionStatusItem("overlay", "Overlay", overlayOk) {
+            PermissionStatusItem(
+                id = "runtime",
+                label = "Alerts & Media",
+                granted = runtimeOk,
+                description = "Notifications, Photos & Bluetooth proximity",
+            ) {
+                requestRuntimePermissionsOrOpenSettings()
+            },
+            PermissionStatusItem(
+                id = "overlay",
+                label = "Portal Overlay",
+                granted = overlayOk,
+                description = "Show Celestial Portal & pill over other apps",
+            ) {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             },
-            PermissionStatusItem("files", "Storage", filesOk) {
+            PermissionStatusItem(
+                id = "files",
+                label = "All Files",
+                granted = filesOk,
+                description = "Save & auto-sort files in Downloads/Vela",
+            ) {
                 runCatching {
                     startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
                 }.onFailure {
                     startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 }
             },
-            PermissionStatusItem("battery", "Battery", batteryOk) {
+            PermissionStatusItem(
+                id = "battery",
+                label = "Background",
+                granted = batteryOk,
+                description = "Keep receiving smoothly when screen is off",
+            ) {
                 runCatching {
                     startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                }.onFailure {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 }
             },
         )
+    }
+
+    companion object {
+        internal fun requiredRuntimePermissions(sdkInt: Int): List<String> = buildList {
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+            if (sdkInt >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_SCAN)
+                add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+        }
+
+        internal fun missingRuntimePermissions(
+            sdkInt: Int,
+            isGranted: (String) -> Boolean,
+        ): List<String> = requiredRuntimePermissions(sdkInt).filterNot(isGranted)
     }
 }

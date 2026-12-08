@@ -126,6 +126,7 @@ data class PermissionStatusItem(
     val id: String,
     val label: String,
     val granted: Boolean,
+    val description: String = "",
     val onGrant: () -> Unit,
 )
 
@@ -152,6 +153,8 @@ fun VelaHomeScreen(
     outgoing: OutgoingBeamState?,
     outgoingBatch: OutgoingBatchState? = null,
     permissions: List<PermissionStatusItem>,
+    showPermissionDialog: Boolean = false,
+    onDismissPermissionDialog: () -> Unit = {},
     haptics: VelaHaptics,
     currentDeviceName: String,
     currentToken: String,
@@ -904,6 +907,91 @@ fun VelaHomeScreen(
         }
     }
 
+    // First-run guided permission setup popup
+    if (showPermissionDialog && permissions.any { !it.granted }) {
+        val nextMissing = permissions.firstOrNull { !it.granted }
+        AlertDialog(
+            onDismissRequest = onDismissPermissionDialog,
+            containerColor = palette.card,
+            title = {
+                Text(
+                    text = "Set up Vela",
+                    color = palette.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Allow these so Celestial Portal, notifications, and nearby discovery work automatically:",
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                    permissions.forEach { perm ->
+                        val rowShape = RoundedCornerShape(14.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(palette.pillSurface)
+                                .clickable(enabled = !perm.granted) { perm.onGrant() }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (perm.granted) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                                contentDescription = perm.label,
+                                tint = if (perm.granted) palette.onlineDot else palette.queueText,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = perm.label,
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (perm.description.isNotBlank()) {
+                                    Text(
+                                        text = perm.description,
+                                        color = palette.textSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (perm.granted) "Done" else "Allow",
+                                color = if (perm.granted) palette.onlineDot else palette.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (nextMissing != null) {
+                    TextButton(onClick = { nextMissing.onGrant() }) {
+                        Text(
+                            text = "Allow ${nextMissing.label}",
+                            color = palette.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissPermissionDialog) {
+                    Text("Later", color = palette.textSecondary)
+                }
+            },
+        )
+    }
+
     // Tap-to-pick target dialog
     pickerTargetItem?.let { item ->
         AlertDialog(
@@ -1605,37 +1693,42 @@ private fun PermissionStripCard(permissions: List<PermissionStatusItem>) {
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            permissions.forEach { perm ->
-                val tint = if (perm.granted) palette.onlineDot else palette.queueText
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.pillSurface)
-                        .clickable { if (!perm.granted) perm.onGrant() }
-                        .padding(horizontal = 8.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = if (perm.granted) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                        contentDescription = perm.label,
-                        tint = tint,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = perm.label,
-                        color = palette.textPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+        permissions.chunked(2).forEach { rowPerms ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowPerms.forEach { perm ->
+                    val tint = if (perm.granted) palette.onlineDot else palette.queueText
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.pillSurface)
+                            .clickable { if (!perm.granted) perm.onGrant() }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (perm.granted) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                            contentDescription = perm.label,
+                            tint = tint,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = perm.label,
+                            color = palette.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                if (rowPerms.size == 1) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }

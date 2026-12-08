@@ -1188,4 +1188,34 @@ class ProtocolAndUtilsTest {
         assertNull(plainParsed)
         assertEquals("hello plain clipboard", plainText)
     }
+
+    @Test
+    fun runtimePermissionHelperCoversApiLevelsAndFiltersGranted() {
+        val api35 = MainActivity.requiredRuntimePermissions(35)
+        assertEquals(
+            listOf(
+                android.Manifest.permission.POST_NOTIFICATIONS,
+                android.Manifest.permission.READ_MEDIA_IMAGES,
+                android.Manifest.permission.READ_MEDIA_VIDEO,
+                android.Manifest.permission.BLUETOOTH_SCAN,
+                android.Manifest.permission.BLUETOOTH_ADVERTISE,
+                android.Manifest.permission.BLUETOOTH_CONNECT,
+            ),
+            api35,
+        )
+
+        val api31 = MainActivity.requiredRuntimePermissions(31)
+        assertEquals(3, api31.size)
+        assertFalse(api31.contains(android.Manifest.permission.POST_NOTIFICATIONS))
+
+        val missing = MainActivity.missingRuntimePermissions(35) { perm ->
+            perm == android.Manifest.permission.POST_NOTIFICATIONS ||
+                perm == android.Manifest.permission.BLUETOOTH_SCAN
+        }
+        assertEquals(4, missing.size)
+        assertFalse(missing.contains(android.Manifest.permission.POST_NOTIFICATIONS))
+        assertFalse(missing.contains(android.Manifest.permission.BLUETOOTH_SCAN))
+        assertTrue(missing.contains(android.Manifest.permission.READ_MEDIA_IMAGES))
+        assertTrue(missing.contains(android.Manifest.permission.BLUETOOTH_CONNECT))
+    }
 }
