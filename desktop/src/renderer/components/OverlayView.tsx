@@ -137,16 +137,28 @@ function CelestialPerimeterPill({
     [size.w, size.h, clampedPct]
   );
 
+  const expandedRef = useRef(0);
+  const triggerExpand = () => {
+    const now = Date.now();
+    if (now - expandedRef.current < 350) return;
+    expandedRef.current = now;
+    onExpand();
+  };
+
   return (
     <button
       ref={pillRef}
       type="button"
       className="celestial-perimeter-pill"
       title="Click to expand active transfer"
-      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (e.button === 0) triggerExpand();
+      }}
       onClick={(e) => {
         e.stopPropagation();
-        onExpand();
+        triggerExpand();
       }}
     >
       <svg
@@ -967,6 +979,14 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const outgoingBatchRef = useRef<HTMLDivElement | null>(null);
   const pairCardRef = useRef<HTMLDivElement | null>(null);
   const pairRespondedRef = useRef<string | null>(null);
+  const lastBtnActionRef = useRef<{ key: string; at: number } | null>(null);
+  const runButtonOnce = useCallback((key: string, fn: () => void) => {
+    const now = Date.now();
+    const prev = lastBtnActionRef.current;
+    if (prev && prev.key === key && now - prev.at < 420) return;
+    lastBtnActionRef.current = { key, at: now };
+    fn();
+  }, []);
   const lastIncomingIdRef = useRef<string | null>(null);
   const lastDemoIngestIdRef = useRef<number | null>(null);
   const ingestTokenRef = useRef(0);
@@ -1170,6 +1190,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
 
   useEffect(() => {
     reportInteractiveRects();
+    const rafId = window.requestAnimationFrame(() => reportInteractiveRects());
     const t1 = window.setTimeout(reportInteractiveRects, 120);
     const t2 = window.setTimeout(reportInteractiveRects, 360);
     const t3 = window.setTimeout(reportInteractiveRects, 620);
@@ -1184,6 +1205,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     if (perimeterPillRef.current) ro.observe(perimeterPillRef.current);
 
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       window.clearTimeout(t3);
@@ -2095,7 +2117,33 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     e.preventDefault();
     const savedPath = state.activeIncoming?.savedPath;
     if (!savedPath) return;
-    window.vela.startDrag(savedPath);
+    runButtonOnce(`drag:${savedPath}`, () => window.vela.startDrag(savedPath));
+  };
+
+  const handlePointerDragOutDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    const savedPath = state.activeIncoming?.savedPath;
+    if (!savedPath) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let started = false;
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (started) return;
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+        started = true;
+        cleanup();
+        runButtonOnce(`drag:${savedPath}`, () => window.vela.startDrag(savedPath));
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   };
 
   // Incoming card swipe-to-dismiss / live interactive deck swipe pointer handlers
@@ -2566,7 +2614,11 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
 
       {/* v9 CELESTIAL LIQUID ISLAND — RECEIVING BATCH & SUMMARY */}
       {incomingBatch && !incomingPair && !isMinimized && (
-        <div className="hmos-incoming-clip-stage">
+        <div
+          className={`hmos-incoming-clip-stage ${
+            incPhase === 'settled' && swallowPhase === 'idle' ? 'is-settled' : ''
+          }`}
+        >
           {incomingBatch.status === 'receiving' ? (
             (() => {
               const queue = incomingBatch.items.filter(
@@ -2724,17 +2776,39 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                         type="button"
                         className="island-circle-btn is-skip"
                         title={remainingFiles > 1 ? 'Skip this file' : 'Cancel transfer'}
-                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          if (e.button !== 0) return;
+                          runButtonOnce(
+                            `batch-skip:${incomingBatch.batchId}:${activeItem?.transferId || 'all'}`,
+                            () => {
+                              if (remainingFiles > 1 && activeItem) {
+                                void window.vela.skipIncomingBatchItem(
+                                  incomingBatch.batchId,
+                                  activeItem.transferId
+                                );
+                              } else {
+                                void window.vela.cancelIncomingBatch(incomingBatch.batchId);
+                              }
+                            }
+                          );
+                        }}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (remainingFiles > 1 && activeItem) {
-                            void window.vela.skipIncomingBatchItem(
-                              incomingBatch.batchId,
-                              activeItem.transferId
-                            );
-                          } else {
-                            void window.vela.cancelIncomingBatch(incomingBatch.batchId);
-                          }
+                          runButtonOnce(
+                            `batch-skip:${incomingBatch.batchId}:${activeItem?.transferId || 'all'}`,
+                            () => {
+                              if (remainingFiles > 1 && activeItem) {
+                                void window.vela.skipIncomingBatchItem(
+                                  incomingBatch.batchId,
+                                  activeItem.transferId
+                                );
+                              } else {
+                                void window.vela.cancelIncomingBatch(incomingBatch.batchId);
+                              }
+                            }
+                          );
                         }}
                       >
                         <X size={12} />
@@ -2745,10 +2819,19 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                           type="button"
                           className="island-stop-btn"
                           title="Stop entire batch"
-                          onPointerDown={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            if (e.button !== 0) return;
+                            runButtonOnce(`batch-stop:${incomingBatch.batchId}`, () => {
+                              void window.vela.cancelIncomingBatch(incomingBatch.batchId);
+                            });
+                          }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void window.vela.cancelIncomingBatch(incomingBatch.batchId);
+                            runButtonOnce(`batch-stop:${incomingBatch.batchId}`, () => {
+                              void window.vela.cancelIncomingBatch(incomingBatch.batchId);
+                            });
                           }}
                         >
                           <span>Stop</span>
@@ -2863,11 +2946,21 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                   <button
                     type="button"
                     className="island-pearl-btn"
-                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      if (e.button !== 0) return;
+                      runButtonOnce(`batch-open:${incomingBatch.batchId}`, () => {
+                        void window.vela.openPath(incomingBatch.saveDir);
+                        triggerIncomingWarpDismiss();
+                      });
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      void window.vela.openPath(incomingBatch.saveDir);
-                      triggerIncomingWarpDismiss();
+                      runButtonOnce(`batch-open:${incomingBatch.batchId}`, () => {
+                        void window.vela.openPath(incomingBatch.saveDir);
+                        triggerIncomingWarpDismiss();
+                      });
                     }}
                   >
                     <span>Open</span>
@@ -2895,12 +2988,17 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
 
       {/* v9 CELESTIAL LIQUID ISLAND — SINGLE-FILE COMPLETED / RECEIVING (340x66px, v7 4-beat Genie Unfurl) */}
       {incoming && !incomingBatch && !incomingPair && !isMinimized && (
-        <div className="hmos-incoming-clip-stage">
+        <div
+          className={`hmos-incoming-clip-stage ${
+            incPhase === 'settled' && swallowPhase === 'idle' ? 'is-settled' : ''
+          }`}
+        >
           <div
             key={incoming.transferId}
             ref={capsuleRef}
             style={incCardStyle}
             className={`hmos-incoming-card island-capsule island-single-capsule celestial-island ${incCardPhaseClass}`}
+            onTransitionEnd={() => reportInteractiveRects()}
             onPointerDown={onIncPointerDown}
             onPointerMove={onIncPointerMove}
             onPointerUp={onIncPointerUp}
@@ -2929,7 +3027,12 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
               <div
                 className={`island-squircle-thumb ${incoming.savedPath ? 'is-draggable' : ''}`}
                 draggable={Boolean(incoming.savedPath && incoming.status === 'complete')}
-                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={
+                  incoming.savedPath && incoming.status === 'complete'
+                    ? handlePointerDragOutDown
+                    : (e) => e.stopPropagation()
+                }
                 onDragStart={handleStartDragOut}
                 title={incoming.savedPath ? 'Drag directly into another app' : incoming.filename}
               >
@@ -2973,13 +3076,24 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                     <button
                       type="button"
                       className="island-pearl-btn"
-                      onPointerDown={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        if (e.button !== 0 || !incoming.savedPath) return;
+                        const targetPath = incoming.savedPath;
+                        runButtonOnce(`open:${incoming.transferId}`, () => {
+                          void window.vela.openPath(targetPath);
+                          triggerIncomingWarpDismiss();
+                        });
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (incoming.savedPath) {
-                          void window.vela.openPath(incoming.savedPath);
+                        if (!incoming.savedPath) return;
+                        const targetPath = incoming.savedPath;
+                        runButtonOnce(`open:${incoming.transferId}`, () => {
+                          void window.vela.openPath(targetPath);
                           triggerIncomingWarpDismiss();
-                        }
+                        });
                       }}
                     >
                       <span>Open</span>
@@ -2996,10 +3110,19 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                           ? 'Copy Text'
                           : 'Copy File'
                     }
-                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      if (e.button !== 0) return;
+                      runButtonOnce(`copy:${incoming.transferId}`, () => {
+                        void handleCopyIncoming();
+                      });
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      void handleCopyIncoming();
+                      runButtonOnce(`copy:${incoming.transferId}`, () => {
+                        void handleCopyIncoming();
+                      });
                     }}
                   >
                     {copiedId === incoming.transferId ? <Check size={13} /> : <Copy size={13} />}
@@ -3010,13 +3133,24 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                       type="button"
                       className="island-circle-btn"
                       title="Show in Folder"
-                      onPointerDown={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        if (e.button !== 0 || !incoming.savedPath) return;
+                        const targetPath = incoming.savedPath;
+                        runButtonOnce(`reveal:${incoming.transferId}`, () => {
+                          void window.vela.revealInFolder(targetPath);
+                          triggerIncomingWarpDismiss();
+                        });
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (incoming.savedPath) {
-                          void window.vela.revealInFolder(incoming.savedPath);
+                        if (!incoming.savedPath) return;
+                        const targetPath = incoming.savedPath;
+                        runButtonOnce(`reveal:${incoming.transferId}`, () => {
+                          void window.vela.revealInFolder(targetPath);
                           triggerIncomingWarpDismiss();
-                        }
+                        });
                       }}
                     >
                       <FolderOpen size={13} />
@@ -3027,7 +3161,8 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                     <div
                       className="island-circle-btn is-draggable"
                       draggable
-                      onPointerDown={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onPointerDown={handlePointerDragOutDown}
                       onDragStart={handleStartDragOut}
                       title="Drag into any app"
                     >
@@ -3040,14 +3175,27 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                   type="button"
                   className="island-circle-btn"
                   title={incoming.status === 'receiving' ? 'Cancel transfer' : 'Dismiss'}
-                  onPointerDown={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (e.button !== 0) return;
+                    runButtonOnce(`cancel-inc:${incoming.transferId}`, () => {
+                      if (incoming.status === 'receiving') {
+                        void window.vela.cancelIncomingSingle(incoming.transferId);
+                      } else {
+                        triggerIncomingWarpDismiss();
+                      }
+                    });
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (incoming.status === 'receiving') {
-                      void window.vela.cancelIncomingSingle(incoming.transferId);
-                    } else {
-                      triggerIncomingWarpDismiss();
-                    }
+                    runButtonOnce(`cancel-inc:${incoming.transferId}`, () => {
+                      if (incoming.status === 'receiving') {
+                        void window.vela.cancelIncomingSingle(incoming.transferId);
+                      } else {
+                        triggerIncomingWarpDismiss();
+                      }
+                    });
                   }}
                 >
                   <X size={13} />
@@ -3199,17 +3347,39 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                     type="button"
                     className="island-circle-btn is-skip"
                     title={showMultiCancel ? 'Skip this file' : 'Cancel transfer'}
-                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      if (e.button !== 0) return;
+                      runButtonOnce(
+                        `out-skip:${outgoingBatch.batchId}:${outgoingBatch.activeItemTransferId || 'all'}`,
+                        () => {
+                          if (showMultiCancel) {
+                            void window.vela.skipOutgoingBatchItem(
+                              outgoingBatch.batchId,
+                              outgoingBatch.activeItemTransferId
+                            );
+                          } else {
+                            void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
+                          }
+                        }
+                      );
+                    }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (showMultiCancel) {
-                        void window.vela.skipOutgoingBatchItem(
-                          outgoingBatch.batchId,
-                          outgoingBatch.activeItemTransferId
-                        );
-                      } else {
-                        void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
-                      }
+                      runButtonOnce(
+                        `out-skip:${outgoingBatch.batchId}:${outgoingBatch.activeItemTransferId || 'all'}`,
+                        () => {
+                          if (showMultiCancel) {
+                            void window.vela.skipOutgoingBatchItem(
+                              outgoingBatch.batchId,
+                              outgoingBatch.activeItemTransferId
+                            );
+                          } else {
+                            void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
+                          }
+                        }
+                      );
                     }}
                   >
                     <X size={12} />
@@ -3220,10 +3390,19 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                       type="button"
                       className="island-stop-btn"
                       title="Stop entire batch"
-                      onPointerDown={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        if (e.button !== 0) return;
+                        runButtonOnce(`out-stop:${outgoingBatch.batchId}`, () => {
+                          void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
+                        });
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
+                        runButtonOnce(`out-stop:${outgoingBatch.batchId}`, () => {
+                          void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
+                        });
                       }}
                     >
                       <span>Stop</span>
@@ -3331,8 +3510,19 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                 type="button"
                 className="island-circle-btn is-sm"
                 title="Dismiss"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => triggerOutgoingSmoothDismiss(outgoing.transferId)}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  if (e.button !== 0) return;
+                  runButtonOnce(`out-dismiss:${outgoing.transferId}`, () => {
+                    triggerOutgoingSmoothDismiss(outgoing.transferId);
+                  });
+                }}
+                onClick={() =>
+                  runButtonOnce(`out-dismiss:${outgoing.transferId}`, () => {
+                    triggerOutgoingSmoothDismiss(outgoing.transferId);
+                  })
+                }
               >
                 <X size={11} />
               </button>

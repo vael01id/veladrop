@@ -511,13 +511,18 @@ body,
 .hmos-incoming-clip-stage {
   position: fixed;
   inset: 0;
-  z-index: 3;
+  z-index: 12;
   display: flex;
   justify-content: center;
   pointer-events: none;
   /* Exact concave parabola matching WebGL2 shader archY(x) = archPeakY + archCurve * xn^2 */
   clip-path: url(#concave-arch-clip);
   -webkit-clip-path: url(#concave-arch-clip);
+}
+
+.hmos-incoming-clip-stage.is-settled {
+  clip-path: none;
+  -webkit-clip-path: none;
 }
 
 .hmos-incoming-card {

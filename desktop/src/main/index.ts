@@ -1046,6 +1046,9 @@ class VelaApp {
       win.setIgnoreMouseEvents(true);
       this.lastOverlayClickable = false;
       win.showInactive();
+    } else {
+      // Force next pollCursorHitTest() to re-apply Win32 WS_EX_TRANSPARENT cleanly after setBounds/z-order updates
+      this.lastOverlayClickable = false;
     }
     win.moveTop();
   }
@@ -1102,9 +1105,10 @@ class VelaApp {
     const cx = cursor.x - bounds.x;
     const cy = cursor.y - bounds.y;
 
+    const validRects = this.interactiveRects.filter((r) => r.width >= 20 && r.height >= 16);
     const rects: InteractiveRect[] =
-      this.interactiveRects.length > 0
-        ? [...this.interactiveRects]
+      validRects.length > 0
+        ? [...validRects]
         : [
             {
               x: Math.round(bounds.width / 2 - 210),
@@ -1124,7 +1128,22 @@ class VelaApp {
       });
     }
 
-    const pad = 12;
+    // Guarantee settled Single/Batch completed incoming card buttons (Open, Copy, Folder, Drag)
+    // remain hit-testable even if renderer rect measurement lags behind emerge/transition!
+    if (
+      !this.incomingClosing &&
+      ((this.activeIncoming && this.activeIncoming.status !== 'receiving') ||
+        (this.activeIncomingBatch && this.activeIncomingBatch.status !== 'receiving'))
+    ) {
+      rects.push({
+        x: Math.round(bounds.width / 2 - 180),
+        y: 78,
+        width: 360,
+        height: 84,
+      });
+    }
+
+    const pad = 14;
     const inside = rects.some(
       (r) =>
         cx >= r.x - pad &&
