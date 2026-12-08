@@ -30,6 +30,7 @@ class VelaConfig(context: Context) {
 
     val deviceKind: String get() = "phone"
     val httpPort: Int get() = BuildConfig.LOCAL_HTTP_PORT
+    val httpsPort: Int get() = httpPort + ProtocolConstants.HTTPS_PORT_OFFSET
     val accentColor: String get() = "#0A59F7"
 
     var token: String

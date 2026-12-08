@@ -1,6 +1,14 @@
 import http from 'node:http';
 import net from 'node:net';
-import { PATHS, type DeviceRecord, type EnrichedDevice, type PeerRoute } from '../shared/ipc';
+import {
+  PATHS,
+  PORTS,
+  normalizeCertFingerprint,
+  type DeviceRecord,
+  type EnrichedDevice,
+  type PeerRoute,
+} from '../shared/ipc';
+import { pinnedHttpsGetJson } from './tls';
 
 function tcpProbe(host: string, port: number, timeoutMs = 800): Promise<number | null> {
   return new Promise((resolve) => {
@@ -86,6 +94,33 @@ function httpHealthProbe(
   });
 }
 
+async function httpsPinnedHealthProbe(
+  host: string,
+  httpsPort: number,
+  expectedDeviceId: string,
+  expectedFingerprint: string,
+  timeoutMs = 950
+): Promise<number | null> {
+  if (!host || !httpsPort || !expectedDeviceId || !expectedFingerprint) return null;
+  const start = Date.now();
+  try {
+    const res = await pinnedHttpsGetJson<{ ok?: boolean; deviceId?: string }>(
+      host,
+      httpsPort,
+      PATHS.health,
+      expectedFingerprint,
+      {},
+      timeoutMs
+    );
+    if (res.status === 200 && res.data?.ok === true && res.data.deviceId === expectedDeviceId) {
+      return Math.max(1, Date.now() - start);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export class PeerProber {
   private cache = new Map<string, { route: PeerRoute; rttMs: number | null; probedAt: number }>();
 
@@ -114,10 +149,18 @@ export class PeerProber {
           return { ...dev, online: cachedOnline, route: cached.route, probeRttMs: cached.rttMs };
         }
 
-        const probeHost = (host: string, timeoutMs: number): Promise<number | null> =>
-          dev.alwaysOn && !dev.paired
-            ? tcpProbe(host, dev.httpPort, timeoutMs)
-            : httpHealthProbe(host, dev.httpPort, dev.deviceId, timeoutMs);
+        const pinnedFp = dev.paired ? normalizeCertFingerprint(dev.certFingerprint) : '';
+        const httpsPort = dev.httpsPort || dev.httpPort + PORTS.httpsPortOffset;
+
+        const probeHost = (host: string, timeoutMs: number): Promise<number | null> => {
+          if (dev.alwaysOn && !dev.paired) {
+            return tcpProbe(host, dev.httpPort, timeoutMs);
+          }
+          if (pinnedFp) {
+            return httpsPinnedHealthProbe(host, httpsPort, dev.deviceId, pinnedFp, timeoutMs);
+          }
+          return httpHealthProbe(host, dev.httpPort, dev.deviceId, timeoutMs);
+        };
 
         const lanRtt = await probeHost(dev.lanIp, 850);
         if (lanRtt !== null) {

@@ -234,6 +234,15 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
     }
   };
 
+  const handleSendFolderTo = async (target: EnrichedDevice) => {
+    const res = await window.vela.pickAndSendFolder(target.deviceId);
+    if (res.ok) {
+      flashNotice(`Sent folder to ${target.name}`);
+    } else if (res.error && res.error !== 'Cancelled') {
+      flashNotice(res.error);
+    }
+  };
+
   const handleSendClipboardTo = async (target: EnrichedDevice) => {
     const res = await window.vela.sendClipboard(target.deviceId);
     flashNotice(res.ok ? `Clipboard sent to ${target.name}` : res.error || 'Clipboard empty');
@@ -568,25 +577,39 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
               onClick={() => void handleSendFilesTo(selectedTarget)}
             >
               <div className="pop-dropzone-copy">
-                <div className="pop-dropzone-main">Drop files for {selectedTarget.name}</div>
+                <div className="pop-dropzone-main">Drop files or folders for {selectedTarget.name}</div>
                 <div className="pop-dropzone-sub">
                   {selectedTarget.online
                     ? 'Or drag straight into the top Celestial Portal'
                     : 'Waiting for LAN or Tailscale connection'}
                 </div>
               </div>
-              <button
-                type="button"
-                className="pop-btn-pearl is-sm"
-                disabled={!selectedTarget.online}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleSendFilesTo(selectedTarget);
-                }}
-              >
-                <Upload size={12} />
-                <span>Send</span>
-              </button>
+              <div className="pop-dropzone-actions">
+                <button
+                  type="button"
+                  className="pop-micro-btn"
+                  title={`Send folder to ${selectedTarget.name}`}
+                  disabled={!selectedTarget.online}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSendFolderTo(selectedTarget);
+                  }}
+                >
+                  <FolderOpen size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="pop-btn-pearl is-sm"
+                  disabled={!selectedTarget.online}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSendFilesTo(selectedTarget);
+                  }}
+                >
+                  <Upload size={12} />
+                  <span>Send</span>
+                </button>
+              </div>
             </div>
           )}
         </section>

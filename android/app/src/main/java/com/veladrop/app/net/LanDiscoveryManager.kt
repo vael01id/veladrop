@@ -34,6 +34,7 @@ class LanDiscoveryManager(
     private val context: Context,
     private val config: VelaConfig,
     private val scope: CoroutineScope,
+    private val certFingerprintProvider: () -> String = { "" },
     private val onPeersChanged: (List<DeviceRecord>) -> Unit,
 ) {
     private val json = ProtocolConstants.json
@@ -169,6 +170,8 @@ class LanDiscoveryManager(
             lanIp = NetworkUtils.detectLanIp(),
             tailscaleIp = NetworkUtils.detectTailscaleIp(),
             httpPort = config.httpPort,
+            httpsPort = config.httpsPort,
+            certFingerprint = certFingerprintProvider(),
             accentColor = config.accentColor,
             ts = System.currentTimeMillis(),
         )
@@ -255,6 +258,8 @@ class LanDiscoveryManager(
             lanIp = resolvedLan,
             tailscaleIp = msg.tailscaleIp.ifBlank { prev?.tailscaleIp.orEmpty() },
             httpPort = msg.httpPort,
+            httpsPort = msg.httpsPort.takeIf { it > 0 } ?: (prev?.httpsPort ?: 0),
+            certFingerprint = msg.certFingerprint.ifBlank { prev?.certFingerprint.orEmpty() },
             rttMs = prev?.rttMs,
             lastSeen = now,
             accentColor = msg.accentColor.ifBlank { "#0A59F7" },

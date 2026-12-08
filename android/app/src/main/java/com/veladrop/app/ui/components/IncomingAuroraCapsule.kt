@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import com.veladrop.app.data.IncomingBeamState
 import com.veladrop.app.data.PassiveClipBanner
 import com.veladrop.app.data.ProximityNearbyBanner
+import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.protocol.BatchItemStatus
 import com.veladrop.app.protocol.IncomingBatchItemState
@@ -1831,7 +1832,10 @@ fun OutgoingBatchProgressCapsule(
             val word = if (batch.completedFiles == 1) "file" else "files"
             "Sent ${batch.completedFiles} $word"
         }
-        batch.completed -> "Send failed"
+        batch.completed -> {
+            val reason = BeamTransferEngine.formatConciseFailureReason(batch.error)
+            if (reason.isNotEmpty()) "Send failed · $reason" else "Send failed"
+        }
         batch.totalFiles > 1 -> "Sending $currentNum / ${batch.totalFiles} · ${batch.pct}%"
         else -> "Sending · ${batch.pct}%"
     }
@@ -1934,7 +1938,10 @@ fun OutgoingBatchProgressCapsule(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val leftSub = when {
-                        batch.completed && !batch.ok -> batch.error ?: batch.targetName
+                        batch.completed && !batch.ok -> {
+                            val filePart = batch.currentFilename.takeIf { it.isNotBlank() }
+                            if (filePart != null) "${batch.targetName} · $filePart" else batch.targetName
+                        }
                         batch.completed -> "${batch.targetName} · ${NetworkUtils.formatBytes(batch.sentBytes)}"
                         else -> batch.currentFilename.ifBlank { "Preparing…" }
                     }

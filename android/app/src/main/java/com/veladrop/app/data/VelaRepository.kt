@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 sealed interface ConnectionStatus {
@@ -307,6 +308,7 @@ class VelaRepository(
                         lanIp = p.lanIp,
                         tailscaleIp = p.tailscaleIp.ifBlank { existing.tailscaleIp },
                         httpPort = p.httpPort,
+                        httpsPort = p.httpsPort.takeIf { it > 0 } ?: existing.httpsPort,
                     )
                     pairedMap[p.deviceId] = updated
                     pruneDuplicatePeers(updated, forceEvictOlder = false)
@@ -463,6 +465,43 @@ class VelaRepository(
     }
 
     fun resolvePeerSecret(deviceId: String): String? = pairedMap[deviceId]?.sharedSecret
+
+    fun findPairedByToken(token: String): PairedDeviceRecord? {
+        if (token.isBlank()) return null
+        val targetBytes = token.toByteArray(Charsets.UTF_8)
+        return pairedMap.values.firstOrNull { peer ->
+            peer.sharedSecret.isNotBlank() &&
+                MessageDigest.isEqual(peer.sharedSecret.toByteArray(Charsets.UTF_8), targetBytes)
+        }
+    }
+
+    /**
+     * Smoothly locks an unpinned peer's TLS certFingerprint + httpsPort once verified via authenticated
+     * GET /auth/cert + HTTPS handshake. NEVER overwrites an already-pinned non-empty fingerprint.
+     */
+    fun lockPeerTlsPin(deviceId: String, httpsPort: Int, certFingerprint: String): Boolean {
+        val existing = pairedMap[deviceId] ?: return false
+        val normalized = com.veladrop.app.net.VelaTlsManager.normalizeFingerprint(certFingerprint)
+        if (!com.veladrop.app.net.VelaTlsManager.isValidFingerprint(normalized)) return false
+        if (existing.certFingerprint.isNotBlank() &&
+            !existing.certFingerprint.equals(normalized, ignoreCase = true)
+        ) {
+            return false
+        }
+        val nextPort = httpsPort.takeIf { it in 1..65535 }
+            ?: existing.httpsPort.takeIf { it in 1..65535 }
+            ?: (existing.httpPort + ProtocolConstants.HTTPS_PORT_OFFSET)
+        val updated = existing.copy(
+            httpsPort = nextPort,
+            certFingerprint = normalized,
+        )
+        if (updated != existing) {
+            pairedMap[deviceId] = updated
+            persistPaired()
+            rebuildDevices()
+        }
+        return true
+    }
 
     fun isPaired(deviceId: String): Boolean = pairedMap.containsKey(deviceId)
 
@@ -1122,6 +1161,8 @@ class VelaRepository(
                     lanIp = p.lanIp,
                     tailscaleIp = p.tailscaleIp,
                     httpPort = p.httpPort,
+                    httpsPort = p.httpsPort,
+                    certFingerprint = p.certFingerprint,
                     rttMs = if (poll?.online == true) poll.rttMs else null,
                     route = route,
                     lastSeen = if (poll?.online == true) poll.updatedAt else p.pairedAt,
@@ -1135,6 +1176,8 @@ class VelaRepository(
                     paired = pairedIds.contains(srv.deviceId),
                     lanIp = srv.lanIp.ifBlank { prev?.lanIp.orEmpty() },
                     tailscaleIp = srv.tailscaleIp.ifBlank { prev?.tailscaleIp.orEmpty() },
+                    httpsPort = prev?.httpsPort?.takeIf { it > 0 } ?: srv.httpsPort,
+                    certFingerprint = prev?.certFingerprint?.takeIf { it.isNotBlank() } ?: srv.certFingerprint,
                     route = srv.route.ifBlank { prev?.route.orEmpty() },
                 )
             }
@@ -1146,6 +1189,8 @@ class VelaRepository(
                     paired = pairedIds.contains(disc.deviceId),
                     lanIp = disc.lanIp.ifBlank { prev?.lanIp.orEmpty() },
                     tailscaleIp = disc.tailscaleIp.ifBlank { prev?.tailscaleIp.orEmpty() },
+                    httpsPort = prev?.httpsPort?.takeIf { it > 0 } ?: disc.httpsPort,
+                    certFingerprint = prev?.certFingerprint?.takeIf { it.isNotBlank() } ?: disc.certFingerprint,
                     route = ProtocolConstants.VIA_DIRECT_LAN,
                 )
             }

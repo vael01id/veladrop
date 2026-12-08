@@ -12,6 +12,7 @@ import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcPeerDescriptor
 import com.veladrop.app.net.ProximityPeerPhase
+import com.veladrop.app.net.VelaTlsManager
 import com.veladrop.app.service.ClipboardSyncEchoGuard
 import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.NfcHceProtocol
@@ -38,6 +39,7 @@ import com.veladrop.app.protocol.PairRespondPayload
 import com.veladrop.app.protocol.PairedDeviceRecord
 import com.veladrop.app.protocol.PeerClipboardRequest
 import com.veladrop.app.protocol.ProtocolConstants
+import com.veladrop.app.protocol.UploadChunkResponse
 import com.veladrop.app.protocol.UploadResponse
 import com.veladrop.app.protocol.WsBeamClipboardMessage
 import com.veladrop.app.protocol.WsBeamCompleteMessage
@@ -1321,5 +1323,263 @@ class ProtocolAndUtilsTest {
         assertFalse(VelaRepository.isMatchingPeerHealth("pc-new-123", blankId))
         assertFalse(VelaRepository.isMatchingPeerHealth("pc-new-123", null))
         assertFalse(VelaRepository.isMatchingPeerHealth("", matching))
+    }
+
+    @Test
+    fun tlsSelfSignedCertGenerationPersistenceAndStrictPinning() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("vela-tls-test").toFile()
+        try {
+            val mgr1 = VelaTlsManager.fromDirectory(tmpDir, "android-test-1")
+            val fp1 = mgr1.certFingerprint
+            assertEquals(64, fp1.length)
+            assertTrue(VelaTlsManager.isValidFingerprint(fp1))
+            assertEquals(3, mgr1.identity.certificate.version)
+            assertTrue(mgr1.identity.certificate.sigAlgName.uppercase().contains("ECDSA"))
+            assertEquals(fp1, VelaTlsManager.sha256Hex(mgr1.identity.certificate.encoded))
+
+            // Reload from persisted PKCS12 keystore -> identical certFingerprint
+            val mgr2 = VelaTlsManager.fromDirectory(tmpDir, "android-test-1")
+            assertEquals(fp1, mgr2.certFingerprint)
+
+            // Generate a second unrelated identity (forged / MITM peer)
+            val forged = VelaTlsManager.generateSelfSignedIdentity("Forged-Peer")
+            assertFalse(forged.certFingerprint == fp1)
+
+            // Direct pin verification accepts matching cert & throws SSLPeerUnverifiedException on mismatch
+            VelaTlsManager.verifyPinnedCertificate(mgr1.identity.certificate, fp1)
+            var mismatchThrown = false
+            try {
+                VelaTlsManager.verifyPinnedCertificate(forged.certificate, fp1)
+            } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
+                mismatchThrown = e.message?.contains("TLS_PIN_MISMATCH") == true
+            }
+            assertTrue("Expected SSLPeerUnverifiedException(TLS_PIN_MISMATCH)", mismatchThrown)
+
+            // TrustManager accepts matching cert & rejects forged cert
+            val tm = VelaTlsManager.createPinnedTrustManager(fp1)
+            tm.checkServerTrusted(arrayOf(mgr1.identity.certificate), "EC")
+            var tmRejected = false
+            try {
+                tm.checkServerTrusted(arrayOf(forged.certificate), "EC")
+            } catch (e: Exception) {
+                tmRejected = VelaTlsManager.isPinMismatchError(e)
+            }
+            assertTrue("Pinned TrustManager must reject mismatched cert", tmRejected)
+
+            // Live loopback TLS handshake: valid pin succeeds, wrong pin fails hard!
+            val server = mgr1.createServerSocket(0)
+            val port = server.localPort
+            val serverThread = Thread {
+                repeat(2) {
+                    runCatching {
+                        server.accept().use { s ->
+                            (s as javax.net.ssl.SSLSocket).startHandshake()
+                            s.getOutputStream().write("OK".toByteArray())
+                            s.getOutputStream().flush()
+                        }
+                    }
+                }
+            }.apply { start() }
+
+            val (goodCtx, _) = VelaTlsManager.createPinnedSslContext(fp1)
+            (goodCtx.socketFactory.createSocket("127.0.0.1", port) as javax.net.ssl.SSLSocket).use { sock ->
+                sock.soTimeout = 3000
+                sock.startHandshake()
+                val peerCert = sock.session.peerCertificates.first() as java.security.cert.X509Certificate
+                assertEquals(fp1, VelaTlsManager.certificateFingerprint(peerCert))
+            }
+
+            val (badCtx, _) = VelaTlsManager.createPinnedSslContext(forged.certFingerprint)
+            var badHandshakeFailed = false
+            try {
+                (badCtx.socketFactory.createSocket("127.0.0.1", port) as javax.net.ssl.SSLSocket).use { sock ->
+                    sock.soTimeout = 3000
+                    sock.startHandshake()
+                }
+            } catch (e: Exception) {
+                badHandshakeFailed = VelaTlsManager.isPinMismatchError(e) || e is javax.net.ssl.SSLException
+            }
+            assertTrue("Mismatched TLS pin handshake MUST fail hard", badHandshakeFailed)
+
+            server.close()
+            serverThread.join(2000)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun relPathSanitizerRejectsTraversalAndPreservesNestedScopedStorage() {
+        // Valid nested paths (including URI-encoded spaces & Windows backslashes)
+        val nested = NetworkUtils.sanitizeRelativePath("MyFolder/Sub%20Dir/report%201.pdf")
+        assertTrue(nested != null)
+        assertEquals("MyFolder/Sub Dir", nested!!.relDir)
+        assertEquals("report 1.pdf", nested.fileName)
+        assertEquals("MyFolder/Sub Dir/report 1.pdf", nested.relPath)
+
+        val winSlash = NetworkUtils.sanitizeRelativePath("\\Projects\\2026\\notes.txt")
+        assertTrue(winSlash != null)
+        assertEquals("Projects/2026", winSlash!!.relDir)
+        assertEquals("notes.txt", winSlash.fileName)
+
+        // Header encode -> sanitize round-trip
+        val encoded = NetworkUtils.encodeRelativePathHeader("Camera Roll/Day 1/IMG 001.jpg")
+        assertEquals("Camera%20Roll/Day%201/IMG%20001.jpg", encoded)
+        val roundTripped = NetworkUtils.sanitizeRelativePath(encoded)
+        assertEquals("Camera Roll/Day 1/IMG 001.jpg", roundTripped?.relPath)
+
+        // Scoped Storage plan skips category sorting and targets Download/Vela/<relDir>/
+        val plan = NetworkUtils.planSmartDestination(
+            defaultDropDir = VelaConfig.DEFAULT_DROP_DIR,
+            rawName = "IMG 001.jpg",
+            mime = "image/jpeg",
+            sortByCategory = true,
+            relPath = roundTripped,
+        )
+        assertEquals("Download/Vela/Camera Roll/Day 1/", NetworkUtils.mediaStoreRelativePath(plan))
+        assertEquals("Download/Vela/Camera Roll/Day 1", plan.folderLabel)
+
+        // Strict path-traversal & illegal input rejection
+        assertNull(NetworkUtils.sanitizeRelativePath("../../etc/passwd"))
+        assertNull(NetworkUtils.sanitizeRelativePath("MyFolder/../secret.txt"))
+        assertNull(NetworkUtils.sanitizeRelativePath("%2e%2e/escape.bin"))
+        assertNull(NetworkUtils.sanitizeRelativePath("C:\\Windows\\win.ini"))
+        assertNull(NetworkUtils.sanitizeRelativePath("D:evil/file.txt"))
+        assertNull(NetworkUtils.sanitizeRelativePath("dir/bad\u0000name.txt"))
+        assertNull(NetworkUtils.sanitizeRelativePath(".."))
+        assertNull(NetworkUtils.sanitizeRelativePath("   "))
+    }
+
+    @Test
+    fun chunkUploadResumeAndRecoveryStateMachine() {
+        assertEquals(25L * 1024L * 1024L, ProtocolConstants.CHUNK_THRESHOLD_BYTES)
+        assertEquals(4 * 1024 * 1024, ProtocolConstants.CHUNK_SIZE_BYTES)
+        assertEquals(10, ProtocolConstants.HTTPS_PORT_OFFSET)
+
+        val totalSize = 10L * 1024L * 1024L
+        val chunkSize = ProtocolConstants.CHUNK_SIZE_BYTES
+
+        // 1. Normal 200 partial chunk advances offset
+        val d1 = BeamTransferEngine.decideChunkResponse(
+            httpCode = 200,
+            resp = UploadChunkResponse(ok = true, receivedBytes = chunkSize.toLong(), totalSize = totalSize, completed = false),
+            requestedOffset = 0L,
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(d1 is BeamTransferEngine.Companion.ChunkStepDecision.Continue)
+        assertEquals(chunkSize.toLong(), (d1 as BeamTransferEngine.Companion.ChunkStepDecision.Continue).nextOffset)
+
+        // 2. 409 offset_mismatch syncs to server receivedBytes for clean resume
+        val d409 = BeamTransferEngine.decideChunkResponse(
+            httpCode = 409,
+            resp = UploadChunkResponse(ok = false, receivedBytes = 2L * chunkSize, totalSize = totalSize, error = "offset_mismatch"),
+            requestedOffset = chunkSize.toLong(),
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(d409 is BeamTransferEngine.Companion.ChunkStepDecision.RetrySameChunk)
+        assertEquals(2L * chunkSize, (d409 as BeamTransferEngine.Companion.ChunkStepDecision.RetrySameChunk).syncedOffset)
+
+        // 3. 422 chunk_hash_mismatch retries at server-truncated offset
+        val d422 = BeamTransferEngine.decideChunkResponse(
+            httpCode = 422,
+            resp = UploadChunkResponse(ok = false, receivedBytes = chunkSize.toLong(), totalSize = totalSize, error = "chunk_hash_mismatch"),
+            requestedOffset = chunkSize.toLong(),
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(d422 is BeamTransferEngine.Companion.ChunkStepDecision.RetrySameChunk)
+        assertEquals(chunkSize.toLong(), (d422 as BeamTransferEngine.Companion.ChunkStepDecision.RetrySameChunk).syncedOffset)
+
+        // 4. 409 cancelled fails hard without blind retries
+        val dCancel = BeamTransferEngine.decideChunkResponse(
+            httpCode = 409,
+            resp = UploadChunkResponse(ok = false, error = "transfer skipped or batch cancelled"),
+            requestedOffset = chunkSize.toLong(),
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(dCancel is BeamTransferEngine.Companion.ChunkStepDecision.FailHard)
+
+        // 5. Final 200 completed=true returns Complete
+        val dDone = BeamTransferEngine.decideChunkResponse(
+            httpCode = 200,
+            resp = UploadChunkResponse(ok = true, receivedBytes = totalSize, totalSize = totalSize, completed = true, filename = "movie.mp4"),
+            requestedOffset = 2L * chunkSize,
+            sentLength = (totalSize - 2L * chunkSize).toInt(),
+            totalSize = totalSize,
+        )
+        assertTrue(dDone is BeamTransferEngine.Companion.ChunkStepDecision.Complete)
+        assertEquals("movie.mp4", (dDone as BeamTransferEngine.Companion.ChunkStepDecision.Complete).response.filename)
+
+        // 6. 500 server error yields FailTransient (triggers backoff + LAN<->Tailscale failover + /beam/upload-status)
+        val d500 = BeamTransferEngine.decideChunkResponse(
+            httpCode = 500,
+            resp = null,
+            requestedOffset = 0L,
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(d500 is BeamTransferEngine.Companion.ChunkStepDecision.FailTransient)
+    }
+
+    @Test
+    fun formatConciseFailureReasonProducesCleanShortLabels() {
+        assertEquals("401", BeamTransferEngine.formatConciseFailureReason("""HTTP 401: {"ok":false,"error":"device not paired"}"""))
+        assertEquals("TLS mismatch", BeamTransferEngine.formatConciseFailureReason("TLS_PIN_MISMATCH: expected=aaa actual=bbb"))
+        assertEquals("TLS required", BeamTransferEngine.formatConciseFailureReason("""HTTP 426: {"ok":false,"error":"tls_required"}"""))
+        assertEquals("timeout", BeamTransferEngine.formatConciseFailureReason("java.net.SocketTimeoutException: connect timed out"))
+        assertEquals("unreachable", BeamTransferEngine.formatConciseFailureReason("failed to connect to /192.168.0.103 (port 3112): ECONNREFUSED"))
+        assertEquals("500", BeamTransferEngine.formatConciseFailureReason("HTTP 500: Internal Server Error"))
+        assertEquals("", BeamTransferEngine.formatConciseFailureReason(null))
+    }
+
+    @Test
+    fun abruptClientSocketResetDoesNotCrashOrStopListener() {
+        val ss = java.net.ServerSocket(0)
+        val port = ss.localPort
+        val caughtErrors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val healthyResponses = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val serverThread = Thread {
+            repeat(2) {
+                val client = ss.accept()
+                LocalHttpReceiver.runClientSafely(
+                    socket = client,
+                    onError = { err -> caughtErrors += err },
+                ) { s ->
+                    s.soTimeout = 2000
+                    val input = BufferedInputStream(s.getInputStream())
+                    val line = LocalHttpReceiver.readAsciiLineStrict(input) ?: return@runClientSafely
+                    if (line.startsWith("GET /health")) {
+                        val out = s.getOutputStream()
+                        out.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK".toByteArray())
+                        out.flush()
+                        healthyResponses.incrementAndGet()
+                    }
+                }
+            }
+        }.apply { start() }
+
+        // Client 1: send partial line and force abrupt TCP RST (SO_LINGER=0)
+        java.net.Socket("127.0.0.1", port).use { rstSock ->
+            rstSock.setSoLinger(true, 0)
+            rstSock.getOutputStream().write("GET /half".toByteArray())
+            rstSock.getOutputStream().flush()
+        }
+
+        // Client 2: healthy request MUST still be accepted and answered cleanly
+        java.net.Socket("127.0.0.1", port).use { okSock ->
+            okSock.soTimeout = 2000
+            okSock.getOutputStream().write("GET /health HTTP/1.1\r\n\r\n".toByteArray())
+            okSock.getOutputStream().flush()
+            val resp = okSock.getInputStream().bufferedReader().readText()
+            assertTrue("Listener must survive abrupt RST and answer next client", resp.contains("200 OK"))
+        }
+
+        serverThread.join(3000)
+        ss.close()
+        assertEquals(1, healthyResponses.get())
     }
 }

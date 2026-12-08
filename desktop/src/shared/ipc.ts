@@ -211,6 +211,7 @@ export interface VelaApi {
   notifyPortalDrop: () => void;
   sendFiles: (targetId: string, filePaths: string[]) => Promise<{ ok: boolean; error?: string }>;
   pickAndSendFiles: (targetId: string) => Promise<{ ok: boolean; error?: string }>;
+  pickAndSendFolder: (targetId: string) => Promise<{ ok: boolean; error?: string }>;
   skipIncomingBatchItem: (batchId: string, transferId: string) => Promise<{ ok: boolean }>;
   cancelIncomingBatch: (batchId: string) => Promise<{ ok: boolean }>;
   cancelIncomingSingle: (transferId: string) => Promise<{ ok: boolean }>;

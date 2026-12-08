@@ -98,6 +98,7 @@ import com.veladrop.app.data.ConnectionStatus
 import com.veladrop.app.data.OutgoingBeamState
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.data.TransferHistoryItem
+import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.BleProximityStatus
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
@@ -185,6 +186,7 @@ fun VelaHomeScreen(
     onBeamQuickItem: (QuickBeamItem, DeviceRecord) -> Unit,
     onBeamClipboardTo: (DeviceRecord) -> Unit,
     onPickFileFor: (DeviceRecord) -> Unit,
+    onPickFolderFor: (DeviceRecord) -> Unit = {},
     onOpenQuickSheet: () -> Unit,
     onRefreshItems: () -> Unit,
     onReconnect: () -> Unit,
@@ -397,6 +399,7 @@ fun VelaHomeScreen(
                                                     showNfcStickerAction = peer.kind == "pc" && nfcStatus != NfcStatus.UNAVAILABLE,
                                                     onSelect = { onSelectActiveTarget(peer) },
                                                     onSendFile = { onPickFileFor(peer) },
+                                                    onSendFolder = { onPickFolderFor(peer) },
                                                     onSendClip = {
                                                         haptics.suctionThud()
                                                         onBeamClipboardTo(peer)
@@ -917,7 +920,12 @@ fun VelaHomeScreen(
                             ) {
                                 Text(
                                     text = if (out.completed) {
-                                        if (out.ok) "Sent to ${out.targetName}" else "Failed: ${out.error ?: "error"}"
+                                        if (out.ok) {
+                                            "Sent to ${out.targetName}"
+                                        } else {
+                                            val reason = BeamTransferEngine.formatConciseFailureReason(out.error)
+                                            if (reason.isNotEmpty()) "Send failed · $reason" else "Send failed"
+                                        }
                                     } else {
                                         "Sending · ${out.pct}%"
                                     },
@@ -1645,6 +1653,7 @@ private fun HmosDeviceRow(
     showNfcStickerAction: Boolean = false,
     onSelect: () -> Unit,
     onSendFile: () -> Unit,
+    onSendFolder: () -> Unit = {},
     onSendClip: () -> Unit,
     onWriteNfcSticker: () -> Unit = {},
     onUnpair: () -> Unit,
@@ -1795,23 +1804,32 @@ private fun HmosDeviceRow(
 
         Spacer(Modifier.height(12.dp))
 
-        // Row 2: Pearl-Glass primary CTA + Quiet Obsidian Glass secondary CTA
+        // Row 2: Pearl-Glass File CTA + Quiet Obsidian Glass Folder & Clipboard actions
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             PearlPrimaryButton(
-                text = "Send File",
+                text = "File",
                 icon = Icons.Rounded.AttachFile,
                 height = 37.dp,
                 modifier = Modifier.weight(1f),
                 onClick = onSendFile,
             )
             QuietGlassButton(
+                text = "Folder",
+                icon = Icons.Rounded.Folder,
+                height = 37.dp,
+                horizontalPadding = 10.dp,
+                modifier = Modifier.weight(1f),
+                onClick = onSendFolder,
+            )
+            QuietGlassButton(
                 text = "Clipboard",
                 icon = Icons.Rounded.ContentPaste,
                 height = 37.dp,
-                modifier = Modifier.weight(1f),
+                horizontalPadding = 10.dp,
+                modifier = Modifier.weight(1.18f),
                 onClick = onSendClip,
             )
         }

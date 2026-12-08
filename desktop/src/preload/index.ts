@@ -25,6 +25,8 @@ const api: VelaApi = {
     ipcRenderer.invoke('vela:send-files', { targetId, filePaths }),
   pickAndSendFiles: (targetId: string) =>
     ipcRenderer.invoke('vela:pick-and-send-files', { targetId }),
+  pickAndSendFolder: (targetId: string) =>
+    ipcRenderer.invoke('vela:pick-and-send-folder', { targetId }),
   skipIncomingBatchItem: (batchId: string, transferId: string) =>
     ipcRenderer.invoke('vela:skip-incoming-batch-item', { batchId, transferId }),
   cancelIncomingBatch: (batchId: string) =>

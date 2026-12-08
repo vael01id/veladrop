@@ -2,21 +2,36 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import type { DesktopConfig } from './config';
-import { classifyFileCategory, detectLocalIps, isGenuineLanIp, isTailscaleIp, uniqueFilePath } from './config';
+import {
+  classifyFileCategory,
+  detectLocalIps,
+  isGenuineLanIp,
+  isTailscaleIp,
+  uniqueFilePath,
+} from './config';
 import { createThumbnailBase64, guessMime, isImageMime } from './mime';
+import type { TlsIdentity } from './tls';
 import {
   HEADERS,
   PATHS,
+  PORTS,
+  normalizeCertFingerprint,
+  sanitizeRelPath,
+  type AuthCertResponse,
   type BatchAnnouncePayload,
   type BatchCancelPayload,
   type PairRequestPayload,
   type PairRespondPayload,
+  type PairedDeviceRecord,
   type PeerClipboardRequest,
   type PeerClipboardResponse,
   type TransferVia,
+  type UploadChunkResponse,
   type UploadResponse,
+  type UploadStatusResponse,
 } from '../shared/ipc';
 
 export interface IncomingUploadBatchMeta {
@@ -84,7 +99,26 @@ export interface IncomingClipboardImageEvent {
   via: TransferVia;
 }
 
+interface PartialUploadMeta {
+  transferId: string;
+  filename: string;
+  relPath?: string;
+  mime: string;
+  totalSize: number;
+  batch?: IncomingUploadBatchMeta;
+  updatedAt: number;
+}
+
+interface CompletedTransferInfo {
+  totalSize: number;
+  filename: string;
+  savedPath: string;
+  savedFolder: string;
+  completedAt: number;
+}
+
 const MAX_CLIPBOARD_IMAGE_BYTES = 12 * 1024 * 1024;
+const PARTIAL_TTL_MS = 24 * 60 * 60 * 1000;
 
 function safeCompare(a: string, b: string): boolean {
   if (!a || !b) return false;
@@ -130,6 +164,10 @@ function parseOptionalNonNegInt(raw: string): number | undefined {
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
+function safeTransferKey(transferId: string): string {
+  return transferId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96) || 'transfer';
+}
+
 function readJsonBody(req: http.IncomingMessage, maxBytes = 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -143,30 +181,132 @@ function readJsonBody(req: http.IncomingMessage, maxBytes = 1024 * 1024): Promis
   });
 }
 
+function moveFileAtomically(src: string, dest: string): void {
+  try {
+    fs.renameSync(src, dest);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV') {
+      fs.copyFileSync(src, dest);
+      fs.unlinkSync(src);
+      return;
+    }
+    throw err;
+  }
+}
+
 export class LocalHttpReceiver extends EventEmitter {
   private server: http.Server | null = null;
+  private httpsServer: https.Server | null = null;
   private activeUploads = new Map<
     string,
     { batchId?: string; transferId: string; abort: () => void }
   >();
+  private activeChunkLocks = new Set<string>();
+  private startedChunkTransfers = new Set<string>();
+  private partialMetaMap = new Map<string, PartialUploadMeta>();
+  private completedTransfers = new Map<string, CompletedTransferInfo>();
   private skippedTransferIds = new Set<string>();
   private cancelledBatchIds = new Set<string>();
   private abortedTransferIds = new Map<string, number>(); // bounded (max 64, 2-min TTL)
   private static readonly ABORTED_MAX = 64;
   private static readonly ABORTED_TTL_MS = 120_000;
+  private static readonly COMPLETED_MAX = 128;
 
   constructor(
     private readonly config: DesktopConfig,
-    private readonly resolvePeerSecret: (senderId: string) => string | null,
+    private readonly tlsIdentity: TlsIdentity,
+    private readonly resolvePeerById: (senderId: string) => PairedDeviceRecord | null,
+    private readonly resolvePeerByToken: (token: string) => PairedDeviceRecord | null,
     private readonly shouldSortByCategory: () => boolean
   ) {
     super();
   }
 
-  public start(): Promise<void> {
-    return new Promise((resolve, reject) => {
+  public getPartialDir(): string {
+    return path.join(this.config.dropDir, '.vela-partial');
+  }
+
+  private getPartPath(transferId: string): string {
+    return path.join(this.getPartialDir(), `${safeTransferKey(transferId)}.part`);
+  }
+
+  private getMetaPath(transferId: string): string {
+    return path.join(this.getPartialDir(), `${safeTransferKey(transferId)}.meta.json`);
+  }
+
+  public cleanupStalePartials(maxAgeMs = PARTIAL_TTL_MS): void {
+    const dir = this.getPartialDir();
+    try {
+      if (!fs.existsSync(dir)) return;
+      const now = Date.now();
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.part') && !name.endsWith('.meta.json')) continue;
+        const full = path.join(dir, name);
+        try {
+          const st = fs.statSync(full);
+          if (now - st.mtimeMs > maxAgeMs) {
+            fs.unlinkSync(full);
+          }
+        } catch {
+          // Ignore per-file cleanup errors
+        }
+      }
+    } catch {
+      // Ignore directory read errors
+    }
+  }
+
+  private cleanupPartialFiles(transferId: string): void {
+    this.partialMetaMap.delete(transferId);
+    this.startedChunkTransfers.delete(transferId);
+    fs.unlink(this.getPartPath(transferId), () => {});
+    fs.unlink(this.getMetaPath(transferId), () => {});
+  }
+
+  private loadPartialMeta(transferId: string): PartialUploadMeta | null {
+    const mem = this.partialMetaMap.get(transferId);
+    if (mem) return mem;
+    const metaPath = this.getMetaPath(transferId);
+    try {
+      if (!fs.existsSync(metaPath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as PartialUploadMeta;
+      if (parsed && parsed.transferId === transferId) {
+        this.partialMetaMap.set(transferId, parsed);
+        return parsed;
+      }
+    } catch {
+      // Ignore corrupt sidecar
+    }
+    return null;
+  }
+
+  private savePartialMeta(meta: PartialUploadMeta): void {
+    this.partialMetaMap.set(meta.transferId, meta);
+    try {
+      fs.mkdirSync(this.getPartialDir(), { recursive: true });
+      fs.writeFileSync(this.getMetaPath(meta.transferId), JSON.stringify(meta), 'utf8');
+    } catch {
+      // Non-fatal sidecar write
+    }
+  }
+
+  private recordCompletedTransfer(transferId: string, info: CompletedTransferInfo): void {
+    this.completedTransfers.delete(transferId);
+    this.completedTransfers.set(transferId, info);
+    while (this.completedTransfers.size > LocalHttpReceiver.COMPLETED_MAX) {
+      const oldest = this.completedTransfers.keys().next().value;
+      if (!oldest) break;
+      this.completedTransfers.delete(oldest);
+    }
+  }
+
+  public async start(): Promise<void> {
+    this.cleanupStalePartials();
+
+    const startHttp = new Promise<void>((resolve, reject) => {
       const server = http.createServer((req, res) => {
-        this.handleRequest(req, res).catch((err) => {
+        this.handleRequest(req, res, false).catch((err) => {
           if (!res.headersSent) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: false, error: String(err) }));
@@ -184,6 +324,36 @@ export class LocalHttpReceiver extends EventEmitter {
         resolve();
       });
     });
+
+    const startHttps = new Promise<void>((resolve, reject) => {
+      const server = https.createServer(
+        {
+          key: this.tlsIdentity.keyPem,
+          cert: this.tlsIdentity.certPem,
+          minVersion: 'TLSv1.2',
+        },
+        (req, res) => {
+          this.handleRequest(req, res, true).catch((err) => {
+            if (!res.headersSent) {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: String(err) }));
+            }
+          });
+        }
+      );
+
+      server.on('error', (err) => {
+        console.error('[receiver] HTTPS error:', err.message);
+        reject(err);
+      });
+
+      server.listen(this.config.httpsPort, '0.0.0.0', () => {
+        this.httpsServer = server;
+        resolve();
+      });
+    });
+
+    await Promise.all([startHttp, startHttps]);
   }
 
   public stop(): void {
@@ -194,6 +364,10 @@ export class LocalHttpReceiver extends EventEmitter {
     if (this.server) {
       this.server.close();
       this.server = null;
+    }
+    if (this.httpsServer) {
+      this.httpsServer.close();
+      this.httpsServer = null;
     }
   }
 
@@ -228,7 +402,6 @@ export class LocalHttpReceiver extends EventEmitter {
   public markTransferAborted(transferId: string): void {
     if (!transferId) return;
     const now = Date.now();
-    // Record BEFORE destroying/closing active socket so IOException/aborted handlers stay silent!
     this.abortedTransferIds.delete(transferId);
     this.abortedTransferIds.set(transferId, now);
     this.pruneAbortedTransfers(now);
@@ -239,6 +412,7 @@ export class LocalHttpReceiver extends EventEmitter {
     }
     const active = this.activeUploads.get(transferId);
     if (active) active.abort();
+    this.cleanupPartialFiles(transferId);
   }
 
   public markTransferSkipped(transferId: string): void {
@@ -256,6 +430,11 @@ export class LocalHttpReceiver extends EventEmitter {
     for (const active of matching) {
       this.markTransferAborted(active.transferId);
     }
+    for (const [tid, meta] of Array.from(this.partialMetaMap.entries())) {
+      if (meta.batch?.batchId === batchId) {
+        this.cleanupPartialFiles(tid);
+      }
+    }
   }
 
   private getHeader(req: http.IncomingMessage, name: string): string {
@@ -267,20 +446,133 @@ export class LocalHttpReceiver extends EventEmitter {
     return this.getHeader(req, HEADERS.senderId) || this.getHeader(req, 'X-Vela-Sender-Id');
   }
 
-  private checkPeerAuth(senderId: string, providedToken: string): boolean {
-    if (!providedToken) return false;
-    const peerSecret = senderId ? this.resolvePeerSecret(senderId) : null;
-    if (peerSecret && safeCompare(providedToken, peerSecret)) {
-      return true;
+  private getAuthToken(req: http.IncomingMessage): string {
+    const auth = this.getHeader(req, 'authorization');
+    if (auth.toLowerCase().startsWith('bearer ')) {
+      const bearer = auth.slice(7).trim();
+      if (bearer) return bearer;
     }
-    if (this.config.token && safeCompare(providedToken, this.config.token)) {
-      return true;
-    }
-    return false;
+    return this.getHeader(req, HEADERS.token);
   }
 
-  private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const pathname = (req.url || '/').split('?')[0];
+  private authenticatePeer(
+    req: http.IncomingMessage,
+    bodyFromId?: string
+  ): { ok: boolean; senderId: string; peer: PairedDeviceRecord | null } {
+    const providedToken = this.getAuthToken(req);
+    const senderId = this.getSenderId(req) || (bodyFromId || '').trim();
+    if (!providedToken) {
+      return { ok: false, senderId, peer: null };
+    }
+    if (senderId) {
+      const peer = this.resolvePeerById(senderId);
+      if (peer && safeCompare(providedToken, peer.sharedSecret)) {
+        return { ok: true, senderId: peer.deviceId, peer };
+      }
+    }
+    const byToken = this.resolvePeerByToken(providedToken);
+    if (byToken) {
+      return { ok: true, senderId: byToken.deviceId, peer: byToken };
+    }
+    if (this.config.token && safeCompare(providedToken, this.config.token)) {
+      return { ok: true, senderId: senderId || 'peer', peer: null };
+    }
+    return { ok: false, senderId, peer: null };
+  }
+
+  private rejectIfTlsRequired(
+    isTls: boolean,
+    peer: PairedDeviceRecord | null,
+    res: http.ServerResponse,
+    req: http.IncomingMessage,
+    alwaysRequireTls = false
+  ): boolean {
+    if (isTls) return false;
+    const peerSupportsTls = Boolean(peer?.certFingerprint || peer?.httpsPort);
+    if (!alwaysRequireTls && !peerSupportsTls) return false;
+    req.resume();
+    res.writeHead(426, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ok: false,
+        error: 'tls_required',
+        httpsPort: this.config.httpsPort,
+      })
+    );
+    return true;
+  }
+
+  private resolveDestination(
+    rawFilename: string,
+    rawRelPathHeader: string,
+    mime: string
+  ): { ok: true; targetDir: string; leafName: string; savedFolder: string } | { ok: false; error: string } {
+    const baseDropLabel = path.basename(this.config.dropDir) || 'Vela';
+
+    if (rawRelPathHeader) {
+      const cleanRel = sanitizeRelPath(rawRelPathHeader);
+      if (!cleanRel) {
+        return { ok: false, error: 'invalid_rel_path' };
+      }
+      const parts = cleanRel.split('/');
+      const leafName = parts[parts.length - 1];
+      const dirParts = parts.slice(0, -1);
+      if (dirParts.length > 0) {
+        const dropRoot = path.resolve(this.config.dropDir);
+        const targetDir = path.resolve(dropRoot, ...dirParts);
+        if (targetDir !== dropRoot && !targetDir.startsWith(dropRoot + path.sep)) {
+          return { ok: false, error: 'invalid_rel_path' };
+        }
+        return {
+          ok: true,
+          targetDir,
+          leafName,
+          savedFolder: `${baseDropLabel}/${dirParts.join('/')}`,
+        };
+      }
+      // Single-segment relPath without subdirectory behaves like regular file
+      if (this.shouldSortByCategory()) {
+        const category = classifyFileCategory(leafName, mime);
+        return {
+          ok: true,
+          targetDir: path.join(this.config.dropDir, category),
+          leafName,
+          savedFolder: `${baseDropLabel}/${category}`,
+        };
+      }
+      return {
+        ok: true,
+        targetDir: this.config.dropDir,
+        leafName,
+        savedFolder: baseDropLabel,
+      };
+    }
+
+    if (this.shouldSortByCategory()) {
+      const category = classifyFileCategory(rawFilename, mime);
+      return {
+        ok: true,
+        targetDir: path.join(this.config.dropDir, category),
+        leafName: rawFilename,
+        savedFolder: `${baseDropLabel}/${category}`,
+      };
+    }
+
+    return {
+      ok: true,
+      targetDir: this.config.dropDir,
+      leafName: rawFilename,
+      savedFolder: baseDropLabel,
+    };
+  }
+
+  private async handleRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    isTls: boolean
+  ): Promise<void> {
+    const parsedUrl = new URL(req.url || '/', 'http://localhost');
+    const pathname = parsedUrl.pathname;
 
     if (req.method === 'GET' && pathname === PATHS.health) {
       const live = detectLocalIps();
@@ -303,8 +595,28 @@ export class LocalHttpReceiver extends EventEmitter {
           name: this.config.name,
           lanIp,
           tailscaleIp,
+          httpsPort: this.config.httpsPort,
+          certFingerprint: this.tlsIdentity.certFingerprint,
         })
       );
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === PATHS.authCert) {
+      const auth = this.authenticatePeer(req);
+      if (!auth.ok) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+        return;
+      }
+      const payload: AuthCertResponse = {
+        ok: true,
+        deviceId: this.config.deviceId,
+        httpsPort: this.config.httpsPort,
+        certFingerprint: this.tlsIdentity.certFingerprint,
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(payload));
       return;
     }
 
@@ -328,30 +640,53 @@ export class LocalHttpReceiver extends EventEmitter {
       return;
     }
 
-    if (req.method === 'POST' && pathname === PATHS.batchCancel) {
+    if (
+      req.method === 'POST' &&
+      (pathname === PATHS.batchCancel || pathname === PATHS.peerCancel)
+    ) {
       await this.handleBatchCancel(req, res);
       return;
     }
 
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      pathname === PATHS.peerUploadStatus
+    ) {
+      await this.handleUploadStatus(req, res, parsedUrl, isTls);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === PATHS.peerUploadChunk) {
+      await this.handleUploadChunk(req, res, isTls);
+      return;
+    }
+
     if (req.method === 'POST' && pathname === PATHS.peerUpload) {
-      const fromId = this.getSenderId(req);
-      const token = this.getHeader(req, HEADERS.token);
-      if (!this.checkPeerAuth(fromId, token)) {
+      const auth = this.authenticatePeer(req);
+      if (!auth.ok) {
+        req.resume();
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
         return;
       }
-      await this.handleUpload(req, res);
+      if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, false)) return;
+      await this.handleUpload(req, res, auth.senderId);
       return;
     }
 
-    if (req.method === 'POST' && pathname === PATHS.peerClipboard) {
-      await this.handleClipboard(req, res);
+    if (
+      req.method === 'POST' &&
+      (pathname === PATHS.peerClipboard || pathname === PATHS.clipboardSync)
+    ) {
+      await this.handleClipboard(req, res, isTls);
       return;
     }
 
-    if (req.method === 'POST' && pathname === PATHS.peerClipboardImage) {
-      await this.handleClipboardImage(req, res);
+    if (
+      req.method === 'POST' &&
+      (pathname === PATHS.peerClipboardImage || pathname === PATHS.clipboardImage)
+    ) {
+      await this.handleClipboardImage(req, res, isTls);
       return;
     }
 
@@ -396,6 +731,15 @@ export class LocalHttpReceiver extends EventEmitter {
             ? remoteIp
             : '';
 
+    const fromHttpPort = parsed.fromHttpPort || 3103;
+    const rawHttpsPort =
+      typeof parsed.httpsPort === 'number' && parsed.httpsPort > 0
+        ? parsed.httpsPort
+        : typeof parsed.fromHttpsPort === 'number' && parsed.fromHttpsPort > 0
+          ? parsed.fromHttpsPort
+          : undefined;
+    const certFingerprint = normalizeCertFingerprint(parsed.certFingerprint);
+
     const payload: PairRequestPayload = {
       requestId: parsed.requestId,
       fromId: parsed.fromId,
@@ -404,7 +748,9 @@ export class LocalHttpReceiver extends EventEmitter {
         parsed.fromKind === 'phone' || parsed.fromKind === 'server' ? parsed.fromKind : 'pc',
       fromLanIp: rawLan,
       fromTailscaleIp: rawTs,
-      fromHttpPort: parsed.fromHttpPort || 3103,
+      fromHttpPort,
+      ...(rawHttpsPort ? { fromHttpsPort: rawHttpsPort, httpsPort: rawHttpsPort } : {}),
+      ...(certFingerprint ? { certFingerprint } : {}),
       accentColor: parsed.accentColor || '#0A59F7',
       code: parsed.code,
       secret: parsed.secret,
@@ -412,7 +758,13 @@ export class LocalHttpReceiver extends EventEmitter {
 
     this.emit('pair_request', payload, { remoteIp, remoteIsTs });
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
+    res.end(
+      JSON.stringify({
+        ok: true,
+        httpsPort: this.config.httpsPort,
+        certFingerprint: this.tlsIdentity.certFingerprint,
+      })
+    );
   }
 
   private async handlePairRespond(
@@ -452,6 +804,15 @@ export class LocalHttpReceiver extends EventEmitter {
             ? remoteIp
             : '';
 
+    const fromHttpPort = parsed.fromHttpPort || 3103;
+    const rawHttpsPort =
+      typeof parsed.httpsPort === 'number' && parsed.httpsPort > 0
+        ? parsed.httpsPort
+        : typeof parsed.fromHttpsPort === 'number' && parsed.fromHttpsPort > 0
+          ? parsed.fromHttpsPort
+          : undefined;
+    const certFingerprint = normalizeCertFingerprint(parsed.certFingerprint);
+
     const payload: PairRespondPayload = {
       requestId: parsed.requestId,
       fromId: parsed.fromId,
@@ -460,14 +821,22 @@ export class LocalHttpReceiver extends EventEmitter {
         parsed.fromKind === 'phone' || parsed.fromKind === 'server' ? parsed.fromKind : 'pc',
       fromLanIp: rawLan,
       fromTailscaleIp: rawTs,
-      fromHttpPort: parsed.fromHttpPort || 3103,
+      fromHttpPort,
+      ...(rawHttpsPort ? { fromHttpsPort: rawHttpsPort, httpsPort: rawHttpsPort } : {}),
+      ...(certFingerprint ? { certFingerprint } : {}),
       accentColor: parsed.accentColor || '#0A59F7',
       accepted: parsed.accepted,
     };
 
     this.emit('pair_respond', payload, { remoteIp, remoteIsTs });
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
+    res.end(
+      JSON.stringify({
+        ok: true,
+        httpsPort: this.config.httpsPort,
+        certFingerprint: this.tlsIdentity.certFingerprint,
+      })
+    );
   }
 
   private async handlePairUnpair(
@@ -475,21 +844,21 @@ export class LocalHttpReceiver extends EventEmitter {
     res: http.ServerResponse
   ): Promise<void> {
     const raw = await readJsonBody(req, 16 * 1024);
-    let fromId = this.getHeader(req, HEADERS.senderId);
+    let bodyFromId = '';
     try {
       const parsed = JSON.parse(raw) as { fromId?: string };
-      if (parsed.fromId) fromId = parsed.fromId;
+      if (parsed.fromId) bodyFromId = parsed.fromId;
     } catch {
       // Optional body
     }
-    const token = this.getHeader(req, HEADERS.token);
-    if (!this.checkPeerAuth(fromId, token)) {
+    const auth = this.authenticatePeer(req, bodyFromId);
+    if (!auth.ok) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
       return;
     }
-    if (fromId) {
-      this.emit('pair_unpair', fromId);
+    if (auth.senderId) {
+      this.emit('pair_unpair', auth.senderId);
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
@@ -499,8 +868,6 @@ export class LocalHttpReceiver extends EventEmitter {
     req: http.IncomingMessage,
     res: http.ServerResponse
   ): Promise<void> {
-    const headerSender = this.getSenderId(req);
-    const token = this.getHeader(req, HEADERS.token);
     const raw = await readJsonBody(req, 512 * 1024);
     let parsed: Partial<BatchAnnouncePayload>;
     try {
@@ -510,53 +877,61 @@ export class LocalHttpReceiver extends EventEmitter {
       res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
       return;
     }
-    const fromId = headerSender || String(parsed.fromId || '').trim();
-    if (!this.checkPeerAuth(fromId, token)) {
+
+    const auth = this.authenticatePeer(req, parsed.fromId);
+    if (!auth.ok) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
       return;
     }
 
-    const batchId = String(parsed.batchId || '').trim() || crypto.randomUUID();
+    const batchId = String(parsed.batchId || '').trim();
     const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
-    const items = rawItems.map((it, idx) => {
-      const filename = String(it?.filename || `file-${idx + 1}`).trim() || `file-${idx + 1}`;
-      const mime = String(it?.mime || '').trim() || guessMime(filename);
-      const kind =
-        it?.kind === 'image' || it?.kind === 'file' || it?.kind === 'clipboard'
-          ? it.kind
-          : isImageMime(mime, filename)
-            ? 'image'
+    if (!batchId || rawItems.length === 0) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Missing batch announce fields' }));
+      return;
+    }
+
+    const items = rawItems.slice(0, 500).map((it, idx) => {
+      const filename = String(it?.filename || `file-${idx + 1}`);
+      const mime = String(it?.mime || guessMime(filename));
+      const kind: 'image' | 'file' | 'clipboard' =
+        it?.kind === 'image' || isImageMime(mime, filename)
+          ? 'image'
+          : it?.kind === 'clipboard'
+            ? 'clipboard'
             : 'file';
-      const thumb = stripDataUriPrefix(it?.thumbBase64);
+      const thumbBase64 = stripDataUriPrefix(
+        typeof it?.thumbBase64 === 'string' ? it.thumbBase64 : undefined
+      );
+      const cleanRel = typeof it?.relPath === 'string' ? sanitizeRelPath(it.relPath) : '';
       return {
         index: typeof it?.index === 'number' && it.index >= 0 ? it.index : idx,
-        transferId: String(it?.transferId || '').trim() || crypto.randomUUID(),
+        transferId: String(it?.transferId || `${batchId}-${idx}`),
         filename,
+        ...(cleanRel ? { relPath: cleanRel } : {}),
         mime,
         kind,
         sizeBytes: Math.max(0, Number(it?.sizeBytes || 0)),
-        ...(thumb ? { thumbBase64: thumb } : {}),
+        ...(thumbBase64 ? { thumbBase64 } : {}),
       };
     });
 
-    const totalFiles = Math.max(items.length, Number(parsed.totalFiles || 0));
     const totalBytes = Math.max(
-      items.reduce((sum, it) => sum + it.sizeBytes, 0),
-      Number(parsed.totalBytes || 0)
+      0,
+      Number(parsed.totalBytes || items.reduce((sum, i) => sum + i.sizeBytes, 0))
     );
 
-    const payload: BatchAnnouncePayload = {
-      batchId,
-      fromId,
-      fromName: String(parsed.fromName || fromId),
-      totalFiles,
-      totalBytes,
-      items,
-    };
-
     this.emit('batch_announce', {
-      payload,
+      payload: {
+        batchId,
+        fromId: auth.senderId || 'peer',
+        fromName: String(parsed.fromName || auth.senderId || 'Peer').slice(0, 48),
+        totalFiles: Math.max(items.length, Number(parsed.totalFiles || items.length)),
+        totalBytes,
+        items,
+      },
       via: detectViaFromSocket(req.socket.remoteAddress),
     } satisfies IncomingBatchAnnounceEvent);
 
@@ -568,8 +943,6 @@ export class LocalHttpReceiver extends EventEmitter {
     req: http.IncomingMessage,
     res: http.ServerResponse
   ): Promise<void> {
-    const headerSender = this.getSenderId(req);
-    const token = this.getHeader(req, HEADERS.token);
     const raw = await readJsonBody(req, 32 * 1024);
     let parsed: Partial<BatchCancelPayload> = {};
     try {
@@ -579,8 +952,8 @@ export class LocalHttpReceiver extends EventEmitter {
       res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
       return;
     }
-    const fromId = headerSender || String(parsed.fromId || '').trim();
-    if (!this.checkPeerAuth(fromId, token)) {
+    const auth = this.authenticatePeer(req, parsed.fromId);
+    if (!auth.ok) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
       return;
@@ -600,7 +973,7 @@ export class LocalHttpReceiver extends EventEmitter {
     if (batchId || transferId) {
       this.emit('batch_cancel', {
         batchId,
-        fromId,
+        fromId: auth.senderId,
         scope,
         ...(transferId ? { transferId } : {}),
         ...(parsed.reason ? { reason: String(parsed.reason) } : {}),
@@ -611,13 +984,538 @@ export class LocalHttpReceiver extends EventEmitter {
     res.end(JSON.stringify({ ok: true, batchId, ...(transferId ? { transferId } : {}) }));
   }
 
-  private async handleUpload(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  private async handleUploadStatus(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    parsedUrl: URL,
+    isTls: boolean
+  ): Promise<void> {
+    const auth = this.authenticatePeer(req);
+    if (!auth.ok) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
+      return;
+    }
+    if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, true)) return;
+
+    const transferId = (
+      parsedUrl.searchParams.get('transferId') || this.getHeader(req, HEADERS.transferId)
+    ).trim();
+    if (!transferId) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Missing transferId' }));
+      return;
+    }
+
+    const done = this.completedTransfers.get(transferId);
+    if (done) {
+      const payload: UploadStatusResponse = {
+        ok: true,
+        transferId,
+        receivedBytes: done.totalSize,
+        totalSize: done.totalSize,
+        completed: true,
+      };
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        [HEADERS.receivedBytes]: String(done.totalSize),
+      });
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify(payload));
+      return;
+    }
+
+    let receivedBytes = 0;
+    const partPath = this.getPartPath(transferId);
+    try {
+      if (fs.existsSync(partPath)) {
+        receivedBytes = fs.statSync(partPath).size;
+      }
+    } catch {
+      receivedBytes = 0;
+    }
+    const meta = this.loadPartialMeta(transferId);
+    const payload: UploadStatusResponse = {
+      ok: true,
+      transferId,
+      receivedBytes,
+      totalSize: meta?.totalSize ?? 0,
+      completed: false,
+    };
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      [HEADERS.receivedBytes]: String(receivedBytes),
+    });
+    res.end(req.method === 'HEAD' ? undefined : JSON.stringify(payload));
+  }
+
+  private async handleUploadChunk(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    isTls: boolean
+  ): Promise<void> {
+    const auth = this.authenticatePeer(req);
+    if (!auth.ok) {
+      req.resume();
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
+      return;
+    }
+    if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, true)) return;
+
+    const transferId = this.getHeader(req, HEADERS.transferId);
+    const rawFilename = decodeHeaderFilename(
+      this.getHeader(req, HEADERS.fileName) || this.getHeader(req, HEADERS.filename)
+    );
+    const rawRelPath = this.getHeader(req, HEADERS.relPath);
+    const mime =
+      this.getHeader(req, HEADERS.mimeType) ||
+      this.getHeader(req, HEADERS.mime) ||
+      guessMime(rawFilename);
+    const totalSize = parseOptionalNonNegInt(this.getHeader(req, HEADERS.totalSize));
+    const offset = parseOptionalNonNegInt(this.getHeader(req, HEADERS.chunkOffset));
+    const declaredChunkLength = parseOptionalNonNegInt(this.getHeader(req, HEADERS.chunkLength));
+    const expectedSha256 = this.getHeader(req, HEADERS.chunkSha256).toLowerCase();
+    const via = detectViaFromSocket(req.socket.remoteAddress);
+
+    if (
+      !transferId ||
+      totalSize === undefined ||
+      totalSize <= 0 ||
+      offset === undefined ||
+      !/^[0-9a-f]{64}$/.test(expectedSha256)
+    ) {
+      req.resume();
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Missing or invalid chunk headers' }));
+      return;
+    }
+
+    const dest = this.resolveDestination(rawFilename, rawRelPath, mime);
+    if (!dest.ok) {
+      req.resume();
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: dest.error }));
+      return;
+    }
+
+    const rawBatchId = this.getHeader(req, HEADERS.batchId);
+    const rawBatchTotal = parseOptionalNonNegInt(this.getHeader(req, HEADERS.batchTotal));
+    const rawBatchIndex = parseOptionalNonNegInt(this.getHeader(req, HEADERS.batchIndex));
+    const rawBatchTotalBytes = parseOptionalNonNegInt(this.getHeader(req, HEADERS.batchTotalBytes));
+    const batch: IncomingUploadBatchMeta | undefined =
+      rawBatchId && rawBatchTotal && rawBatchTotal > 1
+        ? {
+            batchId: rawBatchId,
+            index: rawBatchIndex ?? 0,
+            total: rawBatchTotal,
+            totalBytes: rawBatchTotalBytes ?? totalSize,
+          }
+        : undefined;
+
+    if (
+      this.isTransferAborted(transferId) ||
+      this.skippedTransferIds.has(transferId) ||
+      (batch && this.cancelledBatchIds.has(batch.batchId))
+    ) {
+      req.resume();
+      this.cleanupPartialFiles(transferId);
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          transferId,
+          receivedBytes: 0,
+          error: 'Transfer skipped or batch cancelled',
+        } satisfies UploadChunkResponse)
+      );
+      return;
+    }
+
+    if (this.activeChunkLocks.has(transferId)) {
+      req.resume();
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          transferId,
+          receivedBytes: offset,
+          error: 'concurrent_chunk_in_flight',
+        } satisfies UploadChunkResponse)
+      );
+      return;
+    }
+
+    // Already completed (e.g. final 200 lost over network)
+    const alreadyDone = this.completedTransfers.get(transferId);
+    if (alreadyDone) {
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          transferId,
+          receivedBytes: alreadyDone.totalSize,
+          totalSize: alreadyDone.totalSize,
+          completed: true,
+          filename: alreadyDone.filename,
+          savedPath: alreadyDone.savedPath,
+          savedFolder: alreadyDone.savedFolder,
+          via,
+        } satisfies UploadChunkResponse)
+      );
+      return;
+    }
+
+    fs.mkdirSync(this.getPartialDir(), { recursive: true });
+    const partPath = this.getPartPath(transferId);
+    let currentPartSize = 0;
+    try {
+      if (fs.existsSync(partPath)) {
+        currentPartSize = fs.statSync(partPath).size;
+      }
+    } catch {
+      currentPartSize = 0;
+    }
+
+    if (offset !== currentPartSize) {
+      req.resume();
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          transferId,
+          error: 'offset_mismatch',
+          receivedBytes: currentPartSize,
+        } satisfies UploadChunkResponse)
+      );
+      return;
+    }
+
+    req.pause();
+    this.activeChunkLocks.add(transferId);
+
+    if (!this.startedChunkTransfers.has(transferId)) {
+      this.startedChunkTransfers.add(transferId);
+      this.emit('upload_start', {
+        transferId,
+        fromId: auth.senderId || 'peer',
+        filename: dest.leafName,
+        mime,
+        sizeBytes: totalSize,
+        via,
+        savedFolder: dest.savedFolder,
+        ...(batch ? { batch } : {}),
+      } satisfies IncomingUploadStart);
+    }
+
+    this.savePartialMeta({
+      transferId,
+      filename: dest.leafName,
+      ...(rawRelPath ? { relPath: sanitizeRelPath(rawRelPath) } : {}),
+      mime,
+      totalSize,
+      ...(batch ? { batch } : {}),
+      updatedAt: Date.now(),
+    });
+
+    const hasher = crypto.createHash('sha256');
+    const writeStream = fs.createWriteStream(partPath, { flags: 'a' });
+
+    await new Promise<void>((resolve) => {
+      let chunkWritten = 0;
+      let lastEmit = 0;
+      let finished = false;
+      let abortedByCancel = false;
+
+      const cleanupActive = () => {
+        this.activeChunkLocks.delete(transferId);
+        if (this.activeUploads.get(transferId)?.abort === abortFromCancel) {
+          this.activeUploads.delete(transferId);
+        }
+      };
+
+      const rollbackToOffset = () => {
+        try {
+          if (fs.existsSync(partPath)) {
+            fs.truncateSync(partPath, offset);
+          }
+        } catch {
+          // Best-effort truncate
+        }
+      };
+
+      const abortFromCancel = () => {
+        if (finished) return;
+        finished = true;
+        abortedByCancel = true;
+        cleanupActive();
+        writeStream.destroy();
+        this.cleanupPartialFiles(transferId);
+        if (!res.headersSent) {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              transferId,
+              receivedBytes: 0,
+              error: 'Transfer cancelled',
+            } satisfies UploadChunkResponse)
+          );
+        }
+        req.destroy();
+        resolve();
+      };
+
+      this.activeUploads.set(transferId, {
+        batchId: batch?.batchId,
+        transferId,
+        abort: abortFromCancel,
+      });
+
+      const failChunk = (statusCode: number, error: string, emitError = false) => {
+        if (finished) return;
+        finished = true;
+        cleanupActive();
+        writeStream.destroy();
+        rollbackToOffset();
+        if (emitError && !abortedByCancel && !this.isTransferAborted(transferId)) {
+          this.emit('upload_error', { transferId, error, ...(batch ? { batch } : {}) });
+        }
+        if (!res.headersSent) {
+          res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              transferId,
+              error,
+              receivedBytes: offset,
+            } satisfies UploadChunkResponse)
+          );
+        }
+        resolve();
+      };
+
+      req.on('data', (chunk: Buffer) => {
+        if (finished) return;
+        hasher.update(chunk);
+        chunkWritten += chunk.length;
+        const now = Date.now();
+        if (now - lastEmit >= 45) {
+          lastEmit = now;
+          const totalReceived = offset + chunkWritten;
+          const pct = Math.min(99, Math.round((totalReceived / totalSize) * 100));
+          this.emit('upload_progress', {
+            transferId,
+            receivedBytes: totalReceived,
+            totalBytes: totalSize,
+            pct,
+            ...(batch ? { batch } : {}),
+          } satisfies IncomingUploadProgress);
+        }
+      });
+
+      req.on('aborted', () => failChunk(499, 'client_aborted', false));
+      req.on('error', (err) => failChunk(500, err.message, false));
+      writeStream.on('error', (err) => failChunk(500, err.message, true));
+
+      writeStream.on('finish', () => {
+        if (finished) return;
+        finished = true;
+        cleanupActive();
+
+        if (
+          this.isTransferAborted(transferId) ||
+          this.skippedTransferIds.has(transferId) ||
+          (batch && this.cancelledBatchIds.has(batch.batchId))
+        ) {
+          this.cleanupPartialFiles(transferId);
+          if (!res.headersSent) {
+            res.writeHead(409, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                transferId,
+                receivedBytes: 0,
+                error: 'Transfer skipped or batch cancelled',
+              } satisfies UploadChunkResponse)
+            );
+          }
+          resolve();
+          return;
+        }
+
+        const computedSha256 = hasher.digest('hex').toLowerCase();
+        const lengthMismatch =
+          declaredChunkLength !== undefined && chunkWritten !== declaredChunkLength;
+
+        if (lengthMismatch || computedSha256 !== expectedSha256) {
+          rollbackToOffset();
+          if (!res.headersSent) {
+            res.writeHead(422, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                transferId,
+                error: 'chunk_hash_mismatch',
+                receivedBytes: offset,
+              } satisfies UploadChunkResponse)
+            );
+          }
+          resolve();
+          return;
+        }
+
+        const newSize = offset + chunkWritten;
+        if (newSize > totalSize) {
+          rollbackToOffset();
+          if (!res.headersSent) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                transferId,
+                error: 'chunk_exceeds_total_size',
+                receivedBytes: offset,
+              } satisfies UploadChunkResponse)
+            );
+          }
+          resolve();
+          return;
+        }
+
+        if (newSize < totalSize) {
+          const pct = Math.min(99, Math.round((newSize / totalSize) * 100));
+          this.emit('upload_progress', {
+            transferId,
+            receivedBytes: newSize,
+            totalBytes: totalSize,
+            pct,
+            ...(batch ? { batch } : {}),
+          } satisfies IncomingUploadProgress);
+
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              transferId,
+              receivedBytes: newSize,
+              totalSize,
+              completed: false,
+            } satisfies UploadChunkResponse)
+          );
+          resolve();
+          return;
+        }
+
+        // newSize === totalSize: finalize atomically!
+        try {
+          const { finalName, finalPath } = uniqueFilePath(dest.targetDir, dest.leafName);
+          moveFileAtomically(partPath, finalPath);
+          this.partialMetaMap.delete(transferId);
+          this.startedChunkTransfers.delete(transferId);
+          fs.unlink(this.getMetaPath(transferId), () => {});
+
+          this.recordCompletedTransfer(transferId, {
+            totalSize: newSize,
+            filename: finalName,
+            savedPath: finalPath,
+            savedFolder: dest.savedFolder,
+            completedAt: Date.now(),
+          });
+
+          const thumbBase64 = isImageMime(mime, finalName)
+            ? createThumbnailBase64(finalPath)
+            : undefined;
+
+          this.emit('upload_complete', {
+            transferId,
+            fromId: auth.senderId || 'peer',
+            filename: finalName,
+            mime,
+            savedPath: finalPath,
+            savedDir: dest.targetDir,
+            savedFolder: dest.savedFolder,
+            sizeBytes: newSize,
+            via,
+            thumbBase64,
+            ...(batch ? { batch } : {}),
+          } satisfies IncomingUploadComplete);
+
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              transferId,
+              receivedBytes: newSize,
+              totalSize,
+              completed: true,
+              filename: finalName,
+              savedPath: finalPath,
+              savedFolder: dest.savedFolder,
+              via,
+            } satisfies UploadChunkResponse)
+          );
+        } catch (err) {
+          this.emit('upload_error', {
+            transferId,
+            error: (err as Error).message,
+            ...(batch ? { batch } : {}),
+          });
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                transferId,
+                receivedBytes: offset,
+                error: (err as Error).message,
+              } satisfies UploadChunkResponse)
+            );
+          }
+        }
+        resolve();
+      });
+
+      req.pipe(writeStream);
+      req.resume();
+    });
+  }
+
+  private async handleUpload(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    authenticatedSenderId: string
+  ): Promise<void> {
     const transferId = this.getHeader(req, HEADERS.transferId) || crypto.randomUUID();
-    const rawFilename = decodeHeaderFilename(this.getHeader(req, HEADERS.filename));
-    const fromId = this.getSenderId(req) || 'peer';
-    const mime = this.getHeader(req, HEADERS.mime) || guessMime(rawFilename);
+    const rawFilename = decodeHeaderFilename(
+      this.getHeader(req, HEADERS.fileName) || this.getHeader(req, HEADERS.filename)
+    );
+    const rawRelPath = this.getHeader(req, HEADERS.relPath);
+    const fromId = authenticatedSenderId || this.getSenderId(req) || 'peer';
+    const mime =
+      this.getHeader(req, HEADERS.mimeType) ||
+      this.getHeader(req, HEADERS.mime) ||
+      guessMime(rawFilename);
     const totalBytes = Math.max(0, Number(req.headers['content-length'] || 0));
     const via = detectViaFromSocket(req.socket.remoteAddress);
+
+    const dest = this.resolveDestination(rawFilename, rawRelPath, mime);
+    if (!dest.ok) {
+      req.resume();
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          transferId,
+          filename: rawFilename,
+          savedPath: '',
+          sizeBytes: 0,
+          via,
+          error: dest.error,
+        } satisfies UploadResponse)
+      );
+      return;
+    }
 
     const rawBatchId = this.getHeader(req, HEADERS.batchId);
     const rawBatchTotal = parseOptionalNonNegInt(this.getHeader(req, HEADERS.batchTotal));
@@ -633,7 +1531,6 @@ export class LocalHttpReceiver extends EventEmitter {
           }
         : undefined;
 
-    // 409 Conflict race guard: reject uploads already aborted/skipped or belonging to a cancelled batch
     if (
       this.isTransferAborted(transferId) ||
       this.skippedTransferIds.has(transferId) ||
@@ -645,7 +1542,7 @@ export class LocalHttpReceiver extends EventEmitter {
         JSON.stringify({
           ok: false,
           transferId,
-          filename: rawFilename,
+          filename: dest.leafName,
           savedPath: '',
           sizeBytes: 0,
           via,
@@ -656,19 +1553,7 @@ export class LocalHttpReceiver extends EventEmitter {
     }
 
     req.pause();
-    const baseDropLabel = path.basename(this.config.dropDir) || 'Vela';
-    let targetDir: string;
-    let savedFolder: string;
-    if (this.shouldSortByCategory()) {
-      const category = classifyFileCategory(rawFilename, mime);
-      targetDir = path.join(this.config.dropDir, category);
-      savedFolder = `${baseDropLabel}/${category}`;
-    } else {
-      targetDir = this.config.dropDir;
-      savedFolder = baseDropLabel;
-    }
-
-    const { finalName, finalPath } = uniqueFilePath(targetDir, rawFilename);
+    const { finalName, finalPath } = uniqueFilePath(dest.targetDir, dest.leafName);
     const writeStream = fs.createWriteStream(finalPath);
 
     this.emit('upload_start', {
@@ -678,7 +1563,7 @@ export class LocalHttpReceiver extends EventEmitter {
       mime,
       sizeBytes: totalBytes,
       via,
-      savedFolder,
+      savedFolder: dest.savedFolder,
       ...(batch ? { batch } : {}),
     } satisfies IncomingUploadStart);
 
@@ -709,7 +1594,7 @@ export class LocalHttpReceiver extends EventEmitter {
               transferId,
               filename: finalName,
               savedPath: '',
-              savedFolder,
+              savedFolder: dest.savedFolder,
               sizeBytes: receivedBytes,
               via,
               error: 'Transfer cancelled',
@@ -746,7 +1631,7 @@ export class LocalHttpReceiver extends EventEmitter {
             transferId,
             filename: finalName,
             savedPath: '',
-            savedFolder,
+            savedFolder: dest.savedFolder,
             sizeBytes: receivedBytes,
             via,
             error: errMsg,
@@ -784,7 +1669,6 @@ export class LocalHttpReceiver extends EventEmitter {
         finished = true;
         cleanupActive();
 
-        // Race guard: if aborted/skipped/cancelled right as stream finished, unlink and return 409
         if (
           this.isTransferAborted(transferId) ||
           this.skippedTransferIds.has(transferId) ||
@@ -799,7 +1683,7 @@ export class LocalHttpReceiver extends EventEmitter {
                 transferId,
                 filename: finalName,
                 savedPath: '',
-                savedFolder,
+                savedFolder: dest.savedFolder,
                 sizeBytes: 0,
                 via,
                 error: 'Transfer skipped or batch cancelled',
@@ -820,8 +1704,8 @@ export class LocalHttpReceiver extends EventEmitter {
           filename: finalName,
           mime,
           savedPath: finalPath,
-          savedDir: targetDir,
-          savedFolder,
+          savedDir: dest.targetDir,
+          savedFolder: dest.savedFolder,
           sizeBytes: receivedBytes,
           via,
           thumbBase64,
@@ -833,7 +1717,7 @@ export class LocalHttpReceiver extends EventEmitter {
           transferId,
           filename: finalName,
           savedPath: finalPath,
-          savedFolder,
+          savedFolder: dest.savedFolder,
           sizeBytes: receivedBytes,
           via,
         };
@@ -849,17 +1733,16 @@ export class LocalHttpReceiver extends EventEmitter {
 
   private async handleClipboard(
     req: http.IncomingMessage,
-    res: http.ServerResponse
+    res: http.ServerResponse,
+    isTls: boolean
   ): Promise<void> {
     const via = detectViaFromSocket(req.socket.remoteAddress);
-    const token = this.getHeader(req, HEADERS.token);
-    const headerSender = this.getSenderId(req);
     const contentType = this.getHeader(req, 'content-type').toLowerCase();
     const isJsonPayload = contentType.includes('application/json');
 
     const raw = await readJsonBody(req, 1024 * 1024);
     let transferId: string = crypto.randomUUID();
-    let fromId = headerSender || '';
+    let bodyFromId = '';
     let fromName = 'Peer';
     let text = isJsonPayload ? '' : raw;
     let passive: boolean | undefined;
@@ -869,24 +1752,25 @@ export class LocalHttpReceiver extends EventEmitter {
       const parsed = JSON.parse(raw) as Partial<PeerClipboardRequest>;
       if (parsed && typeof parsed === 'object') {
         if (parsed.transferId) transferId = parsed.transferId;
-        if (parsed.fromId) fromId = parsed.fromId;
+        if (parsed.fromId) bodyFromId = parsed.fromId;
         if (parsed.fromName) fromName = parsed.fromName;
         if (typeof parsed.passive === 'boolean') passive = parsed.passive;
         if (typeof parsed.hash === 'string') hash = parsed.hash;
         text = typeof parsed.text === 'string' ? parsed.text : '';
       }
     } catch {
-      // Only fall back to plain text when not explicitly application/json
       if (!isJsonPayload) {
         text = raw;
       }
     }
 
-    if (!this.checkPeerAuth(fromId, token)) {
+    const auth = this.authenticatePeer(req, bodyFromId);
+    if (!auth.ok) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, transferId, error: 'Device not paired' }));
       return;
     }
+    if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, false)) return;
 
     if (!text) {
       const payload: PeerClipboardResponse = {
@@ -901,7 +1785,7 @@ export class LocalHttpReceiver extends EventEmitter {
 
     this.emit('clipboard', {
       transferId,
-      fromId: fromId || 'peer',
+      fromId: auth.senderId || 'peer',
       fromName,
       text,
       passive,
@@ -916,18 +1800,18 @@ export class LocalHttpReceiver extends EventEmitter {
 
   private async handleClipboardImage(
     req: http.IncomingMessage,
-    res: http.ServerResponse
+    res: http.ServerResponse,
+    isTls: boolean
   ): Promise<void> {
     const via = detectViaFromSocket(req.socket.remoteAddress);
-    const token = this.getHeader(req, HEADERS.token);
-    const fromId = this.getSenderId(req);
-
-    if (!this.checkPeerAuth(fromId, token)) {
+    const auth = this.authenticatePeer(req);
+    if (!auth.ok) {
       req.resume();
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
       return;
     }
+    if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, false)) return;
 
     const declaredLen = Number(req.headers['content-length'] || 0);
     if (Number.isFinite(declaredLen) && declaredLen > MAX_CLIPBOARD_IMAGE_BYTES) {
@@ -938,6 +1822,7 @@ export class LocalHttpReceiver extends EventEmitter {
     }
 
     const mime =
+      this.getHeader(req, HEADERS.mimeType) ||
       this.getHeader(req, HEADERS.mime) ||
       this.getHeader(req, 'content-type').split(';')[0].trim() ||
       'image/png';
@@ -1005,7 +1890,7 @@ export class LocalHttpReceiver extends EventEmitter {
 
     this.emit('clipboard_image', {
       transferId,
-      fromId: fromId || 'peer',
+      fromId: auth.senderId || 'peer',
       mime,
       hash,
       computedHash,
@@ -1017,3 +1902,5 @@ export class LocalHttpReceiver extends EventEmitter {
     res.end(JSON.stringify({ ok: true, hash }));
   }
 }
+
+export { PORTS };

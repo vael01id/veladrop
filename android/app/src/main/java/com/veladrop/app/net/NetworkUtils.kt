@@ -34,12 +34,19 @@ data class SmartDestination(
     val category: String = "Others",
 )
 
+data class SanitizedRelPath(
+    val relPath: String,
+    val relDir: String,
+    val fileName: String,
+)
+
 data class SmartDestinationPlan(
     val dirPath: String,
     val safeName: String,
     val folderLabel: String,
     val isMedia: Boolean,
     val category: String,
+    val mediaStoreRelPathOverride: String? = null,
 )
 
 class ScopedSaveTarget(
@@ -320,13 +327,68 @@ object NetworkUtils {
     fun encodeHeaderValue(value: String): String =
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+    fun encodeRelativePathHeader(relPath: String): String =
+        relPath.replace('\\', '/')
+            .split('/')
+            .filter { it.isNotBlank() }
+            .joinToString("/") { encodeHeaderValue(it) }
+
+    /**
+     * Strict path-traversal sanitizer for X-Vela-Rel-Path.
+     * Rejects (returns null) any input containing null bytes, ".." traversal segments,
+     * Windows drive letters (e.g. "C:"), or yielding no valid filename.
+     * Normalizes backslashes, strips leading/trailing slashes and empty/"." segments.
+     */
+    fun sanitizeRelativePath(raw: String?): SanitizedRelPath? {
+        if (raw.isNullOrBlank()) return null
+        if (raw.contains('\u0000')) return null
+        val decoded = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        if (decoded.contains('\u0000')) return null
+        val normalized = decoded.replace('\\', '/')
+        val rawSegments = normalized.split('/')
+        val cleanSegments = ArrayList<String>(rawSegments.size)
+        for (seg in rawSegments) {
+            val trimmed = seg.trim()
+            if (trimmed.isEmpty() || trimmed == ".") continue
+            if (trimmed == ".." || trimmed.contains("..")) return null
+            if (Regex("^[A-Za-z]:").containsMatchIn(trimmed)) return null
+            val cleaned = trimmed
+                .replace(Regex("[\\x00-\\x1F<>:\"|?*]"), "_")
+                .trim()
+                .trim('.')
+            if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return null
+            cleanSegments += cleaned.take(120)
+        }
+        if (cleanSegments.isEmpty()) return null
+        val fileName = cleanSegments.last().take(180)
+        val relDir = if (cleanSegments.size > 1) cleanSegments.dropLast(1).joinToString("/") else ""
+        val relPath = if (relDir.isNotEmpty()) "$relDir/$fileName" else fileName
+        return SanitizedRelPath(relPath = relPath, relDir = relDir, fileName = fileName)
+    }
+
     fun planSmartDestination(
         defaultDropDir: String,
         rawName: String,
         mime: String?,
         sortByCategory: Boolean = true,
+        relPath: SanitizedRelPath? = null,
     ): SmartDestinationPlan {
-        val safeName = sanitizeFilename(rawName)
+        if (relPath != null && relPath.relDir.isNotEmpty()) {
+            val safeName = sanitizeFilename(relPath.fileName)
+            val category = classifyFileCategory(safeName, mime)
+            val isMedia = category == "Images" || category == "Videos"
+            val dirPath = "${defaultDropDir.trimEnd('/', '\\')}/${relPath.relDir}"
+            val nestedRel = "Download/Vela/${relPath.relDir}/"
+            return SmartDestinationPlan(
+                dirPath = dirPath,
+                safeName = safeName,
+                folderLabel = "Download/Vela/${relPath.relDir}",
+                isMedia = isMedia,
+                category = category,
+                mediaStoreRelPathOverride = nestedRel,
+            )
+        }
+        val safeName = sanitizeFilename(relPath?.fileName ?: rawName)
         val category = classifyFileCategory(safeName, mime)
         val isMedia = category == "Images" || category == "Videos"
         val (dirPath, folderLabel) = if (sortByCategory) {
@@ -348,6 +410,7 @@ object NetworkUtils {
     }
 
     fun mediaStoreRelativePath(plan: SmartDestinationPlan): String {
+        plan.mediaStoreRelPathOverride?.takeIf { it.isNotBlank() }?.let { return it }
         val raw = plan.dirPath.trim().replace('\\', '/').trimEnd('/')
         val extPrefix = "/storage/emulated/0/"
         val rel = when {
@@ -365,12 +428,15 @@ object NetworkUtils {
         rawName: String,
         mime: String?,
         sortByCategory: Boolean = true,
+        relPath: SanitizedRelPath? = null,
     ): ScopedSaveTarget {
-        val plan = planSmartDestination(defaultDropDir, rawName, mime, sortByCategory)
+        val plan = planSmartDestination(defaultDropDir, rawName, mime, sortByCategory, relPath)
+        val hasNestedDir = relPath != null && relPath.relDir.isNotEmpty()
         val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: guessMimeFromName(plan.safeName)
-        val relPath = mediaStoreRelativePath(plan)
+        val msRelPath = mediaStoreRelativePath(plan)
         val collection: Uri = when {
+            hasNestedDir -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
             sortByCategory && plan.category == "Images" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             sortByCategory && plan.category == "Videos" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -379,7 +445,7 @@ object NetworkUtils {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, plan.safeName)
                 put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, msRelPath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             context.contentResolver.insert(collection, values)
@@ -395,11 +461,11 @@ object NetworkUtils {
             )
         }
 
-        val fallbackDir = File(
+        val fallbackBase = File(
             context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
-            "Vela",
+            if (hasNestedDir) "Vela/${relPath!!.relDir}" else "Vela",
         ).apply { mkdirs() }
-        val fallbackFile = resolveUniqueFileInDir(context, fallbackDir.absolutePath, plan.safeName)
+        val fallbackFile = resolveUniqueFileInDir(context, fallbackBase.absolutePath, plan.safeName)
         return ScopedSaveTarget(
             context = context,
             plan = plan,

@@ -153,6 +153,7 @@ export interface DesktopConfig {
   lanIp: string;
   tailscaleIp: string;
   httpPort: number;
+  httpsPort: number;
   accentColor: string;
   signalingUrls: string[];
   vaultUrls: string[];
@@ -165,6 +166,8 @@ export interface DesktopConfig {
   activeTargetId: string | null;
   configPath: string;
   pairedPath: string;
+  tlsCertPath: string;
+  tlsKeyPath: string;
 }
 
 interface StoredConfig {
@@ -330,6 +333,12 @@ export function loadConfig(): DesktopConfig {
     saveUserPreference(configPath, { deviceId, name });
   }
 
+  const httpPort = stored.httpPort || PORTS.desktop;
+  const httpsPort = httpPort + PORTS.httpsPortOffset;
+  const dataDir = path.dirname(configPath);
+  const tlsCertPath = path.join(dataDir, 'tls-cert.pem');
+  const tlsKeyPath = path.join(dataDir, 'tls-key.pem');
+
   return {
     token,
     deviceId,
@@ -337,7 +346,8 @@ export function loadConfig(): DesktopConfig {
     kind: 'pc',
     lanIp: stored.lanIp?.trim() || detected.lanIp,
     tailscaleIp: stored.tailscaleIp?.trim() || detected.tailscaleIp,
-    httpPort: stored.httpPort || PORTS.desktop,
+    httpPort,
+    httpsPort,
     accentColor: stored.accentColor || '#0A59F7',
     signalingUrls: Array.isArray(stored.signalingUrls) ? stored.signalingUrls.filter(Boolean) : [],
     vaultUrls: Array.isArray(stored.vaultUrls) ? stored.vaultUrls.filter(Boolean) : [],
@@ -350,6 +360,8 @@ export function loadConfig(): DesktopConfig {
     activeTargetId: stored.activeTargetId ?? null,
     configPath,
     pairedPath,
+    tlsCertPath,
+    tlsKeyPath,
   };
 }
 

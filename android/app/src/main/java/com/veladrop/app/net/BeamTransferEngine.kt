@@ -1,12 +1,15 @@
 package com.veladrop.app.net
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.OutgoingBeamState
 import com.veladrop.app.data.TransferHistoryItem
+import com.veladrop.app.protocol.AuthCertResponse
 import com.veladrop.app.protocol.BatchAnnounceItem
 import com.veladrop.app.protocol.BatchAnnouncePayload
 import com.veladrop.app.protocol.BatchCancelPayload
@@ -15,7 +18,9 @@ import com.veladrop.app.protocol.HealthResponse
 import com.veladrop.app.protocol.OutgoingBatchState
 import com.veladrop.app.protocol.PeerClipboardRequest
 import com.veladrop.app.protocol.ProtocolConstants
+import com.veladrop.app.protocol.UploadChunkResponse
 import com.veladrop.app.protocol.UploadResponse
+import com.veladrop.app.protocol.UploadStatusResponse
 import com.veladrop.app.protocol.WsBeamClipboardMessage
 import com.veladrop.app.protocol.WsBeamCompleteMessage
 import com.veladrop.app.protocol.WsBeamPrepareMessage
@@ -43,12 +48,15 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.io.RandomAccessFile
 import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLPeerUnverifiedException
 
 class BeamTransferEngine(
     private val context: Context,
@@ -58,6 +66,168 @@ class BeamTransferEngine(
 ) {
     private val json = ProtocolConstants.json
     private val sharedPool = ConnectionPool(5, 30, TimeUnit.SECONDS)
+    private val pinnedClients = ConcurrentHashMap<String, OkHttpClient>()
+
+    private data class ResolvedEndpoint(
+        val via: String,
+        val host: String,
+        val url: String,
+        val client: OkHttpClient,
+        val isTls: Boolean,
+        val pinnedFingerprint: String,
+    )
+
+    private fun pinnedClientFor(
+        fingerprint: String,
+        isTailscale: Boolean,
+        isJson: Boolean,
+    ): OkHttpClient {
+        val norm = VelaTlsManager.normalizeFingerprint(fingerprint)
+        val key = "$norm|$isTailscale|$isJson"
+        return pinnedClients.computeIfAbsent(key) {
+            val base = when {
+                isJson && isTailscale -> tailscaleJsonClient
+                isJson -> lanJsonClient
+                isTailscale -> fallbackClient
+                else -> lanClient
+            }
+            val (sslCtx, tm) = VelaTlsManager.createPinnedSslContext(norm)
+            base.newBuilder()
+                .sslSocketFactory(sslCtx.socketFactory, tm)
+                .hostnameVerifier(VelaTlsManager.createPinnedHostnameVerifier(norm))
+                .build()
+        }
+    }
+
+    /**
+     * Resolves a paired peer's pinned TLS fingerprint & httpsPort.
+     * - If already pinned, returns immutable pin immediately (NEVER downgrades).
+     * - If legacy unpinned (empty certFingerprint), upgrades smoothly via authenticated GET /auth/cert
+     *   followed by a pinned HTTPS handshake verification, then locks & persists the pin.
+     */
+    private fun resolvePeerTlsPin(target: DeviceRecord): Pair<String, Int> {
+        val paired = repo.getPairedPeer(target.deviceId)
+        val existingFp = VelaTlsManager.normalizeFingerprint(paired?.certFingerprint)
+        if (VelaTlsManager.isValidFingerprint(existingFp)) {
+            val port = paired?.httpsPort?.takeIf { it in 1..65535 }
+                ?: target.httpsPort.takeIf { it in 1..65535 }
+                ?: (target.httpPort + ProtocolConstants.HTTPS_PORT_OFFSET)
+            return existingFp to port
+        }
+        if (paired == null || target.httpPort <= 0) return "" to 0
+
+        val hosts = orderPeerHosts(
+            lanIp = target.lanIp.ifBlank { paired.lanIp },
+            tailscaleIp = target.tailscaleIp.ifBlank { paired.tailscaleIp },
+            preferTailscale = target.route == ProtocolConstants.VIA_DIRECT_TAILSCALE || target.lanIp.isBlank(),
+        )
+        for (host in hosts) {
+            val isTs = NetworkUtils.isTailscaleIp(host)
+            val httpClient = if (isTs) tailscaleJsonClient else lanJsonClient
+            val upgraded = runCatching {
+                val req = Request.Builder()
+                    .url("http://$host:${target.httpPort}${ProtocolConstants.PATH_AUTH_CERT}")
+                    .header("Authorization", "Bearer ${paired.sharedSecret}")
+                    .header(ProtocolConstants.HEADER_TOKEN, paired.sharedSecret)
+                    .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    val parsed = json.decodeFromString<AuthCertResponse>(body)
+                    if (!parsed.ok || parsed.deviceId != paired.deviceId) return@use null
+                    val fp = VelaTlsManager.normalizeFingerprint(parsed.certFingerprint)
+                    if (!VelaTlsManager.isValidFingerprint(fp)) return@use null
+                    val httpsPort = parsed.httpsPort.takeIf { it in 1..65535 }
+                        ?: (target.httpPort + ProtocolConstants.HTTPS_PORT_OFFSET)
+                    fp to httpsPort
+                }
+            }.getOrNull() ?: continue
+
+            val (candidateFp, candidateHttpsPort) = upgraded
+            // Verify over actual HTTPS connection with strict pin before locking!
+            val verifiedOverHttps = runCatching {
+                val tlsClient = pinnedClientFor(candidateFp, isTs, isJson = true)
+                val req = Request.Builder()
+                    .url("https://$host:$candidateHttpsPort${ProtocolConstants.PATH_AUTH_CERT}")
+                    .header("Authorization", "Bearer ${paired.sharedSecret}")
+                    .header(ProtocolConstants.HEADER_TOKEN, paired.sharedSecret)
+                    .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
+                    .get()
+                    .build()
+                tlsClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val parsed = json.decodeFromString<AuthCertResponse>(resp.body?.string().orEmpty())
+                    parsed.ok && parsed.deviceId == paired.deviceId &&
+                        VelaTlsManager.normalizeFingerprint(parsed.certFingerprint) == candidateFp
+                }
+            }.getOrDefault(false)
+
+            if (verifiedOverHttps) {
+                repo.lockPeerTlsPin(paired.deviceId, candidateHttpsPort, candidateFp)
+                Log.i(TAG, "Locked TLS pin for ${paired.name} (https=:$candidateHttpsPort fp=${candidateFp.take(12)}…)")
+                return candidateFp to candidateHttpsPort
+            }
+        }
+        return "" to 0
+    }
+
+    private fun buildAuthenticatedEndpoints(
+        target: DeviceRecord,
+        path: String,
+        isJson: Boolean,
+    ): List<ResolvedEndpoint> {
+        if (target.isAlwaysOn || target.httpPort <= 0) return emptyList()
+        if (!target.paired && !target.online) return emptyList()
+        val (pinnedFp, httpsPort) = resolvePeerTlsPin(target)
+        val useTls = VelaTlsManager.isValidFingerprint(pinnedFp) && httpsPort in 1..65535
+        val preferTailscale = target.route == ProtocolConstants.VIA_DIRECT_TAILSCALE || target.lanIp.isBlank()
+        val hosts = orderPeerHosts(target.lanIp, target.tailscaleIp, preferTailscale)
+        return hosts.map { host ->
+            val isTs = NetworkUtils.isTailscaleIp(host)
+            val via = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN
+            if (useTls) {
+                ResolvedEndpoint(
+                    via = via,
+                    host = host,
+                    url = "https://$host:$httpsPort$path",
+                    client = pinnedClientFor(pinnedFp, isTs, isJson),
+                    isTls = true,
+                    pinnedFingerprint = pinnedFp,
+                )
+            } else {
+                val client = when {
+                    isJson && isTs -> tailscaleJsonClient
+                    isJson -> lanJsonClient
+                    isTs -> fallbackClient
+                    else -> lanClient
+                }
+                ResolvedEndpoint(
+                    via = via,
+                    host = host,
+                    url = "http://$host:${target.httpPort}$path",
+                    client = client,
+                    isTls = false,
+                    pinnedFingerprint = "",
+                )
+            }
+        }
+    }
+
+    private fun addAuthHeaders(builder: Request.Builder, token: String): Request.Builder {
+        builder.header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
+        if (token.isNotBlank()) {
+            builder.header(ProtocolConstants.HEADER_TOKEN, token)
+            builder.header("Authorization", "Bearer $token")
+        }
+        return builder
+    }
+
+    private fun wrapPinError(err: Throwable): Throwable =
+        if (VelaTlsManager.isPinMismatchError(err)) {
+            SSLPeerUnverifiedException("TLS_PIN_MISMATCH")
+        } else err
 
     @Volatile
     private var activeCall: Call? = null
@@ -226,12 +396,13 @@ class BeamTransferEngine(
                 .url("http://$host:$port${ProtocolConstants.PATH_PEER_CLIPBOARD}")
                 .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
                 .header(ProtocolConstants.HEADER_TOKEN, sharedSecret)
+                .header("Authorization", "Bearer $sharedSecret")
                 .post(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                 .build()
             client.newCall(req).execute().use { resp ->
                 when {
                     resp.code == 401 -> false
-                    resp.code == 400 || resp.isSuccessful -> true
+                    resp.code == 400 || resp.code == 426 || resp.isSuccessful -> true
                     else -> null
                 }
             }
@@ -247,12 +418,70 @@ class BeamTransferEngine(
         val index: Int,
         val transferId: String,
         val filename: String,
+        val relPath: String? = null,
         val mime: String,
         val kind: String,
         val sizeBytes: Long,
         val thumbUri: Uri?,
         val openStream: () -> InputStream,
+        val readChunk: ((offset: Long, maxLen: Int) -> ByteArray)? = null,
     )
+
+    private fun fileChunkReader(file: File): (Long, Int) -> ByteArray = { offset, maxLen ->
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            val remaining = (raf.length() - offset).coerceAtLeast(0L)
+            val toRead = minOf(maxLen.toLong(), remaining).toInt()
+            val buf = ByteArray(toRead)
+            var total = 0
+            while (total < toRead) {
+                val n = raf.read(buf, total, toRead - total)
+                if (n <= 0) break
+                total += n
+            }
+            if (total == toRead) buf else buf.copyOf(total)
+        }
+    }
+
+    private fun uriChunkReader(uri: Uri): (Long, Int) -> ByteArray = { offset, maxLen ->
+        val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+        if (pfd != null) {
+            pfd.use { fd ->
+                FileInputStream(fd.fileDescriptor).use { fis ->
+                    fis.channel.position(offset)
+                    val buf = ByteArray(maxLen)
+                    var total = 0
+                    while (total < maxLen) {
+                        val n = fis.read(buf, total, maxLen - total)
+                        if (n <= 0) break
+                        total += n
+                    }
+                    if (total == maxLen) buf else buf.copyOf(total)
+                }
+            }
+        } else {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Cannot open content URI")
+            stream.use { input ->
+                var skipped = 0L
+                val skipBuf = ByteArray(65_536)
+                while (skipped < offset) {
+                    val toSkip = minOf(skipBuf.size.toLong(), offset - skipped).toInt()
+                    val n = input.read(skipBuf, 0, toSkip)
+                    if (n <= 0) break
+                    skipped += n
+                }
+                val buf = ByteArray(maxLen)
+                var total = 0
+                while (total < maxLen) {
+                    val n = input.read(buf, total, maxLen - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                if (total == maxLen) buf else buf.copyOf(total)
+            }
+        }
+    }
 
     fun handleRemoteBatchCancel(payload: BatchCancelPayload): Boolean {
         val curBatch = activeBatchId
@@ -396,18 +625,24 @@ class BeamTransferEngine(
             )
         )
         withContext(Dispatchers.IO) {
+            val targetRecord = dev ?: DeviceRecord(
+                deviceId = peerId,
+                name = paired?.name ?: peerId,
+                kind = paired?.kind ?: "pc",
+                online = true,
+                paired = true,
+                lanIp = lanIp,
+                tailscaleIp = tsIp,
+                httpPort = port,
+                httpsPort = paired?.httpsPort ?: 0,
+                certFingerprint = paired?.certFingerprint.orEmpty(),
+            )
             runCatching {
-                postJsonToPeer(
-                    lanIp = lanIp,
-                    tailscaleIp = tsIp,
-                    httpPort = port,
-                    path = ProtocolConstants.PATH_BATCH_CANCEL,
+                postJsonToAuthenticatedPeer(
+                    target = targetRecord,
+                    path = if (batchId.isBlank()) ProtocolConstants.PATH_BEAM_CANCEL else ProtocolConstants.PATH_BATCH_CANCEL,
                     bodyJson = payload,
-                    extraHeaders = mapOf(
-                        ProtocolConstants.HEADER_SENDER_ID to config.deviceId,
-                        ProtocolConstants.HEADER_TOKEN to token,
-                    ),
-                    preferTailscale = dev?.route == ProtocolConstants.VIA_DIRECT_TAILSCALE || lanIp.isBlank(),
+                    token = token,
                 )
             }
         }
@@ -432,42 +667,39 @@ class BeamTransferEngine(
             )
         )
         runCatching {
-            postJsonToPeer(
-                lanIp = target.lanIp,
-                tailscaleIp = target.tailscaleIp,
-                httpPort = target.httpPort,
-                path = ProtocolConstants.PATH_BATCH_CANCEL,
+            postJsonToAuthenticatedPeer(
+                target = target,
+                path = if (batchId.isBlank()) ProtocolConstants.PATH_BEAM_CANCEL else ProtocolConstants.PATH_BATCH_CANCEL,
                 bodyJson = payload,
-                extraHeaders = mapOf(
-                    ProtocolConstants.HEADER_SENDER_ID to config.deviceId,
-                    ProtocolConstants.HEADER_TOKEN to token,
-                ),
-                preferTailscale = target.route == ProtocolConstants.VIA_DIRECT_TAILSCALE || target.lanIp.isBlank(),
+                token = token,
             )
         }
     }
 
-    suspend fun sendFile(file: File, target: DeviceRecord): Result<UploadResponse> = withContext(Dispatchers.IO) {
+    suspend fun sendFile(file: File, target: DeviceRecord, relPath: String? = null): Result<UploadResponse> = withContext(Dispatchers.IO) {
         val mime = NetworkUtils.guessMimeFromName(file.name)
         val kind = if (mime.startsWith("image/")) "image" else "file"
         val thumb = if (kind == "image") NetworkUtils.createImageThumbBase64(context.contentResolver, Uri.fromFile(file)) else null
         executeFileTransfer(
             filename = file.name,
+            relPath = relPath,
             mime = mime,
             kind = kind,
             sizeBytes = file.length(),
             thumbBase64 = thumb,
             target = target,
             openStream = { FileInputStream(file) },
+            readChunk = fileChunkReader(file),
         )
     }
 
-    suspend fun sendUri(uri: Uri, target: DeviceRecord): Result<UploadResponse> = withContext(Dispatchers.IO) {
+    suspend fun sendUri(uri: Uri, target: DeviceRecord, relPath: String? = null): Result<UploadResponse> = withContext(Dispatchers.IO) {
         val (name, mime, size) = NetworkUtils.resolveUriMetadata(context.contentResolver, uri)
         val kind = if (mime.startsWith("image/")) "image" else "file"
         val thumb = if (kind == "image") NetworkUtils.createImageThumbBase64(context.contentResolver, uri) else null
         executeFileTransfer(
             filename = name,
+            relPath = relPath,
             mime = mime,
             kind = kind,
             sizeBytes = size,
@@ -477,6 +709,7 @@ class BeamTransferEngine(
                 context.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("Cannot open content URI")
             },
+            readChunk = uriChunkReader(uri),
         )
     }
 
@@ -498,6 +731,7 @@ class BeamTransferEngine(
                 sizeBytes = f.length().coerceAtLeast(0L),
                 thumbUri = if (mime.startsWith("image/") || mime.startsWith("video/")) Uri.fromFile(f) else null,
                 openStream = { FileInputStream(f) },
+                readChunk = fileChunkReader(f),
             )
         }
         executeBatchEntries(entries, target)
@@ -523,6 +757,34 @@ class BeamTransferEngine(
                     context.contentResolver.openInputStream(uri)
                         ?: throw IllegalStateException("Cannot open content URI")
                 },
+                readChunk = uriChunkReader(uri),
+            )
+        }
+        executeBatchEntries(entries, target)
+    }
+
+    suspend fun sendBatchFolderItems(items: List<FolderWalkItem>, target: DeviceRecord): Result<Int> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext Result.failure(IllegalStateException("Folder is empty"))
+        if (items.size == 1) {
+            val single = items.first()
+            return@withContext sendUri(single.uri, target, relPath = single.relPath).map { 1 }
+        }
+        val entries = items.mapIndexed { idx, item ->
+            val kind = if (item.mime.startsWith("image/")) "image" else "file"
+            BatchSourceEntry(
+                index = idx,
+                transferId = UUID.randomUUID().toString(),
+                filename = item.filename,
+                relPath = item.relPath,
+                mime = item.mime,
+                kind = kind,
+                sizeBytes = item.sizeBytes.coerceAtLeast(0L),
+                thumbUri = if (item.mime.startsWith("image/") || item.mime.startsWith("video/")) item.uri else null,
+                openStream = {
+                    context.contentResolver.openInputStream(item.uri)
+                        ?: throw IllegalStateException("Cannot open folder file URI")
+                },
+                readChunk = uriChunkReader(item.uri),
             )
         }
         executeBatchEntries(entries, target)
@@ -571,6 +833,7 @@ class BeamTransferEngine(
                 mime = e.mime,
                 kind = e.kind,
                 sizeBytes = e.sizeBytes,
+                relPath = e.relPath,
                 thumbBase64 = microThumb,
             )
         }
@@ -609,17 +872,11 @@ class BeamTransferEngine(
             )
             val token = authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
             runCatching {
-                postJsonToPeer(
-                    lanIp = target.lanIp,
-                    tailscaleIp = target.tailscaleIp,
-                    httpPort = target.httpPort,
+                postJsonToAuthenticatedPeer(
+                    target = target,
                     path = ProtocolConstants.PATH_BATCH_ANNOUNCE,
                     bodyJson = announcePayload,
-                    extraHeaders = mapOf(
-                        ProtocolConstants.HEADER_SENDER_ID to config.deviceId,
-                        ProtocolConstants.HEADER_TOKEN to token,
-                    ),
-                    preferTailscale = target.route == ProtocolConstants.VIA_DIRECT_TAILSCALE || target.lanIp.isBlank(),
+                    token = token,
                 )
             }
         }
@@ -649,12 +906,15 @@ class BeamTransferEngine(
                 activeItemTransferId = entry.transferId
                 repo.registerOutgoingTransfer(entry.transferId)
 
-                val batchHeaders = mapOf(
-                    ProtocolConstants.HEADER_BATCH_ID to batchId,
-                    ProtocolConstants.HEADER_BATCH_INDEX to entry.index.toString(),
-                    ProtocolConstants.HEADER_BATCH_TOTAL to totalFiles.toString(),
-                    ProtocolConstants.HEADER_BATCH_TOTAL_BYTES to totalBytes.toString(),
-                )
+                val batchHeaders = buildMap {
+                    put(ProtocolConstants.HEADER_BATCH_ID, batchId)
+                    put(ProtocolConstants.HEADER_BATCH_INDEX, entry.index.toString())
+                    put(ProtocolConstants.HEADER_BATCH_TOTAL, totalFiles.toString())
+                    put(ProtocolConstants.HEADER_BATCH_TOTAL_BYTES, totalBytes.toString())
+                    entry.relPath?.takeIf { it.isNotBlank() }?.let {
+                        put(ProtocolConstants.HEADER_REL_PATH, NetworkUtils.encodeRelativePathHeader(it))
+                    }
+                }
 
                 var lastReportMs = 0L
                 val onItemProgress: (Long, Long) -> Unit = { itemSent, _ ->
@@ -731,6 +991,7 @@ class BeamTransferEngine(
                     sizeBytes = entry.sizeBytes,
                     target = target,
                     openStream = entry.openStream,
+                    readChunk = entry.readChunk,
                     onProgress = onItemProgress,
                     extraHeaders = batchHeaders,
                 )
@@ -846,44 +1107,66 @@ class BeamTransferEngine(
         sizeBytes: Long,
         target: DeviceRecord,
         openStream: () -> InputStream,
+        readChunk: ((offset: Long, maxLen: Int) -> ByteArray)? = null,
         onProgress: (Long, Long) -> Unit,
         extraHeaders: Map<String, String> = emptyMap(),
     ): Pair<Result<UploadResponse>, String> {
         var result: Result<UploadResponse>? = null
         var chosenVia = ProtocolConstants.VIA_DIRECT_LAN
 
-        val directEndpoints = buildDirectEndpoints(target, ProtocolConstants.PATH_PEER_UPLOAD)
-        for ((routeVia, url) in directEndpoints) {
+        if (sizeBytes > ProtocolConstants.CHUNK_THRESHOLD_BYTES && readChunk != null) {
+            val chunkedRes = uploadChunkedDirect(
+                transferId = transferId,
+                filename = filename,
+                mime = mime,
+                sizeBytes = sizeBytes,
+                target = target,
+                readChunk = readChunk,
+                onProgress = onProgress,
+                extraHeaders = extraHeaders,
+            )
+            if (chunkedRes != null) {
+                return chunkedRes
+            }
+        }
+
+        val directEndpoints = buildAuthenticatedEndpoints(target, ProtocolConstants.PATH_PEER_UPLOAD, isJson = false)
+        for (ep in directEndpoints) {
             if (cancelRequested.get() || itemSkipRequested.get()) break
-            val client = if (routeVia == ProtocolConstants.VIA_DIRECT_TAILSCALE) fallbackClient else lanClient
             val attempt = streamUpload(
-                client = client,
-                url = url,
+                client = ep.client,
+                url = ep.url,
                 transferId = transferId,
                 filename = filename,
                 mime = mime,
                 targetId = target.deviceId,
                 sizeBytes = sizeBytes,
-                via = routeVia,
+                via = ep.via,
                 openStream = openStream,
                 onProgress = onProgress,
                 extraHeaders = extraHeaders,
             )
             if (attempt.isSuccess) {
                 result = attempt
-                chosenVia = routeVia
-                recordActiveRouteFromSend(target, routeVia)
+                chosenVia = ep.via
+                recordActiveRouteFromSend(target, ep.via)
                 break
             } else {
-                val errMsg = attempt.exceptionOrNull()?.message.orEmpty()
-                Log.w(TAG, "$routeVia direct failed ($errMsg)")
+                val err = attempt.exceptionOrNull()
+                if (VelaTlsManager.isPinMismatchError(err)) {
+                    Log.e(TAG, "TLS_PIN_MISMATCH for ${target.name} on ${ep.via} — aborting transfer")
+                    return Result.failure<UploadResponse>(SSLPeerUnverifiedException("TLS_PIN_MISMATCH")) to ep.via
+                }
+                val errMsg = err?.message.orEmpty()
+                Log.w(TAG, "${ep.via} direct failed ($errMsg)")
                 result = attempt
                 if (errMsg.contains("HTTP 409")) break
             }
         }
 
+        val pinMismatch = VelaTlsManager.isPinMismatchError(result?.exceptionOrNull())
         val rejectedByReceiver = result?.exceptionOrNull()?.message?.contains("HTTP 409") == true
-        if (!cancelRequested.get() && !itemSkipRequested.get() && !rejectedByReceiver && (result == null || result.isFailure) && config.vaultUploadUrls().isNotEmpty()) {
+        if (!pinMismatch && !cancelRequested.get() && !itemSkipRequested.get() && !rejectedByReceiver && (result == null || result.isFailure) && config.vaultUploadUrls().isNotEmpty()) {
             chosenVia = ProtocolConstants.VIA_HOMESERVER_VAULT
             result = uploadToVault(transferId, filename, mime, target.deviceId, sizeBytes, openStream, onProgress, extraHeaders)
         }
@@ -892,6 +1175,255 @@ class BeamTransferEngine(
             IllegalStateException(if (cancelRequested.get() || itemSkipRequested.get()) "Cancelled" else "Device offline or unreachable"),
         )
         return finalRes to chosenVia
+    }
+
+    /**
+     * Resumable 4 MB chunked transfer for files > 25 MB over strictly pinned HTTPS.
+     * Queries /beam/upload-status, streams 4 MB chunks with SHA-256 verification, handles 409/422,
+     * and automatically fails over between LAN <-> Tailscale on socket errors resuming from exact offset.
+     */
+    private fun uploadChunkedDirect(
+        transferId: String,
+        filename: String,
+        mime: String,
+        sizeBytes: Long,
+        target: DeviceRecord,
+        readChunk: (offset: Long, maxLen: Int) -> ByteArray,
+        onProgress: (Long, Long) -> Unit,
+        extraHeaders: Map<String, String>,
+    ): Pair<Result<UploadResponse>, String>? {
+        val statusEndpoints = buildAuthenticatedEndpoints(
+            target = target,
+            path = "${ProtocolConstants.PATH_UPLOAD_STATUS}?transferId=${NetworkUtils.encodeHeaderValue(transferId)}",
+            isJson = true,
+        )
+        val chunkEndpoints = buildAuthenticatedEndpoints(
+            target = target,
+            path = ProtocolConstants.PATH_UPLOAD_CHUNK,
+            isJson = false,
+        )
+        if (chunkEndpoints.isEmpty() || statusEndpoints.size != chunkEndpoints.size) return null
+
+        val token = authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
+        val encodedName = NetworkUtils.encodeHeaderValue(filename)
+        val backoffsMs = longArrayOf(350L, 800L, 1500L, 2500L, 3500L, 5000L)
+
+        var routeIdx = 0
+        var offset = 0L
+        var needStatusSync = true
+        var consecutiveNetErrors = 0
+        var hashRetries = 0
+        var lastVia = chunkEndpoints[0].via
+
+        while (!cancelRequested.get() && !itemSkipRequested.get()) {
+            val statusEp = statusEndpoints[routeIdx]
+            val chunkEp = chunkEndpoints[routeIdx]
+            lastVia = chunkEp.via
+
+            if (needStatusSync) {
+                val statusResult = runCatching {
+                    val req = addAuthHeaders(Request.Builder().url(statusEp.url).get(), token)
+                        .header(ProtocolConstants.HEADER_TRANSFER_ID, transferId)
+                        .build()
+                    val call = statusEp.client.newCall(req)
+                    activeCall = call
+                    try {
+                        call.execute().use { resp ->
+                            val body = resp.body?.string().orEmpty()
+                            if (resp.code == 404) {
+                                // Peer doesn't implement chunked upload; fall back cleanly only on legacy 404 at offset 0
+                                return@use null to 404
+                            }
+                            if (!resp.isSuccessful) {
+                                throw IllegalStateException("HTTP ${resp.code}: $body")
+                            }
+                            val parsed = runCatching { json.decodeFromString<UploadStatusResponse>(body) }.getOrNull()
+                            val headerBytes = resp.header(ProtocolConstants.HEADER_RECEIVED_BYTES)?.toLongOrNull()
+                            val synced = parsed ?: UploadStatusResponse(
+                                ok = true,
+                                transferId = transferId,
+                                receivedBytes = headerBytes ?: 0L,
+                                totalSize = sizeBytes,
+                                completed = false,
+                            )
+                            synced to resp.code
+                        }
+                    } finally {
+                        if (activeCall === call) activeCall = null
+                    }
+                }
+                val err = statusResult.exceptionOrNull()
+                if (err != null) {
+                    if (VelaTlsManager.isPinMismatchError(err)) {
+                        return Result.failure<UploadResponse>(SSLPeerUnverifiedException("TLS_PIN_MISMATCH")) to lastVia
+                    }
+                    consecutiveNetErrors++
+                    if (consecutiveNetErrors > backoffsMs.size || cancelRequested.get() || itemSkipRequested.get()) {
+                        return Result.failure<UploadResponse>(wrapPinError(err)) to lastVia
+                    }
+                    Log.w(TAG, "Chunk status probe failed on ${statusEp.via} (${err.message}); rotating route & retrying")
+                    runCatching { Thread.sleep(backoffsMs[(consecutiveNetErrors - 1).coerceAtMost(backoffsMs.lastIndex)]) }
+                    routeIdx = (routeIdx + 1) % chunkEndpoints.size
+                    continue
+                }
+                val (status, code) = statusResult.getOrNull()!!
+                if (code == 404 && offset == 0L) {
+                    return null
+                }
+                if (status != null) {
+                    if (status.completed) {
+                        onProgress(sizeBytes, sizeBytes)
+                        recordActiveRouteFromSend(target, chunkEp.via)
+                        return Result.success(
+                            UploadResponse(
+                                ok = true,
+                                transferId = transferId,
+                                filename = filename,
+                                savedPath = "",
+                                sizeBytes = sizeBytes,
+                                via = chunkEp.via,
+                            ),
+                        ) to chunkEp.via
+                    }
+                    offset = status.receivedBytes.coerceIn(0L, sizeBytes)
+                    onProgress(offset, sizeBytes)
+                }
+                needStatusSync = false
+            }
+
+            if (offset >= sizeBytes) {
+                needStatusSync = true
+                continue
+            }
+
+            val chunkLen = minOf(ProtocolConstants.CHUNK_SIZE_BYTES.toLong(), sizeBytes - offset).toInt()
+            val chunkBytes = try {
+                readChunk(offset, chunkLen)
+            } catch (readErr: Exception) {
+                return Result.failure<UploadResponse>(readErr) to lastVia
+            }
+            if (chunkBytes.isEmpty()) {
+                return Result.failure<UploadResponse>(IllegalStateException("Unexpected EOF at offset $offset")) to lastVia
+            }
+            val chunkSha = NetworkUtils.sha256HexBytes(chunkBytes)
+
+            val chunkAttempt = runCatching {
+                val body = object : RequestBody() {
+                    override fun contentType(): MediaType? = "application/octet-stream".toMediaTypeOrNull()
+                    override fun contentLength(): Long = chunkBytes.size.toLong()
+                    override fun writeTo(sink: BufferedSink) {
+                        var pos = 0
+                        val step = 65_536
+                        while (pos < chunkBytes.size) {
+                            if (cancelRequested.get() || itemSkipRequested.get()) {
+                                throw java.io.IOException("Transfer cancelled")
+                            }
+                            val n = minOf(step, chunkBytes.size - pos)
+                            sink.write(chunkBytes, pos, n)
+                            pos += n
+                            onProgress(offset + pos, sizeBytes)
+                        }
+                        sink.flush()
+                    }
+                }
+                val reqBuilder = addAuthHeaders(Request.Builder().url(chunkEp.url), token)
+                    .header(ProtocolConstants.HEADER_TRANSFER_ID, transferId)
+                    .header(ProtocolConstants.HEADER_FILE_NAME, encodedName)
+                    .header(ProtocolConstants.HEADER_FILENAME, encodedName)
+                    .header(ProtocolConstants.HEADER_TARGET_ID, target.deviceId)
+                    .header(ProtocolConstants.HEADER_MIME_TYPE, mime)
+                    .header(ProtocolConstants.HEADER_MIME, mime)
+                    .header(ProtocolConstants.HEADER_TOTAL_SIZE, sizeBytes.toString())
+                    .header(ProtocolConstants.HEADER_CHUNK_OFFSET, offset.toString())
+                    .header(ProtocolConstants.HEADER_CHUNK_LENGTH, chunkBytes.size.toString())
+                    .header(ProtocolConstants.HEADER_CHUNK_SHA256, chunkSha)
+                for ((k, v) in extraHeaders) reqBuilder.header(k, v)
+
+                val call = chunkEp.client.newCall(reqBuilder.post(body).build())
+                activeCall = call
+                try {
+                    call.execute().use { resp ->
+                        val respBody = resp.body?.string().orEmpty()
+                        val parsed = runCatching { json.decodeFromString<UploadChunkResponse>(respBody) }.getOrNull()
+                        resp.code to parsed
+                    }
+                } finally {
+                    if (activeCall === call) activeCall = null
+                }
+            }
+
+            val netErr = chunkAttempt.exceptionOrNull()
+            if (netErr != null) {
+                if (VelaTlsManager.isPinMismatchError(netErr)) {
+                    return Result.failure<UploadResponse>(SSLPeerUnverifiedException("TLS_PIN_MISMATCH")) to lastVia
+                }
+                if (cancelRequested.get() || itemSkipRequested.get()) {
+                    return Result.failure<UploadResponse>(IllegalStateException("Cancelled")) to lastVia
+                }
+                consecutiveNetErrors++
+                if (consecutiveNetErrors > backoffsMs.size) {
+                    return Result.failure<UploadResponse>(wrapPinError(netErr)) to lastVia
+                }
+                Log.w(TAG, "Chunk post failed at offset=$offset on ${chunkEp.via} (${netErr.message}); failing over & syncing status")
+                runCatching { Thread.sleep(backoffsMs[(consecutiveNetErrors - 1).coerceAtMost(backoffsMs.lastIndex)]) }
+                routeIdx = (routeIdx + 1) % chunkEndpoints.size
+                needStatusSync = true
+                continue
+            }
+
+            val (httpCode, parsedResp) = chunkAttempt.getOrNull()!!
+            when (val decision = decideChunkResponse(httpCode, parsedResp, offset, chunkBytes.size, sizeBytes)) {
+                is ChunkStepDecision.Complete -> {
+                    consecutiveNetErrors = 0
+                    hashRetries = 0
+                    onProgress(sizeBytes, sizeBytes)
+                    recordActiveRouteFromSend(target, chunkEp.via)
+                    val r = decision.response
+                    return Result.success(
+                        UploadResponse(
+                            ok = true,
+                            transferId = transferId,
+                            filename = r.filename.ifBlank { filename },
+                            savedPath = r.savedPath,
+                            savedFolder = r.savedFolder,
+                            autoOpened = r.autoOpened,
+                            sizeBytes = r.sizeBytes.takeIf { it > 0L } ?: sizeBytes,
+                            via = chunkEp.via,
+                        ),
+                    ) to chunkEp.via
+                }
+                is ChunkStepDecision.Continue -> {
+                    consecutiveNetErrors = 0
+                    hashRetries = 0
+                    offset = decision.nextOffset
+                    onProgress(offset, sizeBytes)
+                    recordActiveRouteFromSend(target, chunkEp.via)
+                }
+                is ChunkStepDecision.RetrySameChunk -> {
+                    offset = decision.syncedOffset
+                    onProgress(offset, sizeBytes)
+                    if (httpCode == 422) {
+                        hashRetries++
+                        if (hashRetries > 4) {
+                            return Result.failure<UploadResponse>(IllegalStateException("Repeated chunk SHA-256 mismatch")) to lastVia
+                        }
+                    }
+                }
+                is ChunkStepDecision.FailHard -> {
+                    return Result.failure<UploadResponse>(IllegalStateException(decision.error)) to lastVia
+                }
+                is ChunkStepDecision.FailTransient -> {
+                    consecutiveNetErrors++
+                    if (consecutiveNetErrors > backoffsMs.size) {
+                        return Result.failure<UploadResponse>(IllegalStateException(decision.error)) to lastVia
+                    }
+                    runCatching { Thread.sleep(backoffsMs[(consecutiveNetErrors - 1).coerceAtMost(backoffsMs.lastIndex)]) }
+                    routeIdx = (routeIdx + 1) % chunkEndpoints.size
+                    needStatusSync = true
+                }
+            }
+        }
+        return Result.failure<UploadResponse>(IllegalStateException("Cancelled")) to lastVia
     }
 
     fun broadcastPassiveClipboard(text: String, hash: String): List<String> {
@@ -928,20 +1460,23 @@ class BeamTransferEngine(
         val syncedNames = mutableListOf<String>()
         for (peer in pairedTargets) {
             val token = authTokenFor(peer.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
-            val endpoints = buildDirectEndpoints(peer, ProtocolConstants.PATH_PEER_CLIPBOARD)
-            for ((routeVia, url) in endpoints) {
-                val ok = runCatching {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
-                        .header(ProtocolConstants.HEADER_TOKEN, token)
+            val endpoints = buildAuthenticatedEndpoints(peer, ProtocolConstants.PATH_PEER_CLIPBOARD, isJson = true)
+            for (ep in endpoints) {
+                val res = runCatching {
+                    val req = addAuthHeaders(Request.Builder().url(ep.url), token)
                         .post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                         .build()
-                    val client = if (routeVia == ProtocolConstants.VIA_DIRECT_TAILSCALE) tailscaleJsonClient else lanJsonClient
-                    client.newCall(req).execute().use { it.isSuccessful }
-                }.getOrDefault(false)
-                if (ok) {
-                    recordActiveRouteFromSend(peer, routeVia)
+                    ep.client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                        true
+                    }
+                }
+                if (VelaTlsManager.isPinMismatchError(res.exceptionOrNull())) {
+                    Log.e(TAG, "TLS_PIN_MISMATCH during passive clipboard sync to ${peer.name}")
+                    break
+                }
+                if (res.getOrDefault(false)) {
+                    recordActiveRouteFromSend(peer, ep.via)
                     syncedNames += peer.name
                     break
                 }
@@ -959,28 +1494,56 @@ class BeamTransferEngine(
         }
         for (peer in pairedTargets) {
             val token = authTokenFor(peer.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
-            val endpoints = buildDirectEndpoints(peer, ProtocolConstants.PATH_PEER_CLIPBOARD_IMAGE)
-            for ((routeVia, url) in endpoints) {
-                val ok = runCatching {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
-                        .header(ProtocolConstants.HEADER_TOKEN, token)
+            val endpoints = buildAuthenticatedEndpoints(peer, ProtocolConstants.PATH_PEER_CLIPBOARD_IMAGE, isJson = false)
+            for (ep in endpoints) {
+                val res = runCatching {
+                    val req = addAuthHeaders(Request.Builder().url(ep.url), token)
                         .header(ProtocolConstants.HEADER_MIME, mime)
+                        .header(ProtocolConstants.HEADER_MIME_TYPE, mime)
                         .header(ProtocolConstants.HEADER_CLIP_HASH, hash)
                         .post(bytes.toRequestBody(mediaType))
                         .build()
-                    val client = if (routeVia == ProtocolConstants.VIA_DIRECT_TAILSCALE) fallbackClient else lanClient
-                    client.newCall(req).execute().use { it.isSuccessful }
-                }.getOrDefault(false)
-                if (ok) {
-                    recordActiveRouteFromSend(peer, routeVia)
+                    ep.client.newCall(req).execute().use { it.isSuccessful }
+                }
+                if (VelaTlsManager.isPinMismatchError(res.exceptionOrNull())) {
+                    Log.e(TAG, "TLS_PIN_MISMATCH during passive clipboard image sync to ${peer.name}")
+                    break
+                }
+                if (res.getOrDefault(false)) {
+                    recordActiveRouteFromSend(peer, ep.via)
                     syncedNames += peer.name
                     break
                 }
             }
         }
         return syncedNames
+    }
+
+    suspend fun postJsonToAuthenticatedPeer(
+        target: DeviceRecord,
+        path: String,
+        bodyJson: String,
+        token: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val endpoints = buildAuthenticatedEndpoints(target, path, isJson = true)
+        var lastErr: Throwable = IllegalStateException("Peer unreachable")
+        for (ep in endpoints) {
+            val res = runCatching {
+                val req = addAuthHeaders(Request.Builder().url(ep.url), token)
+                    .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                    .build()
+                ep.client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                }
+            }
+            if (res.isSuccess) return@withContext Result.success(Unit)
+            val err = res.exceptionOrNull() ?: lastErr
+            if (VelaTlsManager.isPinMismatchError(err)) {
+                return@withContext Result.failure(SSLPeerUnverifiedException("TLS_PIN_MISMATCH"))
+            }
+            lastErr = err
+        }
+        Result.failure(lastErr)
     }
 
     suspend fun postJsonToPeer(
@@ -1033,7 +1596,8 @@ class BeamTransferEngine(
         var ok = false
         var err: String? = null
 
-        val directCandidates = buildDirectEndpoints(target, ProtocolConstants.PATH_PEER_CLIPBOARD)
+        val directCandidates = buildAuthenticatedEndpoints(target, ProtocolConstants.PATH_PEER_CLIPBOARD, isJson = true)
+        var pinMismatch = false
         if (directCandidates.isNotEmpty() || (!target.isAlwaysOn && target.online)) {
             val payload = json.encodeToString(
                 PeerClipboardRequest(
@@ -1046,28 +1610,32 @@ class BeamTransferEngine(
                 )
             )
             val token = authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
-            for ((routeVia, url) in directCandidates) {
+            for (ep in directCandidates) {
                 val res = runCatching {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
-                        .header(ProtocolConstants.HEADER_TOKEN, token)
+                    val req = addAuthHeaders(Request.Builder().url(ep.url), token)
                         .post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                         .build()
-                    val client = if (routeVia == ProtocolConstants.VIA_DIRECT_TAILSCALE) tailscaleJsonClient else lanJsonClient
-                    client.newCall(req).execute().use { it.isSuccessful }
+                    ep.client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                        true
+                    }
+                }
+                if (VelaTlsManager.isPinMismatchError(res.exceptionOrNull())) {
+                    pinMismatch = true
+                    err = "TLS_PIN_MISMATCH"
+                    break
                 }
                 if (res.getOrDefault(false)) {
-                    via = routeVia
+                    via = ep.via
                     ok = true
-                    recordActiveRouteFromSend(target, routeVia)
+                    recordActiveRouteFromSend(target, ep.via)
                     break
                 } else {
                     err = res.exceptionOrNull()?.message
                 }
             }
 
-            if (!ok) {
+            if (!ok && !pinMismatch) {
                 val wsMsg = WsBeamClipboardMessage(
                     transferId = transferId,
                     fromId = config.deviceId,
@@ -1081,7 +1649,7 @@ class BeamTransferEngine(
             }
         }
 
-        if (!ok && config.vaultUploadUrls().isNotEmpty()) {
+        if (!ok && !pinMismatch && config.vaultUploadUrls().isNotEmpty()) {
             val name = "clipboard_${System.currentTimeMillis()}.txt"
             val bytes = text.toByteArray(Charsets.UTF_8)
             val vaultRes = uploadToVault(
@@ -1133,17 +1701,20 @@ class BeamTransferEngine(
 
     private fun executeFileTransfer(
         filename: String,
+        relPath: String? = null,
         mime: String,
         kind: String,
         sizeBytes: Long,
         thumbBase64: String?,
         target: DeviceRecord,
         openStream: () -> InputStream,
+        readChunk: ((offset: Long, maxLen: Int) -> ByteArray)? = null,
     ): Result<UploadResponse> {
         val transferId = UUID.randomUUID().toString()
         val isLargeSingle = sizeBytes >= 2L * 1024L * 1024L
         val startedAt = System.currentTimeMillis()
         cancelRequested.set(false)
+        itemSkipRequested.set(false)
         remoteBatchCancelled.set(false)
         activeBatchId = transferId
         activeItemTransferId = transferId
@@ -1249,6 +1820,11 @@ class BeamTransferEngine(
             }
         }
 
+        val singleExtraHeaders = buildMap {
+            relPath?.takeIf { it.isNotBlank() }?.let {
+                put(ProtocolConstants.HEADER_REL_PATH, NetworkUtils.encodeRelativePathHeader(it))
+            }
+        }
         val (finalRes, chosenVia) = try {
             uploadSingleEntryDirectOrVault(
                 transferId = transferId,
@@ -1257,7 +1833,9 @@ class BeamTransferEngine(
                 sizeBytes = sizeBytes,
                 target = target,
                 openStream = openStream,
+                readChunk = readChunk,
                 onProgress = reportProgress,
+                extraHeaders = singleExtraHeaders,
             )
         } finally {
             activeCall = null
@@ -1270,7 +1848,7 @@ class BeamTransferEngine(
             }
         }
 
-        val wasCancelled = cancelRequested.getAndSet(false)
+        val wasCancelled = cancelRequested.getAndSet(false) || itemSkipRequested.getAndSet(false)
         val wasRemoteCancelled = remoteBatchCancelled.getAndSet(false)
         if (wasCancelled && !wasRemoteCancelled) {
             runCatching {
@@ -1442,14 +2020,15 @@ class BeamTransferEngine(
             onProgress = onProgress,
             isCancelled = { cancelRequested.get() || itemSkipRequested.get() },
         )
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header(ProtocolConstants.HEADER_TOKEN, authTokenFor(targetId, via))
+        val token = authTokenFor(targetId, via)
+        val encodedName = NetworkUtils.encodeHeaderValue(filename)
+        val reqBuilder = addAuthHeaders(Request.Builder().url(url), token)
             .header(ProtocolConstants.HEADER_TRANSFER_ID, transferId)
-            .header(ProtocolConstants.HEADER_FILENAME, NetworkUtils.encodeHeaderValue(filename))
-            .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
+            .header(ProtocolConstants.HEADER_FILENAME, encodedName)
+            .header(ProtocolConstants.HEADER_FILE_NAME, encodedName)
             .header(ProtocolConstants.HEADER_TARGET_ID, targetId)
             .header(ProtocolConstants.HEADER_MIME, mime)
+            .header(ProtocolConstants.HEADER_MIME_TYPE, mime)
         for ((k, v) in extraHeaders) {
             reqBuilder.header(k, v)
         }
@@ -1531,6 +2110,40 @@ class BeamTransferEngine(
             return msg.contains("timeout") || msg.contains("timed out")
         }
 
+        /**
+         * Maps raw network/HTTP/TLS errors into concise, human-readable status suffixes
+         * for compact Celestial Liquid Island outgoing failure pills (e.g. "401", "TLS mismatch",
+         * "timeout", "unreachable").
+         */
+        fun formatConciseFailureReason(rawError: String?): String {
+            val raw = rawError?.trim().orEmpty()
+            if (raw.isEmpty()) return ""
+            val lower = raw.lowercase()
+            return when {
+                lower.contains("tls_pin_mismatch") || lower.contains("pin_mismatch") || lower.contains("pin mismatch") -> "TLS mismatch"
+                lower.contains("tls_required") || lower.contains("http 426") -> "TLS required"
+                lower.contains("http 401") || lower.contains("unauthorized") || lower.contains("not paired") -> "401"
+                lower.contains("http 403") -> "403"
+                lower.contains("http 413") -> "too large"
+                lower.contains("http 422") || lower.contains("hash_mismatch") -> "checksum error"
+                lower.contains("timeout") || lower.contains("timed out") -> "timeout"
+                lower.contains("refused") || lower.contains("unreachable") || lower.contains("offline") ||
+                    lower.contains("failed to connect") || lower.contains("no route") ||
+                    lower.contains("unknownhost") || lower.contains("econnrefused") || lower.contains("ehostunreach") -> "unreachable"
+                lower.contains("reset") || lower.contains("broken pipe") || lower.contains("unexpected eof") ||
+                    lower.contains("connection closed") -> "disconnected"
+                lower.contains("ssl") || lower.contains("handshake") || lower.contains("certificate") -> "TLS error"
+                else -> {
+                    val httpCode = Regex("http\\s+(\\d{3})", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.getOrNull(1)
+                    if (httpCode != null) {
+                        httpCode
+                    } else {
+                        raw.substringBefore('{').substringBefore('\n').trim().trimEnd(':').take(24)
+                    }
+                }
+            }
+        }
+
         fun orderPeerHosts(
             lanIp: String,
             tailscaleIp: String,
@@ -1581,6 +2194,140 @@ class BeamTransferEngine(
             val tid = payload.transferId?.takeIf { it.isNotBlank() }
             val transferMatch = tid != null && (tid == activeTransferId || tid == activeBatchId)
             return batchMatch || transferMatch
+        }
+
+        data class FolderWalkItem(
+            val uri: Uri,
+            val filename: String,
+            val relPath: String,
+            val mime: String,
+            val sizeBytes: Long,
+        )
+
+        sealed interface ChunkStepDecision {
+            data class Continue(val nextOffset: Long) : ChunkStepDecision
+            data class Complete(val response: UploadChunkResponse) : ChunkStepDecision
+            data class RetrySameChunk(val syncedOffset: Long) : ChunkStepDecision
+            data class FailHard(val error: String) : ChunkStepDecision
+            data class FailTransient(val error: String) : ChunkStepDecision
+        }
+
+        fun decideChunkResponse(
+            httpCode: Int,
+            resp: UploadChunkResponse?,
+            requestedOffset: Long,
+            sentLength: Int,
+            totalSize: Long,
+        ): ChunkStepDecision = when {
+            httpCode in 200..299 -> {
+                val r = resp ?: UploadChunkResponse(
+                    ok = true,
+                    receivedBytes = (requestedOffset + sentLength).coerceAtMost(totalSize),
+                    totalSize = totalSize,
+                    completed = (requestedOffset + sentLength) >= totalSize,
+                )
+                if (r.completed || r.receivedBytes >= totalSize) {
+                    ChunkStepDecision.Complete(r)
+                } else {
+                    val next = if (r.receivedBytes > requestedOffset) r.receivedBytes else (requestedOffset + sentLength)
+                    ChunkStepDecision.Continue(next.coerceIn(0L, totalSize))
+                }
+            }
+            httpCode == 409 && resp?.error == "offset_mismatch" ->
+                ChunkStepDecision.RetrySameChunk(resp.receivedBytes.coerceIn(0L, totalSize))
+            httpCode == 409 ->
+                ChunkStepDecision.FailHard("HTTP 409: ${resp?.error ?: "cancelled"}")
+            httpCode == 422 ->
+                ChunkStepDecision.RetrySameChunk((resp?.receivedBytes ?: requestedOffset).coerceIn(0L, totalSize))
+            httpCode == 400 || httpCode == 401 || httpCode == 403 || httpCode == 413 ->
+                ChunkStepDecision.FailHard("HTTP $httpCode: ${resp?.error ?: "rejected"}")
+            else ->
+                ChunkStepDecision.FailTransient("HTTP $httpCode: ${resp?.error ?: "server error"}")
+        }
+
+        /**
+         * Recursively walks an Android SAF OpenDocumentTree URI using native DocumentsContract
+         * (zero external DocumentFile dependency, 100% Scoped Storage safe).
+         */
+        fun walkSafFolderTree(
+            resolver: ContentResolver,
+            treeUri: Uri,
+            maxDepth: Int = 20,
+            maxFiles: Int = 500,
+        ): Pair<String, List<FolderWalkItem>> {
+            val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+                ?: return "Folder" to emptyList()
+            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+            var rootName = "Folder"
+            runCatching {
+                resolver.query(
+                    rootDocUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val n = c.getString(0)
+                        if (!n.isNullOrBlank()) rootName = NetworkUtils.sanitizeFilename(n)
+                    }
+                }
+            }
+
+            val items = mutableListOf<FolderWalkItem>()
+            fun walkDir(parentDocId: String, relPrefix: String, depth: Int) {
+                if (depth > maxDepth || items.size >= maxFiles) return
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                )
+                val dirs = mutableListOf<Pair<String, String>>()
+                val files = mutableListOf<FolderWalkItem>()
+                runCatching {
+                    resolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                        val idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                        val nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                        while (c.moveToNext()) {
+                            val docId = if (idCol >= 0) c.getString(idCol).orEmpty() else continue
+                            if (docId.isBlank()) continue
+                            val rawName = if (nameCol >= 0) c.getString(nameCol).orEmpty() else ""
+                            val safeName = NetworkUtils.sanitizeFilename(rawName.ifBlank { "file" })
+                            val rawMime = if (mimeCol >= 0) c.getString(mimeCol).orEmpty() else ""
+                            val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                            if (rawMime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                dirs += docId to "$relPrefix/$safeName"
+                            } else {
+                                val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                val resolvedMime = rawMime.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                                    ?: NetworkUtils.guessMimeFromName(safeName)
+                                files += FolderWalkItem(
+                                    uri = fileUri,
+                                    filename = safeName,
+                                    relPath = "$relPrefix/$safeName",
+                                    mime = resolvedMime,
+                                    sizeBytes = size,
+                                )
+                            }
+                        }
+                    }
+                }
+                for (f in files.sortedBy { it.filename.lowercase() }) {
+                    if (items.size >= maxFiles) return
+                    items += f
+                }
+                for ((subId, subRel) in dirs.sortedBy { it.second.lowercase() }) {
+                    if (items.size >= maxFiles) return
+                    walkDir(subId, subRel, depth + 1)
+                }
+            }
+
+            walkDir(treeDocId, rootName, depth = 0)
+            return rootName to items
         }
     }
 }

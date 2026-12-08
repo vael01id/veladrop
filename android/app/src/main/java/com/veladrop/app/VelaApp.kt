@@ -26,6 +26,7 @@ import com.veladrop.app.net.LocalHttpReceiver
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPeerDescriptor
 import com.veladrop.app.net.ProximityLockEvent
+import com.veladrop.app.net.VelaTlsManager
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.protocol.PairRequestPayload
 import com.veladrop.app.protocol.PairRespondPayload
@@ -68,6 +69,8 @@ class VelaApp : Application() {
         private set
     lateinit var repository: VelaRepository
         private set
+    lateinit var tlsManager: VelaTlsManager
+        private set
     lateinit var haptics: VelaHaptics
         private set
     lateinit var wsClient: VelaWsClient
@@ -87,6 +90,7 @@ class VelaApp : Application() {
         super.onCreate()
         config = VelaConfig(this)
         repository = VelaRepository(this, config)
+        tlsManager = VelaTlsManager.create(this, config.deviceId)
         haptics = VelaHaptics(this)
 
         wsClient = VelaWsClient(
@@ -111,6 +115,7 @@ class VelaApp : Application() {
             context = this,
             config = config,
             scope = appScope,
+            certFingerprintProvider = { tlsManager.certFingerprint },
             onPeersChanged = { peers ->
                 repository.updateDiscoveredPeers(peers)
             },
@@ -120,6 +125,7 @@ class VelaApp : Application() {
             context = this,
             config = config,
             repo = repository,
+            tlsManager = tlsManager,
             scope = appScope,
             onClipboardText = { id, fromId, fromName, text, passive, hash ->
                 handleIncomingClipboard(id, fromId, fromName, text, ProtocolConstants.VIA_DIRECT_LAN, passive, hash)
@@ -388,6 +394,8 @@ class VelaApp : Application() {
                     lanIp = resolvedLan,
                     tailscaleIp = resolvedTs,
                     httpPort = payload.fromHttpPort,
+                    httpsPort = payload.resolvedHttpsPort(),
+                    certFingerprint = VelaTlsManager.normalizeFingerprint(payload.resolvedCertFingerprint()),
                     accentColor = payload.accentColor,
                 )
             )
@@ -402,6 +410,8 @@ class VelaApp : Application() {
                     fromLanIp = NetworkUtils.detectLanIp(),
                     fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
                     fromHttpPort = config.httpPort,
+                    httpsPort = config.httpsPort,
+                    certFingerprint = tlsManager.certFingerprint,
                     accentColor = config.accentColor,
                     accepted = true,
                 )
@@ -428,6 +438,8 @@ class VelaApp : Application() {
                 peerLanIp = payload.fromLanIp,
                 peerTailscaleIp = payload.fromTailscaleIp,
                 peerHttpPort = payload.fromHttpPort,
+                peerHttpsPort = payload.resolvedHttpsPort(),
+                peerCertFingerprint = VelaTlsManager.normalizeFingerprint(payload.resolvedCertFingerprint()),
                 accentColor = payload.accentColor,
                 code = payload.code,
                 secret = payload.secret,
@@ -448,6 +460,10 @@ class VelaApp : Application() {
             val resolvedTs = payload.fromTailscaleIp
                 .takeIf { it.isNotBlank() }
                 ?: cur.peerTailscaleIp
+            val resolvedHttps = payload.resolvedHttpsPort().takeIf { it > 0 } ?: cur.peerHttpsPort
+            val resolvedFp = VelaTlsManager.normalizeFingerprint(
+                payload.resolvedCertFingerprint().ifBlank { cur.peerCertFingerprint },
+            )
             repository.addPairedPeer(
                 PairedDeviceRecord(
                     deviceId = payload.fromId,
@@ -457,6 +473,8 @@ class VelaApp : Application() {
                     lanIp = resolvedLan,
                     tailscaleIp = resolvedTs,
                     httpPort = payload.fromHttpPort,
+                    httpsPort = resolvedHttps,
+                    certFingerprint = resolvedFp,
                     accentColor = payload.accentColor,
                 )
             )
@@ -509,6 +527,8 @@ class VelaApp : Application() {
                 peerLanIp = peer.lanIp,
                 peerTailscaleIp = peer.tailscaleIp,
                 peerHttpPort = peer.httpPort,
+                peerHttpsPort = peer.httpsPort,
+                peerCertFingerprint = VelaTlsManager.normalizeFingerprint(peer.certFingerprint),
                 accentColor = peer.accentColor,
                 code = code,
                 secret = secret,
@@ -524,6 +544,8 @@ class VelaApp : Application() {
                 fromLanIp = NetworkUtils.detectLanIp(),
                 fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
                 fromHttpPort = config.httpPort,
+                httpsPort = config.httpsPort,
+                certFingerprint = tlsManager.certFingerprint,
                 accentColor = config.accentColor,
                 code = code,
                 secret = secret,
@@ -623,6 +645,8 @@ class VelaApp : Application() {
                         lanIp = if (isTs) "" else host,
                         tailscaleIp = if (isTs) host else "",
                         httpPort = resolvedPort,
+                        httpsPort = health.httpsPort,
+                        certFingerprint = VelaTlsManager.normalizeFingerprint(health.certFingerprint),
                         rttMs = rttMs,
                         route = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN,
                     )
@@ -643,6 +667,8 @@ class VelaApp : Application() {
                 lanIp = if (isTs) "" else host,
                 tailscaleIp = if (isTs) host else "",
                 httpPort = resolvedPort,
+                httpsPort = health.httpsPort,
+                certFingerprint = VelaTlsManager.normalizeFingerprint(health.certFingerprint),
                 rttMs = rttMs,
                 route = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN,
             )
@@ -753,6 +779,8 @@ class VelaApp : Application() {
                     lanIp = cur.peerLanIp,
                     tailscaleIp = cur.peerTailscaleIp,
                     httpPort = cur.peerHttpPort,
+                    httpsPort = cur.peerHttpsPort,
+                    certFingerprint = VelaTlsManager.normalizeFingerprint(cur.peerCertFingerprint),
                     accentColor = cur.accentColor,
                 )
             )
@@ -772,6 +800,8 @@ class VelaApp : Application() {
                 fromLanIp = NetworkUtils.detectLanIp(),
                 fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
                 fromHttpPort = config.httpPort,
+                httpsPort = config.httpsPort,
+                certFingerprint = tlsManager.certFingerprint,
                 accentColor = config.accentColor,
                 accepted = accepted,
             )
@@ -802,6 +832,7 @@ class VelaApp : Application() {
                 extraHeaders = mapOf(
                     ProtocolConstants.HEADER_SENDER_ID to config.deviceId,
                     ProtocolConstants.HEADER_TOKEN to existing.sharedSecret,
+                    "Authorization" to "Bearer ${existing.sharedSecret}",
                 ),
                 preferTailscale = existing.lanIp.isBlank(),
             )
@@ -953,6 +984,24 @@ class VelaApp : Application() {
         if (uris.isEmpty()) return
         activeSendJob = appScope.launch {
             transferEngine.sendBatchUris(uris, target)
+            clearOutgoingSoon()
+        }
+    }
+
+    fun beamFolderTree(treeUri: Uri, target: DeviceRecord) {
+        activeSendJob = appScope.launch(Dispatchers.IO) {
+            val (folderName, items) = BeamTransferEngine.walkSafFolderTree(contentResolver, treeUri)
+            if (items.isEmpty()) {
+                showToast("Folder \"$folderName\" is empty")
+                return@launch
+            }
+            val label = if (items.size == 1) {
+                "Sending $folderName (1 file) to ${target.name}…"
+            } else {
+                "Sending $folderName (${items.size} files) to ${target.name}…"
+            }
+            showToast(label)
+            transferEngine.sendBatchFolderItems(items, target)
             clearOutgoingSoon()
         }
     }

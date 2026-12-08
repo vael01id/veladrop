@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val app: VelaApp get() = application as VelaApp
     private var pendingPickTarget: DeviceRecord? = null
+    private var pendingFolderTarget: DeviceRecord? = null
     private var resumeTick by mutableIntStateOf(0)
     private var activityResumed = false
     private var nfcWriteTarget by mutableStateOf<DeviceRecord?>(null)
@@ -70,6 +71,15 @@ class MainActivity : ComponentActivity() {
             app.beamUris(uris, target)
             val label = if (uris.size == 1) "Sending to ${target.name}…" else "Sending ${uris.size} files to ${target.name}…"
             app.showToast(label)
+        }
+    }
+
+    private val folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
+        val target = pendingFolderTarget ?: app.repository.resolveActiveTarget()
+        pendingFolderTarget = null
+        if (treeUri != null && target != null) {
+            app.haptics.suctionThud()
+            app.beamFolderTree(treeUri, target)
         }
     }
 
@@ -237,6 +247,10 @@ class MainActivity : ComponentActivity() {
                     onPickFileFor = { target ->
                         pendingPickTarget = target
                         filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onPickFolderFor = { target ->
+                        pendingFolderTarget = target
+                        folderPickerLauncher.launch(null)
                     },
                     onOpenQuickSheet = {
                         startActivity(Intent(this, QuickBeamSheetActivity::class.java))
