@@ -1,0 +1,342 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import type { DesktopStateSnapshot, InteractiveRect, VelaApi } from './shared/ipc';
+
+const NATIVE_DROP_TTL_MS = 3000;
+
+let pendingNativeDropPaths: string[] = [];
+let pendingNativeDropTs = 0;
+
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function fireAndForget(cmd: string, args?: Record<string, unknown>): void {
+  if (!isTauriRuntime()) return;
+  void invoke(cmd, args).catch(() => {
+    // Ignore teardown / race errors on fire-and-forget UI signals
+  });
+}
+
+function basenameFromPath(fullPath: string): string {
+  const clean = fullPath.replace(/[\\/]+$/, '');
+  const parts = clean.split(/[\\/]/);
+  return parts[parts.length - 1] || 'file';
+}
+
+function buildSyntheticFileStubs(paths: string[]): File[] {
+  return paths.map((p) => {
+    const file = new File([], basenameFromPath(p), { type: '' });
+    try {
+      Object.defineProperty(file, 'path', { value: p, configurable: true });
+    } catch {
+      // Non-fatal if engine freezes File
+    }
+    return file;
+  });
+}
+
+function dispatchSyntheticDragEvent(
+  target: EventTarget,
+  type: 'dragenter' | 'dragover' | 'dragleave' | 'drop',
+  clientX: number,
+  clientY: number,
+  files: File[]
+): void {
+  const ev = new DragEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX,
+    clientY,
+  });
+  const dtShim = {
+    types: ['Files'],
+    files,
+    items: files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f })),
+    dropEffect: 'copy' as DataTransfer['dropEffect'],
+    effectAllowed: 'all' as DataTransfer['effectAllowed'],
+    getData: () => '',
+    setData: () => {},
+    clearData: () => {},
+  };
+  try {
+    Object.defineProperty(ev, 'dataTransfer', {
+      value: dtShim,
+      configurable: true,
+    });
+  } catch {
+    // Fallback if browser denies overriding dataTransfer
+  }
+  target.dispatchEvent(ev);
+}
+
+function resolveDragTarget(clientX: number, clientY: number, isDrop: boolean): EventTarget {
+  const hit = document.elementFromPoint(clientX, clientY);
+  if (hit) {
+    if (isDrop) {
+      // Ensure overlay drops always reach .celestial-drop-stage even if cursor hits an unclickable gap
+      const stage = document.querySelector('.celestial-drop-stage');
+      if (stage && !stage.contains(hit) && window.location.hash.includes('overlay')) {
+        return stage;
+      }
+    }
+    return hit;
+  }
+  return (
+    document.querySelector('.celestial-drop-stage') ||
+    document.querySelector('.pop-dropzone') ||
+    document.body ||
+    window
+  );
+}
+
+function installNativeDragDropBridge(): void {
+  if (!isTauriRuntime()) return;
+
+  let lastHoverTarget: EventTarget | null = null;
+  let activePaths: string[] = [];
+
+  try {
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        const dpr = Math.max(1, window.devicePixelRatio || 1);
+
+        if (payload.type === 'enter') {
+          activePaths = Array.isArray(payload.paths) ? payload.paths : [];
+          const clientX = Math.round(payload.position.x / dpr);
+          const clientY = Math.round(payload.position.y / dpr);
+          const target = resolveDragTarget(clientX, clientY, false);
+          const stubs = buildSyntheticFileStubs(activePaths);
+          lastHoverTarget = target;
+          dispatchSyntheticDragEvent(target, 'dragenter', clientX, clientY, stubs);
+          dispatchSyntheticDragEvent(target, 'dragover', clientX, clientY, stubs);
+          return;
+        }
+
+        if (payload.type === 'over') {
+          const clientX = Math.round(payload.position.x / dpr);
+          const clientY = Math.round(payload.position.y / dpr);
+          const target = resolveDragTarget(clientX, clientY, false);
+          const stubs = buildSyntheticFileStubs(activePaths);
+          if (target !== lastHoverTarget) {
+            const prev = lastHoverTarget;
+            lastHoverTarget = target;
+            // Dispatch enter BEFORE leave (standard DOM order) so window dragDepth never hits 0 mid-drag
+            dispatchSyntheticDragEvent(target, 'dragenter', clientX, clientY, stubs);
+            if (prev) {
+              dispatchSyntheticDragEvent(prev, 'dragleave', clientX, clientY, stubs);
+            }
+          }
+          dispatchSyntheticDragEvent(target, 'dragover', clientX, clientY, stubs);
+          return;
+        }
+
+        if (payload.type === 'leave') {
+          const prev = lastHoverTarget || document.body || window;
+          lastHoverTarget = null;
+          activePaths = [];
+          dispatchSyntheticDragEvent(prev, 'dragleave', 0, 0, []);
+          return;
+        }
+
+        if (payload.type === 'drop') {
+          const droppedPaths = Array.isArray(payload.paths) ? payload.paths.filter(Boolean) : [];
+          const clientX = Math.round(payload.position.x / dpr);
+          const clientY = Math.round(payload.position.y / dpr);
+          lastHoverTarget = null;
+          activePaths = [];
+
+          if (droppedPaths.length > 0) {
+            pendingNativeDropPaths = [...droppedPaths];
+            pendingNativeDropTs = Date.now();
+          }
+
+          const target = resolveDragTarget(clientX, clientY, true);
+          const stubs = buildSyntheticFileStubs(droppedPaths);
+          dispatchSyntheticDragEvent(target, 'drop', clientX, clientY, stubs);
+        }
+      })
+      .catch(() => {
+        // Non-fatal if webview closes during mount
+      });
+  } catch {
+    // Non-fatal outside Tauri runtime
+  }
+}
+
+const api: VelaApi = {
+  getState: () => invoke<DesktopStateSnapshot>('vela_get_state'),
+
+  onState: (cb: (state: DesktopStateSnapshot) => void) => {
+    if (!isTauriRuntime()) return () => {};
+    let active = true;
+    let unlisten: UnlistenFn | null = null;
+    void listen<DesktopStateSnapshot>('vela:state', (event) => {
+      if (active && event.payload) {
+        cb(event.payload);
+      }
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+    };
+  },
+
+  setOverlayIgnoreMouse: (ignore: boolean) => {
+    fireAndForget('vela_overlay_ignore_mouse', { ignore });
+  },
+
+  setInteractiveRects: (rects: InteractiveRect[]) => {
+    fireAndForget('vela_set_interactive_rects', { rects });
+  },
+
+  confirmFileDrag: () => fireAndForget('vela_confirm_file_drag'),
+  closePortal: () => fireAndForget('vela_close_portal'),
+  openPortal: () => fireAndForget('vela_open_portal'),
+
+  beginIncomingClose: (transferId?: string) =>
+    fireAndForget('vela_begin_incoming_close', { transferId: transferId ?? null }),
+
+  dismissCapsule: (transferId?: string) =>
+    fireAndForget('vela_dismiss_capsule', { transferId: transferId ?? null }),
+
+  notifyPortalDrop: () => fireAndForget('vela_portal_drop'),
+
+  sendFiles: (targetId: string, filePaths: string[]) =>
+    invoke('vela_send_files', { targetId, filePaths }),
+
+  pickAndSendFiles: (targetId: string) =>
+    invoke('vela_pick_and_send_files', { targetId }),
+
+  pickAndSendFolder: (targetId: string) =>
+    invoke('vela_pick_and_send_folder', { targetId }),
+
+  skipIncomingBatchItem: (batchId: string, transferId: string) =>
+    invoke('vela_skip_incoming_batch_item', { batchId, transferId }),
+
+  cancelIncomingBatch: (batchId: string) =>
+    invoke('vela_cancel_incoming_batch', { batchId }),
+
+  cancelIncomingSingle: (transferId: string) =>
+    invoke('vela_cancel_incoming_single', { transferId }),
+
+  skipOutgoingBatchItem: (batchId?: string, transferId?: string) =>
+    invoke('vela_skip_outgoing_batch_item', {
+      batchId: batchId ?? null,
+      transferId: transferId ?? null,
+    }),
+
+  cancelOutgoingBatch: (batchId?: string) =>
+    invoke('vela_cancel_outgoing_batch', { batchId: batchId ?? null }),
+
+  cancelOutgoingSingle: (transferId?: string) =>
+    invoke('vela_cancel_outgoing_single', { transferId: transferId ?? null }),
+
+  sendClipboard: (targetId: string, customText?: string) =>
+    invoke('vela_send_clipboard', { targetId, customText: customText ?? null }),
+
+  requestPair: (deviceId: string) =>
+    invoke('vela_request_pair', { deviceId }),
+
+  pairByIp: (rawAddress: string) =>
+    invoke('vela_pair_by_ip', { rawAddress }),
+
+  respondPair: (requestId: string, accepted: boolean) =>
+    invoke('vela_respond_pair', { requestId, accepted }),
+
+  unpairDevice: (deviceId: string) =>
+    invoke('vela_unpair_device', { deviceId }),
+
+  setActiveTarget: (deviceId: string) =>
+    invoke('vela_set_active_target', { deviceId }),
+
+  refreshDiscovery: () => fireAndForget('vela_refresh_discovery'),
+
+  setAutoClipboardSync: (enabled: boolean) =>
+    invoke('vela_set_auto_clipboard_sync', { enabled }),
+
+  setAutoOpenReceived: (enabled: boolean) =>
+    invoke('vela_set_auto_open_received', { enabled }),
+
+  setSortByCategory: (enabled: boolean) =>
+    invoke('vela_set_sort_by_category', { enabled }),
+
+  setBleProximityEnabled: (enabled: boolean) =>
+    invoke('vela_set_ble_proximity_enabled', { enabled }),
+
+  setStartOnLogin: (enabled: boolean) =>
+    invoke('vela_set_start_on_login', { enabled }),
+
+  getClipboardPreview: () => invoke('vela_get_clipboard_preview'),
+
+  copyFile: (savedPath: string) => invoke('vela_copy_file', { savedPath }),
+
+  copyItem: (payload) => invoke('vela_copy_item', { payload }),
+
+  openPath: (savedPath: string) => invoke('vela_open_path', { savedPath }),
+
+  openExternalUrl: (url: string) => invoke('vela_open_external_url', { url }),
+
+  revealInFolder: (savedPath: string) => invoke('vela_reveal_in_folder', { savedPath }),
+
+  openDropFolder: () => invoke('vela_open_drop_folder'),
+
+  startWebDrop: () => invoke('vela_start_web_drop'),
+  stopWebDrop: () => invoke('vela_stop_web_drop'),
+  pickWebDropFiles: () => invoke('vela_pick_web_drop_files'),
+
+  removeWebDropFile: (fileId: string) =>
+    invoke('vela_remove_web_drop_file', { fileId }),
+
+  setGuestMode: (enabled: boolean) =>
+    invoke('vela_set_guest_mode', { enabled }),
+
+  respondGuestRequest: (requestId: string, accepted: boolean) =>
+    invoke('vela_respond_guest_request', { requestId, accepted }),
+
+  pickAndSendGuestFile: (deviceId: string) =>
+    invoke('vela_pick_and_send_guest_file', { deviceId }),
+
+  startDrag: (savedPath: string) =>
+    fireAndForget('vela_start_drag', { savedPath }),
+
+  getFilePaths: (files: File[]) => {
+    if (
+      pendingNativeDropPaths.length > 0 &&
+      Date.now() - pendingNativeDropTs <= NATIVE_DROP_TTL_MS
+    ) {
+      const consumed = [...pendingNativeDropPaths];
+      pendingNativeDropPaths = [];
+      pendingNativeDropTs = 0;
+      return consumed;
+    }
+
+    const out: string[] = [];
+    for (const file of files) {
+      const p = (file as File & { path?: string }).path;
+      if (p) out.push(p);
+    }
+    return out;
+  },
+
+  hidePopover: () => fireAndForget('vela_hide_popover'),
+};
+
+if (typeof window !== 'undefined' && !window.vela) {
+  window.vela = api;
+  installNativeDragDropBridge();
+}

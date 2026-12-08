@@ -28,6 +28,7 @@ import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcProximityManager
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.service.VelaService
+import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.screens.VelaHomeScreen
 import com.veladrop.app.ui.screens.PermissionStatusItem
 import com.veladrop.app.ui.theme.VelaTheme
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private var pendingFolderTarget: DeviceRecord? = null
     private var pendingGuestTarget: DeviceRecord? = null
     private var resumeTick by mutableIntStateOf(0)
+    private var activityStopped by mutableStateOf(false)
     private var activityResumed = false
     private var nfcWriteTarget by mutableStateOf<DeviceRecord?>(null)
     private var nfcWriteStatus by mutableStateOf<String?>(null)
@@ -147,9 +149,13 @@ class MainActivity : ComponentActivity() {
                     VelaRepository.sortNearbyUnpairedDevices(allDevices, app.config.deviceId)
                 }
 
-                LaunchedEffect(refreshCounter, resumeTick) {
-                    val clip = app.readClipboardText()
-                    quickItems = app.repository.loadQuickBeamItems(clip, app.config.dropDirPath)
+                LaunchedEffect(activityStopped, refreshCounter, resumeTick) {
+                    if (activityStopped) {
+                        quickItems = emptyList()
+                    } else {
+                        val clip = app.readClipboardText()
+                        quickItems = app.repository.loadQuickBeamItems(clip, app.config.dropDirPath)
+                    }
                 }
 
                 val perms = remember(resumeTick) { buildPermissionStatuses() }
@@ -364,8 +370,14 @@ class MainActivity : ComponentActivity() {
         handleDeepLinkIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        activityStopped = false
+    }
+
     override fun onResume() {
         super.onResume()
+        activityStopped = false
         activityResumed = true
         app.repository.setMainActivityVisible(true)
         resumeTick++
@@ -380,6 +392,12 @@ class MainActivity : ComponentActivity() {
         NfcProximityManager.disableReaderMode(this)
         app.repository.setMainActivityVisible(false)
         super.onPause()
+    }
+
+    override fun onStop() {
+        activityStopped = true
+        ThumbMemoryCache.clear()
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

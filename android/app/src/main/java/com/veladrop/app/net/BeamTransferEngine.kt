@@ -252,34 +252,36 @@ class BeamTransferEngine(
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    private val fallbackClient = OkHttpClient.Builder()
-        .connectionPool(sharedPool)
-        .retryOnConnectionFailure(true)
+    private val fallbackClient = lanClient.newBuilder()
         .connectTimeout(TAILSCALE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .writeTimeout(0, TimeUnit.MILLISECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private val lanJsonClient = OkHttpClient.Builder()
-        .connectionPool(sharedPool)
+    private val lanJsonClient = lanClient.newBuilder()
+        .retryOnConnectionFailure(false)
         .connectTimeout(LAN_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(1500, TimeUnit.MILLISECONDS)
         .callTimeout(1800, TimeUnit.MILLISECONDS)
         .build()
 
-    private val tailscaleJsonClient = OkHttpClient.Builder()
-        .connectionPool(sharedPool)
+    private val tailscaleJsonClient = lanClient.newBuilder()
+        .retryOnConnectionFailure(false)
         .connectTimeout(TAILSCALE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(TAILSCALE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .callTimeout(5500, TimeUnit.MILLISECONDS)
         .build()
 
-    private val probeClient = OkHttpClient.Builder()
-        .connectionPool(sharedPool)
+    private val probeClient = lanClient.newBuilder()
+        .retryOnConnectionFailure(false)
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(2500, TimeUnit.MILLISECONDS)
         .callTimeout(2800, TimeUnit.MILLISECONDS)
         .build()
+
+    fun trimIdleMemory() {
+        runCatching { sharedPool.evictAll() }
+    }
 
     suspend fun probePeerHealth(
         host: String,

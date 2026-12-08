@@ -84,10 +84,16 @@ import kotlin.math.abs
 import kotlin.math.pow
 
 object ThumbMemoryCache {
-    private val cache = object : LruCache<String, Bitmap>(24) {}
+    private val cache = object : LruCache<String, Bitmap>(2048) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bmp: Bitmap) {
         cache.put(key, bmp)
+    }
+    fun clear() {
+        cache.evictAll()
     }
 }
 
@@ -107,7 +113,7 @@ fun rememberMediaThumbnail(uri: Uri?, kind: String): Bitmap? {
         }
         value = withContext(Dispatchers.IO) {
             runCatching {
-                context.contentResolver.loadThumbnail(uri, Size(240, 240), null)
+                context.contentResolver.loadThumbnail(uri, Size(168, 168), null)
             }.getOrNull()?.also { ThumbMemoryCache.put(uri.toString(), it) }
         }
     }

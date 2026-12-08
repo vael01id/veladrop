@@ -1,0 +1,272 @@
+import type {
+  DeviceRecord,
+  PairedDeviceRecord,
+  PendingGuestRequest,
+  PendingPairRequest,
+  TransferKind,
+  TransferVia,
+  WebDropSessionSnapshot,
+} from '../../../shared/protocol';
+
+export * from '../../../shared/protocol';
+
+export type PeerRoute = 'lan' | 'tailscale' | 'vault' | 'offline';
+
+export interface EnrichedDevice extends DeviceRecord {
+  route: PeerRoute;
+  probeRttMs: number | null;
+}
+
+export interface InteractiveRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface IncomingCapsuleState {
+  transferId: string;
+  fromId: string;
+  fromName: string;
+  kind: TransferKind;
+  filename: string;
+  mime: string;
+  sizeBytes: number;
+  receivedBytes: number;
+  pct: number;
+  via: TransferVia;
+  thumbBase64?: string;
+  savedPath?: string;
+  savedFolder?: string;
+  textPreview?: string;
+  fullText?: string;
+  status: 'receiving' | 'complete' | 'error';
+  error?: string;
+  startedAt: number;
+  completedAt?: number;
+}
+
+export interface OutgoingTransferState {
+  transferId: string;
+  toId: string;
+  toName: string;
+  kind: TransferKind;
+  filename: string;
+  sizeBytes: number;
+  sentBytes: number;
+  pct: number;
+  via?: TransferVia;
+  status: 'sending' | 'complete' | 'cancelled' | 'error';
+  error?: string;
+  startedAt: number;
+}
+
+export type BatchItemStatus =
+  | 'queued'
+  | 'receiving'
+  | 'peeling'
+  | 'complete'
+  | 'skipped'
+  | 'error'
+  | 'cancelled';
+
+export interface IncomingBatchItemState {
+  index: number;
+  transferId: string;
+  filename: string;
+  mime: string;
+  kind: TransferKind;
+  sizeBytes: number;
+  receivedBytes: number;
+  pct: number;
+  thumbBase64?: string;
+  savedPath?: string;
+  savedFolder?: string;
+  status: BatchItemStatus;
+  error?: string;
+}
+
+export interface IncomingBatchState {
+  batchId: string;
+  fromId: string;
+  fromName: string;
+  via: TransferVia;
+  totalFiles: number;
+  totalBytes: number;
+  receivedBytes: number;
+  pct: number;
+  speedMBps: number;
+  currentIndex: number;
+  completedCount: number;
+  skippedCount?: number;
+  failedCount: number;
+  saveDir: string;
+  status: 'receiving' | 'complete' | 'cancelled' | 'error';
+  items: IncomingBatchItemState[];
+  startedAt: number;
+  completedAt?: number;
+}
+
+export interface OutgoingBatchState {
+  batchId: string;
+  toId: string;
+  toName: string;
+  via?: TransferVia;
+  totalFiles: number;
+  totalBytes: number;
+  sentBytes: number;
+  pct: number;
+  speedMBps: number;
+  currentIndex: number;
+  currentFilename: string;
+  activeItemTransferId?: string;
+  completedCount: number;
+  skippedCount?: number;
+  status: 'sending' | 'complete' | 'cancelled' | 'error';
+  error?: string;
+  startedAt: number;
+  completedAt?: number;
+}
+
+export interface PassiveNotice {
+  id: string;
+  text: string;
+}
+
+export interface TransferHistoryItem {
+  id: string;
+  direction: 'in' | 'out';
+  peerId: string;
+  peerName: string;
+  kind: TransferKind;
+  filename: string;
+  sizeBytes: number;
+  via: TransferVia;
+  savedPath?: string;
+  savedFolder?: string;
+  textPreview?: string;
+  thumbBase64?: string;
+  ok: boolean;
+  error?: string;
+  timestamp: number;
+}
+
+export interface DemoIngestPreview {
+  id: number;
+  label: string;
+  ext: string;
+  isImage: boolean;
+  startX: number;
+  startY: number;
+  previewDataUrl?: string;
+}
+
+export type OverlayMode = 'idle' | 'portal' | 'capsule';
+export type BleProximityStatus = 'available' | 'disabled' | 'unavailable';
+
+export interface DesktopStateSnapshot {
+  connectionState: 'connecting' | 'connected' | 'reconnecting' | 'offline';
+  signalingRoute: 'lan' | 'tailscale' | null;
+  serverRttMs: number | null;
+  discoveryActive: boolean;
+  selfDevice: DeviceRecord;
+  devices: EnrichedDevice[];
+  pairedDeviceIds: string[];
+  activeTargetId: string | null;
+  pendingPairRequest: PendingPairRequest | null;
+  pendingGuestRequest: PendingGuestRequest | null;
+  webDrop: WebDropSessionSnapshot;
+  guestModeExpiresAt: number | null;
+  activeIncoming: IncomingCapsuleState | null;
+  activeIncomingBatch: IncomingBatchState | null;
+  activeOutgoing: OutgoingTransferState | null;
+  activeOutgoingBatch: OutgoingBatchState | null;
+  passiveNotice: PassiveNotice | null;
+  history: TransferHistoryItem[];
+  dropDir: string;
+  autoClipboardSync: boolean;
+  autoOpenReceived: boolean;
+  sortByCategory: boolean;
+  bleProximityEnabled: boolean;
+  startOnLogin: boolean;
+  bleStatus: BleProximityStatus;
+  bleStatusDetail?: string;
+  proximityLockedDeviceId: string | null;
+  overlayMode: OverlayMode;
+  isDarkTheme: boolean;
+  captureBackdrop?: boolean;
+  cursorOverCard: boolean;
+  incomingClosing: boolean;
+  incomingAutoDismissMs: number;
+  demoIngest: DemoIngestPreview | null;
+  demoSwipeX?: number;
+  demoMinimized?: boolean;
+}
+
+export interface VelaApi {
+  getState: () => Promise<DesktopStateSnapshot>;
+  onState: (cb: (state: DesktopStateSnapshot) => void) => () => void;
+  setOverlayIgnoreMouse: (ignore: boolean) => void;
+  setInteractiveRects: (rects: InteractiveRect[]) => void;
+  confirmFileDrag: () => void;
+  closePortal: () => void;
+  openPortal: () => void;
+  beginIncomingClose: (transferId?: string) => void;
+  dismissCapsule: (transferId?: string) => void;
+  notifyPortalDrop: () => void;
+  sendFiles: (targetId: string, filePaths: string[]) => Promise<{ ok: boolean; error?: string }>;
+  pickAndSendFiles: (targetId: string) => Promise<{ ok: boolean; error?: string }>;
+  pickAndSendFolder: (targetId: string) => Promise<{ ok: boolean; error?: string }>;
+  skipIncomingBatchItem: (batchId: string, transferId: string) => Promise<{ ok: boolean }>;
+  cancelIncomingBatch: (batchId: string) => Promise<{ ok: boolean }>;
+  cancelIncomingSingle: (transferId: string) => Promise<{ ok: boolean }>;
+  skipOutgoingBatchItem: (batchId?: string, transferId?: string) => Promise<{ ok: boolean }>;
+  cancelOutgoingBatch: (batchId?: string) => Promise<{ ok: boolean }>;
+  cancelOutgoingSingle: (transferId?: string) => Promise<{ ok: boolean }>;
+  sendClipboard: (targetId: string, customText?: string) => Promise<{ ok: boolean; error?: string }>;
+  requestPair: (deviceId: string) => Promise<{ ok: boolean; code?: string; error?: string }>;
+  pairByIp: (
+    rawAddress: string
+  ) => Promise<{
+    ok: boolean;
+    code?: string;
+    peerName?: string;
+    alreadyPaired?: boolean;
+    message?: string;
+    error?: string;
+  }>;
+  respondPair: (requestId: string, accepted: boolean) => Promise<{ ok: boolean; error?: string }>;
+  unpairDevice: (deviceId: string) => Promise<{ ok: boolean }>;
+  setActiveTarget: (deviceId: string) => Promise<void>;
+  refreshDiscovery: () => void;
+  setAutoClipboardSync: (enabled: boolean) => Promise<boolean>;
+  setAutoOpenReceived: (enabled: boolean) => Promise<boolean>;
+  setSortByCategory: (enabled: boolean) => Promise<boolean>;
+  setBleProximityEnabled: (enabled: boolean) => Promise<boolean>;
+  setStartOnLogin: (enabled: boolean) => Promise<boolean>;
+  getClipboardPreview: () => Promise<string>;
+  copyFile: (savedPath: string) => Promise<boolean>;
+  copyItem: (payload: { kind: TransferKind; savedPath?: string; text?: string }) => Promise<boolean>;
+  openPath: (savedPath: string) => Promise<void>;
+  openExternalUrl: (url: string) => Promise<boolean>;
+  revealInFolder: (savedPath: string) => Promise<void>;
+  openDropFolder: () => Promise<void>;
+  startWebDrop: () => Promise<WebDropSessionSnapshot>;
+  stopWebDrop: () => Promise<WebDropSessionSnapshot>;
+  pickWebDropFiles: () => Promise<WebDropSessionSnapshot>;
+  removeWebDropFile: (fileId: string) => Promise<WebDropSessionSnapshot>;
+  setGuestMode: (enabled: boolean) => Promise<{ active: boolean; expiresAt: number | null }>;
+  respondGuestRequest: (requestId: string, accepted: boolean) => Promise<{ ok: boolean }>;
+  pickAndSendGuestFile: (deviceId: string) => Promise<{ ok: boolean; error?: string }>;
+  startDrag: (savedPath: string) => void;
+  getFilePaths: (files: File[]) => string[];
+  hidePopover: () => void;
+}
+
+export type { PairedDeviceRecord, PendingPairRequest };
+
+declare global {
+  interface Window {
+    vela: VelaApi;
+  }
+}

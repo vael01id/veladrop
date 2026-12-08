@@ -166,6 +166,7 @@ class TopEdgeOverlayController(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var dragRoot: FrameLayout? = null
+    private var dragComposeView: ComposeView? = null
     private var dragLifecycle: OverlayLifecycleOwner? = null
     private val dragBubbleCenters = ConcurrentHashMap<String, Float>()
     private var dragActive by mutableStateOf(false)
@@ -364,11 +365,41 @@ class TopEdgeOverlayController(
 
     private fun canDraw(): Boolean = Settings.canDrawOverlays(app)
 
+    /**
+     * Zero-Compose Idle Drag Catcher:
+     * Mounts ONLY a lightweight native 18dp FrameLayout drag listener while idle (ZERO ComposeView,
+     * ZERO Recomposer, ZERO Skia/RenderThread overlay surface). The Compose portal is lazily attached
+     * on ACTION_DRAG_STARTED and disposed completely when drag collapses back to idle.
+     */
     private fun ensureGlobalDragCatcher() {
         if (!canDraw() || dragRoot != null) return
         runCatching {
             val density = app.resources.displayMetrics.density
+            val container = FrameLayout(app).apply {
+                setOnDragListener { view, event -> handleGlobalDragEvent(view, event) }
+            }
+            val params = buildOverlayLayoutParams(
+                width = WindowManager.LayoutParams.MATCH_PARENT,
+                height = (18 * density).toInt(),
+                touchable = true,
+            )
+            wm.addView(container, params)
+            dragRoot = container
+            Log.i(TAG, "Native zero-Compose top-edge drag catcher attached")
+        }.onFailure {
+            Log.w(TAG, "Failed attaching global drag catcher: ${it.message}")
+        }
+    }
+
+    private fun attachDragComposePortal() {
+        val container = dragRoot ?: return
+        if (dragComposeView != null) return
+        runCatching {
+            val density = app.resources.displayMetrics.density
             val owner = OverlayLifecycleOwner().apply { onCreate() }
+            container.setViewTreeLifecycleOwner(owner)
+            container.setViewTreeSavedStateRegistryOwner(owner)
+            container.setViewTreeViewModelStoreOwner(owner)
             val composeView = ComposeView(app).apply {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
                 setContent {
@@ -404,9 +435,6 @@ class TopEdgeOverlayController(
                                         animationSpec = tween(SEND_VACUUM_TOTAL_MS, easing = LinearEasing),
                                     )
                                 }
-                                // 3-Phase Causal Global Drag-Drop Send:
-                                // 0–70ms Anticipation + 70–520ms Exponential Vacuum + Cosine S-Curve Genie pinch
-                                // 280–980ms Delayed impact uIngest & silk rim sweep + 980–1380ms calm exhale pause
                                 delay(SEND_IMPACT_DELAY_MS)
                                 launch {
                                     impactPull.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
@@ -437,7 +465,6 @@ class TopEdgeOverlayController(
                                 .fillMaxSize()
                                 .onSizeChanged { overlaySize = it },
                         ) {
-                            // Pure floating Celestial Portal Dome + micro-stardust (zero dark rectangular scrim!)
                             TopEdgeSuperPortal(
                                 visible = (dragActive && dragPortalVisible) || dragDropAnim,
                                 devices = peers,
@@ -451,7 +478,6 @@ class TopEdgeOverlayController(
                                 },
                             )
 
-                            // 3-Phase Causal Bezier + Cosine S-Curve Genie ingestion clipped cleanly inside concave arch lip
                             if (dragDropAnim && suctionProgress.value < 0.998f && overlaySize.width > 4) {
                                 val archMetrics = computePortalArchMetrics(
                                     portalHeightPx = PORTAL_CANVAS_HEIGHT_DP * density,
@@ -562,28 +588,38 @@ class TopEdgeOverlayController(
                     }
                 }
             }
-
-            val container = FrameLayout(app).apply {
-                setViewTreeLifecycleOwner(owner)
-                setViewTreeSavedStateRegistryOwner(owner)
-                setViewTreeViewModelStoreOwner(owner)
-                addView(composeView)
-                setOnDragListener { view, event -> handleGlobalDragEvent(view, event) }
-            }
-
-            val params = buildOverlayLayoutParams(
-                width = WindowManager.LayoutParams.MATCH_PARENT,
-                height = (18 * density).toInt(),
-                touchable = true,
-            )
-            wm.addView(container, params)
+            container.addView(composeView)
             owner.onResume()
-            dragRoot = container
+            dragComposeView = composeView
             dragLifecycle = owner
-            Log.i(TAG, "Global top-edge drag catcher attached")
         }.onFailure {
-            Log.w(TAG, "Failed attaching global drag overlay: ${it.message}")
+            Log.w(TAG, "Failed attaching lazy drag Compose portal: ${it.message}")
         }
+    }
+
+    private fun detachDragComposePortal() {
+        dragDropThumb = null
+        dragBubbleCenters.clear()
+        dragComposeView?.let { v ->
+            runCatching { v.disposeComposition() }
+        }
+        dragRoot?.let { root ->
+            runCatching { root.removeAllViews() }
+            runCatching { root.setViewTreeLifecycleOwner(null) }
+            runCatching { root.setViewTreeSavedStateRegistryOwner(null) }
+            runCatching { root.setViewTreeViewModelStoreOwner(null) }
+        }
+        dragLifecycle?.onDestroy()
+        dragComposeView = null
+        dragLifecycle = null
+    }
+
+    private fun disposeComposeOverlay(view: ComposeView?, lifecycle: OverlayLifecycleOwner?) {
+        view?.let { v ->
+            runCatching { v.disposeComposition() }
+            runCatching { wm.removeViewImmediate(v) }
+        }
+        lifecycle?.onDestroy()
     }
 
     private fun handleGlobalDragEvent(view: View, event: DragEvent): Boolean {
@@ -599,6 +635,7 @@ class TopEdgeOverlayController(
                 dragPortalVisible = true
                 dragProximity = 0.22f
                 dragHoveredDeviceId = null
+                attachDragComposePortal()
                 app.haptics.portalPull()
                 val stripPx = (230 * density).toInt()
                 updateDragWindowBounds(
@@ -724,6 +761,7 @@ class TopEdgeOverlayController(
         dragPortalVisible = false
         dragProximity = 0f
         dragHoveredDeviceId = null
+        detachDragComposePortal()
         updateDragWindowBounds(
             width = WindowManager.LayoutParams.MATCH_PARENT,
             height = (18 * density).toInt(),
@@ -1275,15 +1313,13 @@ class TopEdgeOverlayController(
     }
 
     private fun removePerimeterPillOverlay() {
-        perimeterPillView?.let { runCatching { wm.removeViewImmediate(it) } }
-        perimeterPillLifecycle?.onDestroy()
+        disposeComposeOverlay(perimeterPillView, perimeterPillLifecycle)
         perimeterPillView = null
         perimeterPillLifecycle = null
     }
 
     private fun removeIncomingViewOnly() {
-        incomingView?.let { runCatching { wm.removeViewImmediate(it) } }
-        incomingLifecycle?.onDestroy()
+        disposeComposeOverlay(incomingView, incomingLifecycle)
         incomingView = null
         incomingLifecycle = null
     }
@@ -1427,15 +1463,13 @@ class TopEdgeOverlayController(
     }
 
     private fun removeOutgoingPerimeterPillOverlay() {
-        outgoingPerimeterPillView?.let { runCatching { wm.removeViewImmediate(it) } }
-        outgoingPerimeterPillLifecycle?.onDestroy()
+        disposeComposeOverlay(outgoingPerimeterPillView, outgoingPerimeterPillLifecycle)
         outgoingPerimeterPillView = null
         outgoingPerimeterPillLifecycle = null
     }
 
     private fun removeOutgoingBatchViewOnly() {
-        outgoingBatchView?.let { runCatching { wm.removeViewImmediate(it) } }
-        outgoingBatchLifecycle?.onDestroy()
+        disposeComposeOverlay(outgoingBatchView, outgoingBatchLifecycle)
         outgoingBatchView = null
         outgoingBatchLifecycle = null
     }
@@ -1636,17 +1670,15 @@ class TopEdgeOverlayController(
     }
 
     private fun removeProximityNearbyPill() {
-        proximityPillView?.let { runCatching { wm.removeViewImmediate(it) } }
-        proximityPillLifecycle?.onDestroy()
+        disposeComposeOverlay(proximityPillView, proximityPillLifecycle)
         proximityPillView = null
         proximityPillLifecycle = null
     }
 
     private fun removeDragOverlay() {
+        detachDragComposePortal()
         dragRoot?.let { runCatching { wm.removeViewImmediate(it) } }
-        dragLifecycle?.onDestroy()
         dragRoot = null
-        dragLifecycle = null
     }
 
     private fun removeEdgeBeamHandle() {
@@ -1891,8 +1923,7 @@ class TopEdgeOverlayController(
     }
 
     private fun removePairOverlay() {
-        pairView?.let { runCatching { wm.removeViewImmediate(it) } }
-        pairLifecycle?.onDestroy()
+        disposeComposeOverlay(pairView, pairLifecycle)
         pairView = null
         pairLifecycle = null
     }
@@ -2019,15 +2050,13 @@ class TopEdgeOverlayController(
     }
 
     private fun removeGuestOverlay() {
-        guestView?.let { runCatching { wm.removeViewImmediate(it) } }
-        guestLifecycle?.onDestroy()
+        disposeComposeOverlay(guestView, guestLifecycle)
         guestView = null
         guestLifecycle = null
     }
 
     private fun removePassiveClipPill() {
-        clipPillView?.let { runCatching { wm.removeViewImmediate(it) } }
-        clipPillLifecycle?.onDestroy()
+        disposeComposeOverlay(clipPillView, clipPillLifecycle)
         clipPillView = null
         clipPillLifecycle = null
     }

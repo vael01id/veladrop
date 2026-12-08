@@ -4,6 +4,10 @@ dist/
 dist-electron/
 release/
 desktop/release/
+desktop-tauri/node_modules/
+desktop-tauri/dist/
+desktop-tauri/src-tauri/target/
+desktop-tauri/src-tauri/gen/schemas/
 android/app/build/
 android/build/
 android/.kotlin/

@@ -4,7 +4,7 @@
 
 ## Branding & Arsitektur
 - **Nama app**: **Vela** (`veladrop`, `com.veladrop.desktop`, `com.veladrop.android`)
-- Arsitektur bersih: monorepo P2P murni (`shared/`, `desktop/` + `native/VelaWin32.cs`, `android/`, `server/` opsional).
+- Arsitektur bersih: monorepo P2P murni (`shared/`, `desktop-tauri/` Pure Rust Tauri v2 + native Win32/WinRT BLE, `desktop/` Electron legacy fallback, `android/`, `server/` opsional).
 
 ---
 
@@ -40,6 +40,13 @@
 - [x] Rename resmi seluruh codebase, package ID (`com.veladrop.*`), wire headers (`X-Vela-*`), ikon, & tray ke **Vela** (`veladrop`).
 - [x] Upgrade transport LAN/Tailscale ke **ECDSA P-256 self-signed TLS + strict certificate pinning** (`httpsPort = httpPort + 10`, SHA-256 leaf fingerprint, `/auth/cert` smooth upgrade, `426 Upgrade Required` guard, zero plaintext downgrade).
 - [x] Packaging & GitHub Releases: GitHub Actions workflow (`release.yml`), installer Windows (`Vela-Setup-*.exe` NSIS + Portable) + signed Android APK + `SHA256SUMS.txt`.
+
+---
+
+## Milestone 3.5 — v2.0.0-rc1 Ultra-Slim Native Architecture (Completed)
+- [x] **Pure Rust Tauri v2 Desktop (`desktop-tauri/`)**: Migrasi penuh runtime Windows dari Electron ke Rust + Tauri v2 (`axum`, `tokio-rustls`, `rcgen`, native Win32/WinRT BLE tanpa `vela-win32.exe` terpisah), 100% kompatibel `%APPDATA%\Vela\` & TLS cert pinning tanpa re-pairing, 100% visual/shader parity, lazy-destroy popover, idle WebGL2 context release, ukuran installer NSIS turun dari `84.45 MB` ke `~2.57 MB` (`-97%`).
+- [x] **Android Ultra-Slim R8 & Zero-Compose Idle Catcher**: Aktivasi `isMinifyEnabled` + `isShrinkResources` dengan proguard keep rules lengkap (`app-release.apk` turun dari `41.32 MB` ke `3.18 MB`, `-92%`), Zero-Compose 18dp native idle drag catcher, LRU thumbnail cache terukur, dan unified OkHttp connection pool.
+- [x] **CI/CD v2.0.0-rc1 Cutover**: GitHub Actions `release.yml` diperbarui ke Tauri v2 Rust + Android R8, resilient keystore fallback, auto-`--prerelease` untuk tag pre-release, dan `SHA256SUMS.txt`.
 
 ---
 

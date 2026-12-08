@@ -1,6 +1,5 @@
 package com.veladrop.app.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -283,10 +282,7 @@ fun IncomingAuroraCapsule(
     val thumbBitmap = remember(state.thumbBase64, state.savedPath) {
         NetworkUtils.decodeThumbBase64(state.thumbBase64)?.asImageBitmap()
             ?: state.savedPath?.takeIf { state.mime.startsWith("image/") }?.let { path ->
-                runCatching {
-                    val f = File(path)
-                    if (f.exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
-                }.getOrNull()
+                NetworkUtils.decodeSampledBitmap(path, 192)?.asImageBitmap()
             }
     }
 
@@ -1210,10 +1206,7 @@ private fun BatchIslandDeckLayer(
     val thumbBmp = remember(item.thumbBase64, item.savedPath) {
         NetworkUtils.decodeThumbBase64(item.thumbBase64)?.asImageBitmap()
             ?: item.savedPath?.takeIf { item.mime.startsWith("image/") }?.let { path ->
-                runCatching {
-                    val f = File(path)
-                    if (f.exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
-                }.getOrNull()
+                NetworkUtils.decodeSampledBitmap(path, 192)?.asImageBitmap()
             }
     }
 

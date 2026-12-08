@@ -1,0 +1,538 @@
+use crate::core::VelaCore;
+use crate::mime::is_image_mime;
+use crate::protocol::*;
+use crate::tls::sha256_hex;
+use crate::win32_native;
+use std::path::Path;
+use std::sync::Arc;
+use tauri::State;
+use tauri_plugin_dialog::DialogExt;
+
+#[tauri::command]
+pub fn vela_get_state(core: State<'_, Arc<VelaCore>>) -> DesktopStateSnapshot {
+    core.get_snapshot()
+}
+
+#[tauri::command]
+pub fn vela_overlay_ignore_mouse(core: State<'_, Arc<VelaCore>>, ignore: bool) {
+    core.set_overlay_ignore_mouse(ignore);
+}
+
+#[tauri::command]
+pub fn vela_set_interactive_rects(core: State<'_, Arc<VelaCore>>, rects: Vec<InteractiveRect>) {
+    core.set_interactive_rects(rects);
+}
+
+#[tauri::command]
+pub fn vela_confirm_file_drag(core: State<'_, Arc<VelaCore>>) {
+    core.confirm_file_drag();
+}
+
+#[tauri::command]
+pub fn vela_close_portal(core: State<'_, Arc<VelaCore>>) {
+    core.close_portal();
+}
+
+#[tauri::command]
+pub fn vela_open_portal(core: State<'_, Arc<VelaCore>>) {
+    core.open_portal(false);
+}
+
+#[tauri::command]
+pub fn vela_begin_incoming_close(core: State<'_, Arc<VelaCore>>, transfer_id: Option<String>) {
+    core.begin_incoming_close(transfer_id.as_deref());
+}
+
+#[tauri::command]
+pub fn vela_dismiss_capsule(core: State<'_, Arc<VelaCore>>, transfer_id: Option<String>) {
+    core.dismiss_capsule(transfer_id.as_deref());
+}
+
+#[tauri::command]
+pub fn vela_portal_drop(core: State<'_, Arc<VelaCore>>) {
+    core.notify_portal_drop();
+}
+
+#[tauri::command]
+pub async fn vela_send_files(
+    core: State<'_, Arc<VelaCore>>,
+    target_id: String,
+    file_paths: Vec<String>,
+) -> Result<OkResult, String> {
+    let Some(target) = core.find_device(&target_id) else {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Pair with a nearby device first".to_string()),
+        });
+    };
+    if !target.paired.unwrap_or(false) {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Pair with a nearby device first".to_string()),
+        });
+    }
+    let valid: Vec<String> = file_paths
+        .into_iter()
+        .filter(|p| !p.is_empty() && Path::new(p).exists())
+        .collect();
+    if valid.is_empty() {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("No valid files provided".to_string()),
+        });
+    }
+    Ok(core.sender.send_batch(&target, &valid).await)
+}
+
+#[tauri::command]
+pub async fn vela_pick_and_send_files(
+    app: tauri::AppHandle,
+    core: State<'_, Arc<VelaCore>>,
+    target_id: String,
+) -> Result<OkResult, String> {
+    let Some(target) = core.find_device(&target_id) else {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Pair with a nearby device first".to_string()),
+        });
+    };
+    if !target.paired.unwrap_or(false) {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Pair with a nearby device first".to_string()),
+        });
+    }
+    core.set_dialog_open(true);
+    let title = format!("Send to {}", target.name);
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog().file().set_title(title).blocking_pick_files()
+    })
+    .await
+    .ok()
+    .flatten();
+    core.set_dialog_open(false);
+
+    let Some(paths) = picked else {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Cancelled".to_string()),
+        });
+    };
+    let strings: Vec<String> = paths
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if strings.is_empty() {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Cancelled".to_string()),
+        });
+    }
+    Ok(core.sender.send_batch(&target, &strings).await)
+}
+
+#[tauri::command]
+pub async fn vela_pick_and_send_folder(
+    app: tauri::AppHandle,
+    core: State<'_, Arc<VelaCore>>,
+    target_id: String,
+) -> Result<OkResult, String> {
+    let Some(target) = core.find_device(&target_id) else {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Pair with a nearby device first".to_string()),
+        });
+    };
+    if !target.paired.unwrap_or(false) {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Pair with a nearby device first".to_string()),
+        });
+    }
+    core.set_dialog_open(true);
+    let title = format!("Send folder to {}", target.name);
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog().file().set_title(title).blocking_pick_folders()
+    })
+    .await
+    .ok()
+    .flatten();
+    core.set_dialog_open(false);
+
+    let Some(paths) = picked else {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Cancelled".to_string()),
+        });
+    };
+    let strings: Vec<String> = paths
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if strings.is_empty() {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Cancelled".to_string()),
+        });
+    }
+    Ok(core.sender.send_batch(&target, &strings).await)
+}
+
+#[tauri::command]
+pub fn vela_skip_incoming_batch_item(
+    core: State<'_, Arc<VelaCore>>,
+    batch_id: String,
+    transfer_id: String,
+) -> OkResult {
+    core.skip_incoming_batch_item(&batch_id, &transfer_id, true)
+}
+
+#[tauri::command]
+pub fn vela_cancel_incoming_batch(core: State<'_, Arc<VelaCore>>, batch_id: String) -> OkResult {
+    core.cancel_incoming_batch(&batch_id, true)
+}
+
+#[tauri::command]
+pub fn vela_cancel_incoming_single(
+    core: State<'_, Arc<VelaCore>>,
+    transfer_id: String,
+) -> OkResult {
+    core.cancel_incoming_single(&transfer_id, true)
+}
+
+#[tauri::command]
+pub async fn vela_skip_outgoing_batch_item(
+    core: State<'_, Arc<VelaCore>>,
+    batch_id: Option<String>,
+    transfer_id: Option<String>,
+) -> Result<OkResult, String> {
+    Ok(core
+        .sender
+        .cancel_active_batch_item(batch_id.as_deref(), transfer_id.as_deref())
+        .await)
+}
+
+#[tauri::command]
+pub async fn vela_cancel_outgoing_batch(
+    core: State<'_, Arc<VelaCore>>,
+    batch_id: Option<String>,
+) -> Result<OkResult, String> {
+    Ok(core
+        .sender
+        .cancel_active_outgoing_batch(batch_id.as_deref())
+        .await)
+}
+
+#[tauri::command]
+pub async fn vela_cancel_outgoing_single(
+    core: State<'_, Arc<VelaCore>>,
+    transfer_id: Option<String>,
+) -> Result<OkResult, String> {
+    Ok(core
+        .sender
+        .cancel_active_outgoing_single(transfer_id.as_deref())
+        .await)
+}
+
+#[tauri::command]
+pub async fn vela_send_clipboard(
+    core: State<'_, Arc<VelaCore>>,
+    target_id: String,
+    custom_text: Option<String>,
+) -> Result<OkResult, String> {
+    let Some(target) = core.find_device(&target_id) else {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Pair with a nearby device first".to_string()),
+        });
+    };
+    if !target.paired.unwrap_or(false) {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Pair with a nearby device first".to_string()),
+        });
+    }
+    let text = custom_text.unwrap_or_else(|| win32_native::read_clipboard_text().unwrap_or_default());
+    Ok(core.sender.send_clipboard(&target, &text, false).await)
+}
+
+#[tauri::command]
+pub async fn vela_request_pair(
+    core: State<'_, Arc<VelaCore>>,
+    device_id: String,
+) -> Result<RequestPairResult, String> {
+    Ok(core.request_pair(&device_id).await)
+}
+
+#[tauri::command]
+pub async fn vela_pair_by_ip(
+    core: State<'_, Arc<VelaCore>>,
+    raw_address: String,
+) -> Result<PairByIpResult, String> {
+    Ok(core.pair_by_ip(&raw_address).await)
+}
+
+#[tauri::command]
+pub async fn vela_respond_pair(
+    core: State<'_, Arc<VelaCore>>,
+    request_id: String,
+    accepted: bool,
+) -> Result<OkResult, String> {
+    Ok(core.respond_pair(&request_id, accepted).await)
+}
+
+#[tauri::command]
+pub async fn vela_unpair_device(
+    core: State<'_, Arc<VelaCore>>,
+    device_id: String,
+) -> Result<OkResult, String> {
+    Ok(core.unpair_device(&device_id).await)
+}
+
+#[tauri::command]
+pub fn vela_set_active_target(core: State<'_, Arc<VelaCore>>, device_id: String) {
+    core.set_active_target(&device_id);
+}
+
+#[tauri::command]
+pub fn vela_refresh_discovery(core: State<'_, Arc<VelaCore>>) {
+    core.refresh_discovery();
+}
+
+#[tauri::command]
+pub fn vela_set_auto_clipboard_sync(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_auto_clipboard_sync(enabled)
+}
+
+#[tauri::command]
+pub fn vela_set_auto_open_received(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_auto_open_received(enabled)
+}
+
+#[tauri::command]
+pub fn vela_set_sort_by_category(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_sort_by_category(enabled)
+}
+
+#[tauri::command]
+pub fn vela_set_ble_proximity_enabled(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_ble_proximity_enabled(enabled)
+}
+
+#[tauri::command]
+pub fn vela_set_start_on_login(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_start_on_login(enabled)
+}
+
+#[tauri::command]
+pub fn vela_get_clipboard_preview() -> String {
+    let raw = win32_native::read_clipboard_text().unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > 72 {
+        let prefix: String = trimmed.chars().take(72).collect();
+        format!("{prefix}…")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[tauri::command]
+pub fn vela_copy_file(saved_path: String) -> bool {
+    if saved_path.is_empty() || !Path::new(&saved_path).exists() {
+        return false;
+    }
+    if is_image_mime("", &saved_path) {
+        if win32_native::write_clipboard_image_file(&saved_path) {
+            return true;
+        }
+    }
+    if win32_native::write_clipboard_files(&[saved_path.clone()]) {
+        return true;
+    }
+    win32_native::write_clipboard_text(&saved_path)
+}
+
+#[tauri::command]
+pub fn vela_copy_item(core: State<'_, Arc<VelaCore>>, payload: CopyItemPayload) -> bool {
+    if payload.kind == TransferKind::Clipboard {
+        if let Some(ref text) = payload.text {
+            let hash = sha256_hex(text.as_bytes());
+            {
+                let mut g = core.state.write().unwrap();
+                g.last_incoming_clip_hash = hash.clone();
+                g.last_observed_clip_hash = hash;
+                g.last_incoming_clip_at = now_ms();
+            }
+            return win32_native::write_clipboard_text(text);
+        }
+    }
+    if let Some(ref sp) = payload.saved_path {
+        if !sp.is_empty() && Path::new(sp).exists() {
+            if payload.kind == TransferKind::Image || is_image_mime("", sp) {
+                if win32_native::write_clipboard_image_file(sp) {
+                    return true;
+                }
+            }
+            if win32_native::write_clipboard_files(&[sp.clone()]) {
+                return true;
+            }
+            return win32_native::write_clipboard_text(sp);
+        }
+    }
+    if let Some(ref text) = payload.text {
+        return win32_native::write_clipboard_text(text);
+    }
+    false
+}
+
+#[tauri::command]
+pub fn vela_open_path(saved_path: String) {
+    if !saved_path.is_empty() && Path::new(&saved_path).exists() {
+        let _ = win32_native::open_path(&saved_path);
+    }
+}
+
+#[tauri::command]
+pub fn vela_open_external_url(url: String) -> bool {
+    let Some(safe) = extract_single_handoff_url(&url) else {
+        return false;
+    };
+    win32_native::open_external_url(&safe).is_ok()
+}
+
+#[tauri::command]
+pub fn vela_reveal_in_folder(core: State<'_, Arc<VelaCore>>, saved_path: String) {
+    if !saved_path.is_empty() && Path::new(&saved_path).exists() {
+        let _ = win32_native::reveal_in_folder(&saved_path);
+    } else {
+        let _ = win32_native::open_path(&core.config.drop_dir.to_string_lossy());
+    }
+}
+
+#[tauri::command]
+pub fn vela_open_drop_folder(core: State<'_, Arc<VelaCore>>) {
+    let _ = win32_native::open_path(&core.config.drop_dir.to_string_lossy());
+}
+
+#[tauri::command]
+pub fn vela_start_web_drop(core: State<'_, Arc<VelaCore>>) -> WebDropSessionSnapshot {
+    core.start_web_drop()
+}
+
+#[tauri::command]
+pub fn vela_stop_web_drop(core: State<'_, Arc<VelaCore>>) -> WebDropSessionSnapshot {
+    core.stop_web_drop()
+}
+
+#[tauri::command]
+pub async fn vela_pick_web_drop_files(
+    app: tauri::AppHandle,
+    core: State<'_, Arc<VelaCore>>,
+) -> Result<WebDropSessionSnapshot, String> {
+    core.set_dialog_open(true);
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Share files to Web Drop browser")
+            .blocking_pick_files()
+    })
+    .await
+    .ok()
+    .flatten();
+    core.set_dialog_open(false);
+
+    if let Some(paths) = picked {
+        let strings: Vec<String> = paths
+            .into_iter()
+            .filter_map(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if !strings.is_empty() {
+            core.web_drop.add_shared_files(&strings);
+        }
+    }
+    Ok(core.web_drop_snapshot())
+}
+
+#[tauri::command]
+pub fn vela_remove_web_drop_file(
+    core: State<'_, Arc<VelaCore>>,
+    file_id: String,
+) -> WebDropSessionSnapshot {
+    core.web_drop.remove_shared_file(&file_id);
+    core.web_drop_snapshot()
+}
+
+#[tauri::command]
+pub fn vela_set_guest_mode(core: State<'_, Arc<VelaCore>>, enabled: bool) -> GuestModeResult {
+    core.set_guest_mode(enabled)
+}
+
+#[tauri::command]
+pub fn vela_respond_guest_request(
+    core: State<'_, Arc<VelaCore>>,
+    request_id: String,
+    accepted: bool,
+) -> OkResult {
+    OkResult {
+        ok: core.resolve_pending_guest(accepted, Some(&request_id)),
+        error: None,
+    }
+}
+
+#[tauri::command]
+pub async fn vela_pick_and_send_guest_file(
+    app: tauri::AppHandle,
+    core: State<'_, Arc<VelaCore>>,
+    device_id: String,
+) -> Result<OkResult, String> {
+    let Some(target) = core.find_device(&device_id) else {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Guest device unreachable".to_string()),
+        });
+    };
+    if target.lan_ip.is_empty() && target.tailscale_ip.is_empty() {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Guest device unreachable".to_string()),
+        });
+    }
+    core.set_dialog_open(true);
+    let title = format!("Send Guest file to {}", target.name);
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog().file().set_title(title).blocking_pick_file()
+    })
+    .await
+    .ok()
+    .flatten();
+    core.set_dialog_open(false);
+
+    let Some(file_path) = picked.and_then(|p| p.into_path().ok()) else {
+        return Ok(OkResult {
+            ok: false,
+            error: Some("Cancelled".to_string()),
+        });
+    };
+    Ok(core
+        .sender
+        .send_guest_file(&target, &file_path.to_string_lossy())
+        .await)
+}
+
+#[tauri::command]
+pub fn vela_start_drag(saved_path: String) {
+    if saved_path.is_empty() || !Path::new(&saved_path).exists() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = win32_native::start_file_drag(&saved_path);
+    });
+}
+
+#[tauri::command]
+pub fn vela_hide_popover(core: State<'_, Arc<VelaCore>>) {
+    core.destroy_popover();
+}

@@ -3,6 +3,7 @@ package com.veladrop.app
 import android.app.Application
 import android.app.DownloadManager
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -38,6 +39,7 @@ import com.veladrop.app.protocol.PendingPairRequest
 import com.veladrop.app.protocol.ProtocolConstants
 import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.PassiveClipboardSyncManager
+import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.haptics.VelaHaptics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1353,6 +1355,32 @@ class VelaApp : Application() {
                 startActivity(intent)
             }.onFailure {
                 showToast("No browser available")
+            }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            ThumbMemoryCache.clear()
+            if (::transferEngine.isInitialized) {
+                transferEngine.trimIdleMemory()
+            }
+            appScope.launch(Dispatchers.IO) {
+                pruneStaleDropStageCache()
+            }
+        }
+    }
+
+    private fun pruneStaleDropStageCache() {
+        val cutoff = System.currentTimeMillis() - 5L * 60L * 1000L
+        val stageDir = File(cacheDir, "drop_stage")
+        if (!stageDir.exists()) return
+        runCatching {
+            stageDir.listFiles()?.forEach { child ->
+                if (child.lastModified() < cutoff) {
+                    child.deleteRecursively()
+                }
             }
         }
     }
