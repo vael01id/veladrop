@@ -3,10 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 function resolveWin32Exe(): string {
-  const candidates = [
+  const candidates: string[] = [];
+  if (typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0) {
+    candidates.push(path.join(process.resourcesPath, 'bin', 'vela-win32.exe'));
+  }
+  candidates.push(
     path.resolve(__dirname, '../bin/vela-win32.exe'),
-    path.resolve(process.cwd(), 'bin/vela-win32.exe'),
-  ];
+    path.resolve(process.cwd(), 'bin/vela-win32.exe')
+  );
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }

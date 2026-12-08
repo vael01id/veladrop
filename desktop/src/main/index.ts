@@ -1638,11 +1638,15 @@ class VelaApp {
   }
 
   private getAppIconPath(): string | undefined {
-    const candidates = [
+    const candidates: string[] = [];
+    if (typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0) {
+      candidates.push(path.join(process.resourcesPath, 'assets', 'vela.ico'));
+    }
+    candidates.push(
       path.resolve(__dirname, '../assets/vela.ico'),
       path.resolve(__dirname, '../assets/vela-icon-256.png'),
-      path.resolve(process.cwd(), 'assets/vela.ico'),
-    ];
+      path.resolve(process.cwd(), 'assets/vela.ico')
+    );
     return candidates.find((p) => fs.existsSync(p));
   }
 

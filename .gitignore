@@ -2,6 +2,8 @@
 node_modules/
 dist/
 dist-electron/
+release/
+desktop/release/
 android/app/build/
 android/build/
 android/.kotlin/
@@ -9,6 +11,9 @@ android/.kotlin/
 local.properties
 *.apk
 *.aab
+*.jks
+*.keystore
+keystore.properties
 *.iml
 .idea/
 captures/

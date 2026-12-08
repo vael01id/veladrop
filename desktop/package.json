@@ -8,15 +8,53 @@
   "build": {
     "appId": "com.veladrop.desktop",
     "productName": "Vela",
+    "copyright": "Copyright © 2026 Vela Contributors (GPL-3.0)",
     "icon": "assets/vela.ico",
+    "directories": {
+      "output": "../release/windows"
+    },
     "files": [
       "dist/**",
       "dist-electron/**",
-      "assets/**",
-      "bin/vela-win32.exe"
+      "assets/**"
+    ],
+    "extraResources": [
+      {
+        "from": "bin/vela-win32.exe",
+        "to": "bin/vela-win32.exe"
+      },
+      {
+        "from": "assets/vela.ico",
+        "to": "assets/vela.ico"
+      }
     ],
     "win": {
-      "icon": "assets/vela.ico"
+      "icon": "assets/vela.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Vela",
+      "artifactName": "Vela-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Vela-Portable-${version}.exe"
     }
   },
   "scripts": {
@@ -24,6 +62,7 @@
     "build:renderer": "vite build",
     "build:electron": "node scripts/build-electron.mjs",
     "build": "npm run build:renderer && npm run build:electron",
+    "build:win": "npm run build && electron-builder --win",
     "start": "electron .",
     "dev": "vite"
   },
@@ -37,6 +76,7 @@
     "@types/ws": "^8.5.13",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^34.3.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.24.2",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
