@@ -126,7 +126,7 @@ jobs:
             VER="${TAG#v}"
           else
             VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -n 1)
-            VER="${VER:-2.0.0-rc1}"
+            VER="${VER:-2.0.0}"
           fi
           mkdir -p release/android
           if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
