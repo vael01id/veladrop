@@ -4,7 +4,14 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M12,3 L19,11 L14.5,11 L14.5,20 L9.5,20 L9.5,11 L5,11 Z M4,5 Q12,0.5 20,5 Q12,2.8 4,5 Z" />
+    <!-- Crisp monochrome Vela twin-sail + tapered horizon silhouette (Notification & Quick Settings Tile) -->
+    <group
+        android:scaleX="0.262"
+        android:scaleY="0.262"
+        android:translateX="-1.1"
+        android:translateY="-0.2">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M53.3,31.3 C50.6,41.8 44.5,51.6 34.5,59.0 Q25.6,60.2 18.5,64.0 C24.4,54.8 39.2,43.0 53.3,31.3 Z M58.2,20.6 C70.5,27.5 78.8,41.8 76.5,56.5 Q75.8,60.0 74.4,62.3 Q58.8,57.4 41.5,58.9 C51.8,50.8 58.6,37.8 58.2,20.6 Z M11.8,73.2 Q50.0,50.2 88.2,73.2 Q50.0,60.2 11.8,73.2 Z" />
+    </group>
 </vector>

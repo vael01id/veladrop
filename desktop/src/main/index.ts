@@ -376,6 +376,7 @@ class VelaApp {
   private onNativeThemeUpdated = () => {
     if (this.captureBackdrop) return;
     this.isDarkTheme = nativeTheme.shouldUseDarkColors;
+    this.updateTrayMenu();
     this.broadcastState();
   };
   private dragArmed = false;
@@ -1636,6 +1637,15 @@ class VelaApp {
     return path.resolve(__dirname, 'preload.cjs');
   }
 
+  private getAppIconPath(): string | undefined {
+    const candidates = [
+      path.resolve(__dirname, '../assets/vela.ico'),
+      path.resolve(__dirname, '../assets/vela-icon-256.png'),
+      path.resolve(process.cwd(), 'assets/vela.ico'),
+    ];
+    return candidates.find((p) => fs.existsSync(p));
+  }
+
   private createOverlayWindow(): BrowserWindow {
     if (this.overlayWin && !this.overlayWin.isDestroyed()) {
       return this.overlayWin;
@@ -1648,6 +1658,7 @@ class VelaApp {
       height: OVERLAY_HEIGHT,
       x,
       y,
+      icon: this.getAppIconPath(),
       transparent: true,
       frame: false,
       alwaysOnTop: true,
@@ -1714,6 +1725,7 @@ class VelaApp {
     const win = new BrowserWindow({
       width: POPOVER_WIDTH,
       height: POPOVER_HEIGHT,
+      icon: this.getAppIconPath(),
       transparent: true,
       frame: false,
       alwaysOnTop: true,

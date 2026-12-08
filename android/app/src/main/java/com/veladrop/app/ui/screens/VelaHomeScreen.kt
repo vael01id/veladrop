@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -87,11 +88,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.veladrop.app.R
 import com.veladrop.app.data.ConnectionStatus
 import com.veladrop.app.data.OutgoingBeamState
 import com.veladrop.app.data.QuickBeamItem
@@ -230,42 +233,52 @@ fun VelaHomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column {
-                            Text(
-                                text = "Vela",
-                                color = palette.textPrimary,
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.5).sp,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_launcher_vela),
+                                contentDescription = "Vela",
+                                modifier = Modifier.size(38.dp),
                             )
-                            Spacer(Modifier.height(3.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable(onClick = onReconnect),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(statusDot),
-                                )
-                                Spacer(Modifier.width(6.dp))
+                            Column {
                                 Text(
-                                    text = buildString {
-                                        append(currentDeviceName)
-                                        append(" · ")
-                                        val onlineCount = pairedPeers.count { it.online }
-                                        when {
-                                            onlineCount > 0 -> append("$onlineCount paired online")
-                                            nearbyPeers.isNotEmpty() -> append("${nearbyPeers.size} nearby to pair")
-                                            localServerRunning -> append("LAN Discovery Active")
-                                            else -> append("Starting…")
-                                        }
-                                    },
-                                    color = palette.textSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    text = "Vela",
+                                    color = palette.textPrimary,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.5).sp,
                                 )
+                                Spacer(Modifier.height(2.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable(onClick = onReconnect),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDot),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = buildString {
+                                            append(currentDeviceName)
+                                            append(" · ")
+                                            val onlineCount = pairedPeers.count { it.online }
+                                            when {
+                                                onlineCount > 0 -> append("$onlineCount paired online")
+                                                nearbyPeers.isNotEmpty() -> append("${nearbyPeers.size} nearby to pair")
+                                                localServerRunning -> append("LAN Discovery Active")
+                                                else -> append("Starting…")
+                                            }
+                                        },
+                                        color = palette.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                             }
                         }
 

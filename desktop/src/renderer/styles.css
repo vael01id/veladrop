@@ -1887,13 +1887,17 @@ body,
 .popover-brand-mark {
   width: 32px;
   height: 32px;
-  border-radius: 11px;
-  background: linear-gradient(145deg, #2563eb 0%, #60a5fa 100%);
-  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  filter: drop-shadow(0 2px 6px rgba(10, 15, 26, 0.28));
+}
+
+.vela-brand-svg {
+  display: block;
+  width: 32px;
+  height: 32px;
 }
 
 .popover-title {

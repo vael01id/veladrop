@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512">
+  <defs>
+    <linearGradient id="vela-foresail" x1="88%" y1="12%" x2="14%" y2="92%">
+      <stop offset="0%" stop-color="#C7E3FF"/>
+      <stop offset="48%" stop-color="#9AC9FD"/>
+      <stop offset="100%" stop-color="#7EB9FB"/>
+    </linearGradient>
+    <linearGradient id="vela-mainsail" x1="45%" y1="0%" x2="55%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#F6F9FE"/>
+      <stop offset="100%" stop-color="#EAF2FE"/>
+    </linearGradient>
+    <linearGradient id="vela-horizon" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="46%" stop-color="#F1F7FF"/>
+      <stop offset="76%" stop-color="#B9DCFE"/>
+      <stop offset="100%" stop-color="#93C5FD"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#vela-foresail)" d="M 53.3,31.3 C 50.6,41.8 44.5,51.6 34.5,59.0 Q 25.6,60.2 18.5,64.0 C 24.4,54.8 39.2,43.0 53.3,31.3 Z"/>
+  <path fill="url(#vela-mainsail)" d="M 58.2,20.6 C 70.5,27.5 78.8,41.8 76.5,56.5 Q 75.8,60.0 74.4,62.3 Q 58.8,57.4 41.5,58.9 C 51.8,50.8 58.6,37.8 58.2,20.6 Z"/>
+  <path fill="url(#vela-horizon)" d="M 11.8,73.2 Q 50.0,51.4 88.2,73.2 Q 50.0,58.9 11.8,73.2 Z"/>
+</svg>

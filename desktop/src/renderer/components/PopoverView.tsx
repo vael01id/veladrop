@@ -16,7 +16,6 @@ import {
   Radar,
   RefreshCw,
   Smartphone,
-  Sparkles,
   Unlink,
   Upload,
   X,
@@ -176,8 +175,48 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
     <div className="popover-shell">
       <header className="popover-header">
         <div className="popover-brand">
-          <div className="popover-brand-mark">
-            <Sparkles size={15} />
+          <div className="popover-brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 100 100" width="32" height="32" className="vela-brand-svg">
+              <defs>
+                <linearGradient id="pop-vela-bg" x1="50%" y1="0%" x2="50%" y2="100%">
+                  <stop offset="0%" stopColor="#1C2842" />
+                  <stop offset="52%" stopColor="#111829" />
+                  <stop offset="100%" stopColor="#0A0F1A" />
+                </linearGradient>
+                <linearGradient id="pop-vela-fore" x1="88%" y1="12%" x2="14%" y2="92%">
+                  <stop offset="0%" stopColor="#C7E3FF" />
+                  <stop offset="48%" stopColor="#9AC9FD" />
+                  <stop offset="100%" stopColor="#7EB9FB" />
+                </linearGradient>
+                <linearGradient id="pop-vela-main" x1="45%" y1="0%" x2="55%" y2="100%">
+                  <stop offset="0%" stopColor="#FFFFFF" />
+                  <stop offset="68%" stopColor="#F6F9FE" />
+                  <stop offset="100%" stopColor="#EAF2FE" />
+                </linearGradient>
+                <linearGradient id="pop-vela-arc" x1="0%" y1="50%" x2="100%" y2="50%">
+                  <stop offset="0%" stopColor="#FFFFFF" />
+                  <stop offset="46%" stopColor="#F1F7FF" />
+                  <stop offset="76%" stopColor="#B9DCFE" />
+                  <stop offset="100%" stopColor="#93C5FD" />
+                </linearGradient>
+              </defs>
+              <path
+                fill="url(#pop-vela-bg)"
+                d="M 50,0 C 83.2,0 100,16.8 100,50 C 100,83.2 83.2,100 50,100 C 16.8,100 0,83.2 0,50 C 0,16.8 16.8,0 50,0 Z"
+              />
+              <path
+                fill="url(#pop-vela-fore)"
+                d="M 53.3,31.3 C 50.6,41.8 44.5,51.6 34.5,59.0 Q 25.6,60.2 18.5,64.0 C 24.4,54.8 39.2,43.0 53.3,31.3 Z"
+              />
+              <path
+                fill="url(#pop-vela-main)"
+                d="M 58.2,20.6 C 70.5,27.5 78.8,41.8 76.5,56.5 Q 75.8,60.0 74.4,62.3 Q 58.8,57.4 41.5,58.9 C 51.8,50.8 58.6,37.8 58.2,20.6 Z"
+              />
+              <path
+                fill="url(#pop-vela-arc)"
+                d="M 11.8,73.2 Q 50.0,51.4 88.2,73.2 Q 50.0,58.9 11.8,73.2 Z"
+              />
+            </svg>
           </div>
           <div>
             <div className="popover-title">Vela</div>
