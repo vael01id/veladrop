@@ -1,3 +1,6 @@
+%global debug_package %{nil}
+%define __strip /bin/true
+
 Name:           veladrop
 Version:        %{_vela_version}
 Release:        1%{?dist}

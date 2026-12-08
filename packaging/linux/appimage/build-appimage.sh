@@ -54,7 +54,6 @@ chmod 755 "${APPDIR}/AppRun"
 
 mkdir -p "$OUT_DIR"
 OUT_AI="${OUT_DIR}/Vela-${VERSION}-linux-${ARCH}.AppImage"
-ARCH="$ARCH" "$APPIMAGETOOL" --appimage-extract-and-run "$APPDIR" "$OUT_AI" 2>/dev/null || \
-  ARCH="$ARCH" "$APPIMAGETOOL" "$APPDIR" "$OUT_AI"
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUT_AI"
 
 echo "Built AppImage: $OUT_AI"

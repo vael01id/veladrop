@@ -103,7 +103,7 @@ jobs:
           cargo build --release
       - name: Package tar.gz, .pkg.tar.zst, .deb, .rpm, and AppImage
         run: |
-          VER=$(node -p "require('./desktop/package.json').version")
+          VER=$(grep -m1 '^version = ' linux/Cargo.toml | cut -d'"' -f2)
           BIN="linux/target/release/veladrop"
           mkdir -p release/linux
           ./packaging/linux/build-tarball.sh "$VER" "${{ matrix.arch_linux }}" "$BIN" release/linux
@@ -169,7 +169,8 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -y dpkg-dev apt-utils createrepo-c rpm expect gnupg
-          mkdir -p /tmp/debs /tmp/rpms /tmp/site
+          mkdir -p /tmp/debs /tmp/rpms
+          rm -rf /tmp/site
           cp dist-artifacts/linux-release-x86_64/*.deb dist-artifacts/linux-release-aarch64/*.deb /tmp/debs/
           cp dist-artifacts/linux-release-x86_64/*.rpm dist-artifacts/linux-release-aarch64/*.rpm /tmp/rpms/
 

@@ -1,6 +1,6 @@
 # Maintainer: Vela Contributors <vael01id@users.noreply.github.com>
 pkgname=veladrop-bin
-pkgver=1.0.1
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Celestial P2P file & clipboard bridge for Linux and Android (Wayland + X11)"
 arch=('x86_64' 'aarch64')

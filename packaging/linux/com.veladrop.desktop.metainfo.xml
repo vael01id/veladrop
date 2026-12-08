@@ -25,6 +25,11 @@
   <url type="bugtracker">https://github.com/vael01id/veladrop/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.1.0" date="2026-12-09">
+      <description>
+        <p>Pure Rust GTK4/libadwaita Linux release with native Wayland + X11 support, system tray, and multi-distro packages.</p>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-08">
       <description>
         <p>Initial Linux release with native Wayland + X11 support, system tray, and two-way clipboard sync.</p>
