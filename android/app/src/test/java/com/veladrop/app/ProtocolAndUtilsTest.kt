@@ -31,6 +31,7 @@ import com.veladrop.app.protocol.BatchCancelPayload
 import com.veladrop.app.protocol.BatchItemStatus
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.protocol.DiscoveryBeacon
+import com.veladrop.app.protocol.HealthResponse
 import com.veladrop.app.protocol.OutgoingBatchState
 import com.veladrop.app.protocol.PairRequestPayload
 import com.veladrop.app.protocol.PairRespondPayload
@@ -1222,5 +1223,103 @@ class ProtocolAndUtilsTest {
         assertFalse(missing.contains(android.Manifest.permission.BLUETOOTH_SCAN))
         assertTrue(missing.contains(android.Manifest.permission.READ_MEDIA_IMAGES))
         assertTrue(missing.contains(android.Manifest.permission.BLUETOOTH_CONNECT))
+    }
+
+    @Test
+    fun pairedPeerReinstallDeduplicationEvictsStaleGhosts() {
+        val oldTsGhost = PairedDeviceRecord(
+            deviceId = "pc-old-ts",
+            name = "DeskPC",
+            kind = "pc",
+            sharedSecret = "sec-old",
+            lanIp = "192.168.1.40",
+            tailscaleIp = "100.64.10.22",
+            httpPort = 3102,
+            pairedAt = 1_000L,
+        )
+        val newTsPeer = PairedDeviceRecord(
+            deviceId = "pc-new-ts",
+            name = "DeskPC-Renamed",
+            kind = "pc",
+            sharedSecret = "sec-new",
+            lanIp = "192.168.1.41",
+            tailscaleIp = "100.64.10.22",
+            httpPort = 3102,
+            pairedAt = 2_000L,
+        )
+        val oldLanGhost = PairedDeviceRecord(
+            deviceId = "pc-old-lan",
+            name = "StudioBox",
+            kind = "pc",
+            sharedSecret = "sec-lan-1",
+            lanIp = "192.168.1.55",
+            tailscaleIp = "",
+            httpPort = 3102,
+            pairedAt = 1_500L,
+        )
+        val newLanPeer = PairedDeviceRecord(
+            deviceId = "pc-new-lan",
+            name = "studiobox",
+            kind = "pc",
+            sharedSecret = "sec-lan-2",
+            lanIp = "192.168.1.55",
+            tailscaleIp = "",
+            httpPort = 3102,
+            pairedAt = 3_000L,
+        )
+        val unrelatedPeer = PairedDeviceRecord(
+            deviceId = "phone-other",
+            name = "Pixel",
+            kind = "phone",
+            sharedSecret = "sec-3",
+            lanIp = "192.168.1.90",
+            tailscaleIp = "100.64.99.9",
+            httpPort = 3103,
+            pairedAt = 1_200L,
+        )
+
+        val deduped = VelaRepository.deduplicatePairedPeers(
+            listOf(oldTsGhost, newTsPeer, oldLanGhost, newLanPeer, unrelatedPeer),
+        )
+        assertEquals(setOf("pc-new-ts", "pc-new-lan", "phone-other"), deduped.map { it.deviceId }.toSet())
+
+        // Upsert on fresh pair removes older ghost sharing tailscaleIp or (name + lanIp + httpPort)
+        val afterUpsert = VelaRepository.upsertPairedPeers(
+            existing = listOf(oldTsGhost, oldLanGhost, unrelatedPeer),
+            incoming = newTsPeer,
+        )
+        assertEquals(setOf("pc-new-ts", "pc-old-lan", "phone-other"), afterUpsert.map { it.deviceId }.toSet())
+        val afterLanUpsert = VelaRepository.upsertPairedPeers(
+            existing = afterUpsert,
+            incoming = newLanPeer,
+        )
+        assertEquals(setOf("pc-new-ts", "pc-new-lan", "phone-other"), afterLanUpsert.map { it.deviceId }.toSet())
+
+        // Blank IPs must NOT cause false dedup across distinct peers
+        val blankA = PairedDeviceRecord(deviceId = "dev-a", name = "SameName", kind = "pc", sharedSecret = "a", lanIp = "", tailscaleIp = "", httpPort = 3102, pairedAt = 100L)
+        val blankB = PairedDeviceRecord(deviceId = "dev-b", name = "SameName", kind = "pc", sharedSecret = "b", lanIp = "", tailscaleIp = "", httpPort = 3102, pairedAt = 200L)
+        assertFalse(VelaRepository.isStaleDuplicatePeer(blankA, blankB))
+        assertEquals(2, VelaRepository.deduplicatePairedPeers(listOf(blankA, blankB)).size)
+    }
+
+    @Test
+    fun peerHealthCheckRejectsMismatchedDeviceId() {
+        val matching = HealthResponse(
+            ok = true,
+            deviceId = "pc-new-123",
+            name = "Workstation",
+            lanIp = "192.168.1.20",
+            tailscaleIp = "100.64.10.22",
+        )
+        val ghostMismatch = matching.copy(deviceId = "pc-reinstalled-999")
+        val notOk = matching.copy(ok = false)
+        val blankId = matching.copy(deviceId = "")
+
+        assertTrue(VelaRepository.isMatchingPeerHealth("pc-new-123", matching))
+        assertFalse(VelaRepository.isMatchingPeerHealth("pc-new-123", ghostMismatch))
+        assertFalse(VelaRepository.isMatchingPeerHealth("pc-new-123", notOk))
+        assertFalse(VelaRepository.isMatchingPeerHealth("pc-new-123", blankId))
+        assertFalse(VelaRepository.isMatchingPeerHealth("pc-new-123", null))
+        assertFalse(VelaRepository.isMatchingPeerHealth("", matching))
     }
 }

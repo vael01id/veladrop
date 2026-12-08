@@ -8,6 +8,7 @@ import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.protocol.BatchAnnouncePayload
 import com.veladrop.app.protocol.BatchItemStatus
 import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.HealthResponse
 import com.veladrop.app.protocol.IncomingBatchItemState
 import com.veladrop.app.protocol.IncomingBatchState
 import com.veladrop.app.protocol.OutgoingBatchState
@@ -254,10 +255,34 @@ class VelaRepository(
     val history: StateFlow<List<TransferHistoryItem>> = _history.asStateFlow()
 
     init {
-        for (p in config.loadPairedDevices()) {
+        val loaded = config.loadPairedDevices()
+        val deduped = deduplicatePairedPeers(loaded)
+        for (p in deduped) {
             pairedMap[p.deviceId] = p
         }
+        if (deduped.size != loaded.size) {
+            persistPaired()
+        }
         rebuildDevices()
+    }
+
+    private fun pruneDuplicatePeers(kept: PairedDeviceRecord, forceEvictOlder: Boolean): Boolean {
+        val staleIds = pairedMap.values
+            .filter { candidate ->
+                isStaleDuplicatePeer(candidate = candidate, incoming = kept) &&
+                    (forceEvictOlder || candidate.pairedAt <= kept.pairedAt)
+            }
+            .map { it.deviceId }
+        if (staleIds.isEmpty()) return false
+        for (staleId in staleIds) {
+            pairedMap.remove(staleId)
+            polledMap.remove(staleId)
+            if (_activeTargetId.value == staleId) {
+                _activeTargetId.value = kept.deviceId
+                config.activeTargetId = kept.deviceId
+            }
+        }
+        return true
     }
 
     fun setConnection(status: ConnectionStatus) {
@@ -277,12 +302,14 @@ class VelaRepository(
             val existing = pairedMap[p.deviceId]
             if (existing != null) {
                 if (existing.lanIp != p.lanIp || existing.httpPort != p.httpPort || existing.name != p.name) {
-                    pairedMap[p.deviceId] = existing.copy(
+                    val updated = existing.copy(
                         name = p.name,
                         lanIp = p.lanIp,
                         tailscaleIp = p.tailscaleIp.ifBlank { existing.tailscaleIp },
                         httpPort = p.httpPort,
                     )
+                    pairedMap[p.deviceId] = updated
+                    pruneDuplicatePeers(updated, forceEvictOlder = false)
                     metadataChanged = true
                 }
             }
@@ -302,6 +329,7 @@ class VelaRepository(
     }
 
     fun addPairedPeer(record: PairedDeviceRecord) {
+        pruneDuplicatePeers(record, forceEvictOlder = true)
         pairedMap[record.deviceId] = record
         persistPaired()
         _activeTargetId.value = record.deviceId
@@ -350,16 +378,19 @@ class VelaRepository(
         updatedName: String? = null,
         updatedLanIp: String? = null,
         updatedTailscaleIp: String? = null,
+        healthDeviceId: String? = null,
     ) {
+        val idMismatch = online && healthDeviceId != null && healthDeviceId != deviceId
+        val effectiveOnline = online && !idMismatch
         val prevPoll = polledMap[deviceId]
         polledMap[deviceId] = PolledPeerState(
-            online = online,
-            rttMs = rttMs ?: if (online && prevPoll?.viaTailscale == viaTailscale) prevPoll.rttMs else null,
+            online = effectiveOnline,
+            rttMs = if (!effectiveOnline) null else (rttMs ?: if (prevPoll?.viaTailscale == viaTailscale) prevPoll.rttMs else null),
             viaTailscale = viaTailscale,
             updatedAt = System.currentTimeMillis(),
         )
         val existing = pairedMap[deviceId]
-        if (existing != null) {
+        if (effectiveOnline && existing != null) {
             val healed = mergeSelfHealedPeer(
                 existing = existing,
                 updatedName = updatedName,
@@ -368,6 +399,9 @@ class VelaRepository(
             )
             if (healed != existing) {
                 pairedMap[deviceId] = healed
+                pruneDuplicatePeers(healed, forceEvictOlder = false)
+                persistPaired()
+            } else if (pruneDuplicatePeers(existing, forceEvictOlder = false)) {
                 persistPaired()
             }
         }
@@ -410,12 +444,14 @@ class VelaRepository(
         val nextPort = if (httpPort in 1..65535) httpPort else existing.httpPort
         val nextName = name?.takeIf { it.isNotBlank() } ?: existing.name
         if (nextLan != existing.lanIp || nextTs != existing.tailscaleIp || nextPort != existing.httpPort || nextName != existing.name) {
-            pairedMap[deviceId] = existing.copy(
+            val updated = existing.copy(
                 name = nextName,
                 lanIp = nextLan,
                 tailscaleIp = nextTs,
                 httpPort = nextPort,
             )
+            pairedMap[deviceId] = updated
+            pruneDuplicatePeers(updated, forceEvictOlder = false)
             persistPaired()
             rebuildDevices()
         }
@@ -978,6 +1014,66 @@ class VelaRepository(
     )
 
     companion object {
+        fun isStaleDuplicatePeer(
+            candidate: PairedDeviceRecord,
+            incoming: PairedDeviceRecord,
+        ): Boolean {
+            if (candidate.deviceId == incoming.deviceId) return false
+            val inTs = incoming.tailscaleIp.trim()
+            val candTs = candidate.tailscaleIp.trim()
+            if (inTs.isNotEmpty() && candTs == inTs) return true
+            val inName = incoming.name.trim()
+            val candName = candidate.name.trim()
+            val inLan = incoming.lanIp.trim()
+            val candLan = candidate.lanIp.trim()
+            return inName.isNotEmpty() &&
+                inLan.isNotEmpty() &&
+                incoming.httpPort > 0 &&
+                candName.equals(inName, ignoreCase = true) &&
+                candLan == inLan &&
+                candidate.httpPort == incoming.httpPort
+        }
+
+        fun deduplicatePairedPeers(records: List<PairedDeviceRecord>): List<PairedDeviceRecord> {
+            if (records.size <= 1) return records
+            val ordered = records.withIndex()
+                .sortedWith(
+                    compareByDescending<IndexedValue<PairedDeviceRecord>> { it.value.pairedAt }
+                        .thenByDescending { it.index },
+                )
+                .map { it.value }
+            val kept = ArrayList<PairedDeviceRecord>(ordered.size)
+            for (rec in ordered) {
+                val shadowed = kept.any { newer ->
+                    newer.deviceId == rec.deviceId || isStaleDuplicatePeer(candidate = rec, incoming = newer)
+                }
+                if (!shadowed) {
+                    kept.add(rec)
+                }
+            }
+            return kept
+        }
+
+        fun upsertPairedPeers(
+            existing: List<PairedDeviceRecord>,
+            incoming: PairedDeviceRecord,
+        ): List<PairedDeviceRecord> {
+            val filtered = existing.filterNot { candidate ->
+                candidate.deviceId == incoming.deviceId ||
+                    isStaleDuplicatePeer(candidate = candidate, incoming = incoming)
+            }
+            return filtered + incoming
+        }
+
+        fun isMatchingPeerHealth(
+            expectedDeviceId: String,
+            health: HealthResponse?,
+        ): Boolean =
+            health != null &&
+                health.ok &&
+                expectedDeviceId.isNotBlank() &&
+                health.deviceId == expectedDeviceId
+
         fun mergeSelfHealedPeer(
             existing: PairedDeviceRecord,
             updatedName: String? = null,

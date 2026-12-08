@@ -183,6 +183,7 @@ export interface DesktopStateSnapshot {
   autoOpenReceived: boolean;
   sortByCategory: boolean;
   bleProximityEnabled: boolean;
+  startOnLogin: boolean;
   bleStatus: BleProximityStatus;
   bleStatusDetail?: string;
   proximityLockedDeviceId: string | null;
@@ -236,6 +237,7 @@ export interface VelaApi {
   setAutoOpenReceived: (enabled: boolean) => Promise<boolean>;
   setSortByCategory: (enabled: boolean) => Promise<boolean>;
   setBleProximityEnabled: (enabled: boolean) => Promise<boolean>;
+  setStartOnLogin: (enabled: boolean) => Promise<boolean>;
   getClipboardPreview: () => Promise<string>;
   copyFile: (savedPath: string) => Promise<boolean>;
   copyItem: (payload: { kind: TransferKind; savedPath?: string; text?: string }) => Promise<boolean>;

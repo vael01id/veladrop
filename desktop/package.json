@@ -1,7 +1,7 @@
 {
   "name": "veladrop-desktop",
   "productName": "Vela",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Vela Desktop — Celestial P2P File & Clipboard Bridge for Windows",
   "main": "dist-electron/main.cjs",
@@ -63,6 +63,7 @@
     "build:electron": "node scripts/build-electron.mjs",
     "build": "npm run build:renderer && npm run build:electron",
     "build:win": "npm run build && electron-builder --win",
+    "dist": "npm run build:win",
     "start": "electron .",
     "dev": "vite"
   },

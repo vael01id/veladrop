@@ -84,9 +84,22 @@ import {
 } from '../shared/ipc';
 
 const OVERLAY_HEIGHT = 520;
-const PROBE_HEIGHT = 46;
+const PROBE_HEIGHT = 68;
 const POPOVER_WIDTH = 396;
-const POPOVER_HEIGHT = 620;
+const POPOVER_HEIGHT = 640;
+
+function parseThemeFlag(argv: string[]): 'dark' | 'light' | null {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--theme=dark' || arg === '--theme=light') {
+      return arg.slice('--theme='.length) as 'dark' | 'light';
+    }
+    if (arg === '--theme' && (argv[i + 1] === 'dark' || argv[i + 1] === 'light')) {
+      return argv[i + 1] as 'dark' | 'light';
+    }
+  }
+  return null;
+}
 
 interface HealthProbeResult {
   ok: true;
@@ -371,10 +384,19 @@ class VelaApp {
 
   private history: TransferHistoryItem[] = [];
   private overlayMode: OverlayMode = 'idle';
-  private isDarkTheme = nativeTheme.shouldUseDarkColors;
+  private themeOverride: 'dark' | 'light' | null = parseThemeFlag(process.argv);
+  private isDarkTheme = this.themeOverride
+    ? this.themeOverride === 'dark'
+    : nativeTheme.shouldUseDarkColors;
   private captureBackdrop = false;
   private onNativeThemeUpdated = () => {
-    if (this.captureBackdrop) return;
+    if (
+      this.captureBackdrop ||
+      this.themeOverride ||
+      process.argv.includes('--capture-popover')
+    ) {
+      return;
+    }
     this.isDarkTheme = nativeTheme.shouldUseDarkColors;
     this.updateTrayMenu();
     this.broadcastState();
@@ -447,8 +469,31 @@ class VelaApp {
     this.startOnLogin = this.config.startOnLogin;
     this.activeTargetId = this.config.activeTargetId;
 
-    for (const p of loadPairedDevices(this.config.pairedPath)) {
-      this.pairedMap.set(p.deviceId, p);
+    const loadedPaired = loadPairedDevices(this.config.pairedPath).sort(
+      (a, b) => (b.pairedAt || 0) - (a.pairedAt || 0)
+    );
+    let prunedOnLoad = false;
+    for (const p of loadedPaired) {
+      let dupOfExisting = false;
+      for (const kept of this.pairedMap.values()) {
+        if (this.isDuplicatePairedRecord(kept, p)) {
+          dupOfExisting = true;
+          prunedOnLoad = true;
+          if (this.activeTargetId === p.deviceId) {
+            this.activeTargetId = kept.deviceId;
+          }
+          break;
+        }
+      }
+      if (!dupOfExisting) {
+        this.pairedMap.set(p.deviceId, p);
+      }
+    }
+    if (prunedOnLoad) {
+      savePairedDevices(this.config.pairedPath, Array.from(this.pairedMap.values()));
+      if (this.activeTargetId) {
+        saveUserPreference(this.config.configPath, { activeTargetId: this.activeTargetId });
+      }
     }
 
     this.discovery = new LanDiscovery(this.config);
@@ -517,6 +562,44 @@ class VelaApp {
       lastSeen: Date.now(),
       accentColor: this.config.accentColor,
     };
+  }
+
+  private isDuplicatePairedRecord(a: PairedDeviceRecord, b: PairedDeviceRecord): boolean {
+    if (a.deviceId === b.deviceId) return false;
+    const tsA = (a.tailscaleIp || '').trim();
+    const tsB = (b.tailscaleIp || '').trim();
+    if (tsA && tsB && tsA === tsB) return true;
+    const nameA = (a.name || '').trim();
+    const nameB = (b.name || '').trim();
+    const lanA = (a.lanIp || '').trim();
+    const lanB = (b.lanIp || '').trim();
+    return Boolean(
+      nameA && nameB && nameA === nameB && lanA && lanB && lanA === lanB && a.httpPort === b.httpPort
+    );
+  }
+
+  private pruneDuplicatePairedPeers(keeper: PairedDeviceRecord): boolean {
+    let removed = false;
+    for (const [id, other] of Array.from(this.pairedMap.entries())) {
+      if (this.isDuplicatePairedRecord(keeper, other)) {
+        this.pairedMap.delete(id);
+        this.httpReachablePeers.delete(id);
+        if (this.activeTargetId === id) {
+          this.activeTargetId = keeper.deviceId;
+        }
+        removed = true;
+      }
+    }
+    if (removed) {
+      this.prober.clearCache();
+    }
+    return removed;
+  }
+
+  private upsertPairedDevice(record: PairedDeviceRecord): void {
+    this.pruneDuplicatePairedPeers(record);
+    this.pairedMap.set(record.deviceId, record);
+    this.persistPaired();
   }
 
   private persistPaired(): void {
@@ -637,12 +720,126 @@ class VelaApp {
 
   public async start(): Promise<void> {
     const captureOnly = process.argv.includes('--capture-only');
+    const capturePopover = process.argv.includes('--capture-popover');
     const captureIdx = process.argv.indexOf('--capture-dir');
     const captureDir = captureIdx >= 0 ? process.argv[captureIdx + 1] : undefined;
 
     this.wireNetworkEvents();
     this.wireIpc();
     nativeTheme.on('updated', this.onNativeThemeUpdated);
+
+    if (capturePopover && captureDir) {
+      this.themeOverride = null;
+      this.isDarkTheme = true;
+      const selfRec: DeviceRecord = {
+        ...this.buildSelfRecord(),
+        name: 'Workstation PC',
+        lanIp: '192.168.1.24',
+        tailscaleIp: '100.64.0.10',
+      };
+      const demoPhone: DeviceRecord = {
+        deviceId: 'demo-phone',
+        name: 'Android Phone',
+        kind: 'phone',
+        online: true,
+        paired: true,
+        lanIp: '192.168.1.42',
+        tailscaleIp: '100.64.0.18',
+        httpPort: PORTS.android,
+        rttMs: 4,
+        lastSeen: Date.now(),
+        accentColor: '#BAE6FD',
+      };
+      const demoTablet: DeviceRecord = {
+        deviceId: 'demo-tablet',
+        name: 'Tablet Pro',
+        kind: 'pc',
+        online: true,
+        paired: true,
+        lanIp: '',
+        tailscaleIp: '100.64.0.22',
+        httpPort: PORTS.desktop,
+        rttMs: 18,
+        lastSeen: Date.now(),
+        accentColor: '#BAE6FD',
+      };
+      const demoNearby: DeviceRecord = {
+        deviceId: 'demo-nearby',
+        name: 'Studio Laptop',
+        kind: 'pc',
+        online: true,
+        paired: false,
+        lanIp: '192.168.1.58',
+        tailscaleIp: '',
+        httpPort: PORTS.desktop,
+        rttMs: 7,
+        lastSeen: Date.now(),
+        accentColor: '#BAE6FD',
+      };
+      this.rawDevices = [selfRec, demoPhone, demoTablet, demoNearby];
+      this.activeTargetId = demoPhone.deviceId;
+      this.proximityLockedDeviceId = demoPhone.deviceId;
+      this.bleProximityEnabled = true;
+      this.bleStatus = 'available';
+      this.autoClipboardSync = true;
+      this.autoOpenReceived = false;
+      this.sortByCategory = true;
+      this.startOnLogin = false;
+      this.enrichedDevices = [
+        { ...selfRec, route: 'lan', probeRttMs: 0 },
+        { ...demoPhone, route: 'lan', probeRttMs: 4 },
+        { ...demoTablet, route: 'tailscale', probeRttMs: 18 },
+        { ...demoNearby, route: 'lan', probeRttMs: 7 },
+      ];
+      const thumbB64 = makeDemoThumbnailBase64(160, 160);
+      this.history = [
+        {
+          id: 'cap-hist-1',
+          direction: 'in',
+          peerId: demoPhone.deviceId,
+          peerName: demoPhone.name,
+          kind: 'image',
+          filename: 'Celestial_Dawn_042.png',
+          sizeBytes: 3_420_000,
+          via: 'direct_lan',
+          savedPath: path.join(this.config.dropDir, 'Images', 'Celestial_Dawn_042.png'),
+          savedFolder: 'Images',
+          thumbBase64: thumbB64,
+          ok: true,
+          timestamp: Date.now() - 120_000,
+        },
+        {
+          id: 'cap-hist-2',
+          direction: 'in',
+          peerId: demoPhone.deviceId,
+          peerName: demoPhone.name,
+          kind: 'clipboard',
+          filename: 'https://vela.local/share/design-tokens',
+          textPreview: 'https://vela.local/share/design-tokens',
+          sizeBytes: 38,
+          via: 'direct_lan',
+          ok: true,
+          timestamp: Date.now() - 480_000,
+        },
+        {
+          id: 'cap-hist-3',
+          direction: 'out',
+          peerId: demoTablet.deviceId,
+          peerName: demoTablet.name,
+          kind: 'file',
+          filename: 'Launch_Cut_60fps.mp4',
+          sizeBytes: 48_600_000,
+          via: 'direct_tailscale',
+          savedPath: path.join(this.config.dropDir, 'Videos', 'Launch_Cut_60fps.mp4'),
+          savedFolder: 'Videos',
+          ok: true,
+          timestamp: Date.now() - 1_500_000,
+        },
+      ];
+      this.createPopoverWindow();
+      setTimeout(() => void this.runPopoverCaptureSequence(captureDir), 900);
+      return;
+    }
 
     if (captureOnly && captureDir) {
       // Isolated UI capture mode with realistic dark desktop backdrop & paired demo peers
@@ -929,6 +1126,67 @@ class VelaApp {
     }
   }
 
+  private async runPopoverCaptureSequence(outDir: string): Promise<void> {
+    try {
+      fs.mkdirSync(outDir, { recursive: true });
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      const snapPopover = async (filename: string) => {
+        if (!this.popoverWin || this.popoverWin.isDestroyed()) return;
+        const img = await this.popoverWin.webContents.capturePage();
+        fs.writeFileSync(path.join(outDir, filename), img.toPNG());
+        console.log(`[Vela] Captured ${filename}`);
+      };
+
+      this.showPopover(true);
+      await wait(700);
+      await snapPopover('popover-dark.png');
+
+      if (this.popoverWin && !this.popoverWin.isDestroyed()) {
+        await this.popoverWin.webContents.executeJavaScript(`
+          (() => {
+            const body = document.querySelector('.popover-body');
+            if (body) body.scrollTop = body.scrollHeight;
+            const copyBtn = document.querySelector('[data-qa-copy-btn="cap-hist-2"]');
+            if (copyBtn instanceof HTMLElement) copyBtn.click();
+          })();
+        `);
+        await wait(320);
+        await snapPopover('popover-dark-bottom.png');
+      }
+
+      this.isDarkTheme = false;
+      this.broadcastState();
+      if (this.popoverWin && !this.popoverWin.isDestroyed()) {
+        await this.popoverWin.webContents.executeJavaScript(`
+          (() => {
+            const body = document.querySelector('.popover-body');
+            if (body) body.scrollTop = 0;
+          })();
+        `);
+      }
+      await wait(450);
+      await snapPopover('popover-light.png');
+
+      if (this.popoverWin && !this.popoverWin.isDestroyed()) {
+        await this.popoverWin.webContents.executeJavaScript(`
+          (() => {
+            const body = document.querySelector('.popover-body');
+            if (body) body.scrollTop = body.scrollHeight;
+            const copyBtn = document.querySelector('[data-qa-copy-btn="cap-hist-2"]');
+            if (copyBtn instanceof HTMLElement) copyBtn.click();
+          })();
+        `);
+        await wait(320);
+        await snapPopover('popover-light-bottom.png');
+      }
+    } catch (err) {
+      console.error('[Vela] Popover capture error:', err);
+    } finally {
+      this.shutdown();
+      app.quit();
+    }
+  }
+
   private handleNetworkOrWakeChange(reason: string): void {
     if (this.isShuttingDown || process.argv.includes('--capture-only')) return;
     if (this.wakeReconnectDebounce) clearTimeout(this.wakeReconnectDebounce);
@@ -950,7 +1208,9 @@ class VelaApp {
       }
       this.prober.clearCache();
       this.rebuildDeviceList(true);
+      if (!process.argv.includes('--capture-popover')) {
       this.discovery.scanNow();
+    }
       void this.pollManualPeersReachability();
       void this.refreshProbes();
     }, 300);
@@ -1030,6 +1290,7 @@ class VelaApp {
       this.overlayHideTimer = null;
       if (this.isShuttingDown || this.hasVisibleOverlayContent()) return;
       if (this.overlayWin && !this.overlayWin.isDestroyed()) {
+        this.overlayWin.setAlwaysOnTop(true, 'floating');
         this.overlayWin.setIgnoreMouseEvents(true);
         this.lastOverlayClickable = false;
         if (this.overlayWin.isVisible()) {
@@ -1071,7 +1332,8 @@ class VelaApp {
     } else {
       this.stopHitTester();
       this.interactiveRects = [];
-      // ALWAYS enforce click-through unconditionally so stale cache can NEVER leave an invisible blocker!
+      // ALWAYS enforce click-through & revert z-order unconditionally so stale state can NEVER leave an invisible blocker!
+      this.overlayWin.setAlwaysOnTop(true, 'floating');
       this.overlayWin.setIgnoreMouseEvents(true);
       this.lastOverlayClickable = false;
       if (!this.hasVisibleOverlayContent()) {
@@ -1307,20 +1569,21 @@ class VelaApp {
     if (this.overlayWin && !this.overlayWin.isDestroyed()) {
       const display = screen.getPrimaryDisplay();
       const { x, y, width } = display.bounds;
-      const probeW = Math.round(width * 0.5);
-      const probeX = x + Math.round((width - probeW) / 2);
+      const probeW = Math.round(width * 0.7);
+      const probeX = x + Math.round(width * 0.15);
       this.cancelOverlayHide();
-      // Only cover the centered portal lip (never top-left app menus or top-right window controls!)
+      // Only cover the centered 15%-85% portal lip (never top-left app menus or top-right window controls!)
       this.overlayWin.setBounds({ x: probeX, y, width: probeW, height: PROBE_HEIGHT });
       this.overlayWin.setIgnoreMouseEvents(false);
       this.lastOverlayClickable = true;
-      this.overlayWin.setAlwaysOnTop(true, 'floating');
+      this.overlayWin.setAlwaysOnTop(true, 'screen-saver');
+      this.overlayWin.moveTop();
       this.overlayWin.showInactive();
     }
     this.armDisarmTimer = setTimeout(() => {
       this.armDisarmTimer = null;
       this.disarmDragProbe();
-    }, 300);
+    }, 650);
   }
 
   private disarmDragProbe(): void {
@@ -1331,6 +1594,7 @@ class VelaApp {
     if (!this.dragArmed) return;
     this.dragArmed = false;
     if (this.overlayMode !== 'portal' && this.overlayWin && !this.overlayWin.isDestroyed()) {
+      this.overlayWin.setAlwaysOnTop(true, 'floating');
       this.overlayWin.setIgnoreMouseEvents(true);
       this.lastOverlayClickable = false;
       this.repositionOverlay();
@@ -1635,10 +1899,11 @@ class VelaApp {
   }
 
   private getRendererUrl(hash: string): string {
+    const query = this.themeOverride ? `?theme=${this.themeOverride}` : '';
     const devUrl = process.env.VITE_DEV_SERVER_URL;
-    if (devUrl) return `${devUrl}#${hash}`;
+    if (devUrl) return `${devUrl}${query}#${hash}`;
     const indexPath = path.resolve(__dirname, '../dist/index.html');
-    return `file://${indexPath.replace(/\\/g, '/')}#${hash}`;
+    return `file://${indexPath.replace(/\\/g, '/')}${query}#${hash}`;
   }
 
   private getPreloadPath(): string {
@@ -1787,7 +2052,8 @@ class VelaApp {
       if (
         !this.dialogOpen &&
         !process.argv.includes('--show-popover') &&
-        !process.argv.includes('--show-radar')
+        !process.argv.includes('--show-radar') &&
+        !process.argv.includes('--capture-popover')
       ) {
         if (!win.isDestroyed()) win.hide();
       }
@@ -1906,6 +2172,7 @@ class VelaApp {
     saveUserPreference(this.config.configPath, { startOnLogin: enabled });
     this.applyLoginItemSetting(enabled);
     this.updateTrayMenu();
+    this.broadcastState();
   }
 
   private setAutoOpenReceived(enabled: boolean): void {
@@ -1923,7 +2190,9 @@ class VelaApp {
   }
 
   private applyLoginItemSetting(enabled: boolean): void {
-    if (process.argv.includes('--capture-only')) return;
+    if (process.argv.includes('--capture-only') || process.argv.includes('--capture-popover')) {
+      return;
+    }
     try {
       app.setLoginItemSettings({
         openAtLogin: enabled,
@@ -2104,7 +2373,9 @@ class VelaApp {
       posY = wa.y + wa.height - POPOVER_HEIGHT - 12;
     }
 
-    this.discovery.scanNow();
+    if (!process.argv.includes('--capture-popover')) {
+      this.discovery.scanNow();
+    }
     const present = () => {
       if (win.isDestroyed()) return;
       win.setPosition(posX, posY, false);
@@ -2444,7 +2715,7 @@ class VelaApp {
             ? req.peerLanIp
             : '';
 
-      this.pairedMap.set(req.peerId, {
+      this.upsertPairedDevice({
         deviceId: req.peerId,
         name: req.peerName,
         kind: req.peerKind,
@@ -2455,7 +2726,6 @@ class VelaApp {
         accentColor: req.accentColor,
         pairedAt: Date.now(),
       });
-      this.persistPaired();
       this.activeTargetId = req.peerId;
       saveUserPreference(this.config.configPath, { activeTargetId: req.peerId });
     } else {
@@ -2769,7 +3039,7 @@ class VelaApp {
                     ? cur.request.peerTailscaleIp
                     : '';
 
-          this.pairedMap.set(payload.fromId, {
+          this.upsertPairedDevice({
             deviceId: payload.fromId,
             name: payload.fromName,
             kind: payload.fromKind,
@@ -2780,7 +3050,6 @@ class VelaApp {
             accentColor: payload.accentColor,
             pairedAt: Date.now(),
           });
-          this.persistPaired();
           if (remoteIsTs && tsCandidate) {
             this.httpReachablePeers.set(payload.fromId, {
               online: true,
@@ -3702,39 +3971,43 @@ class VelaApp {
             : Promise.resolve(null),
         ]);
 
-        if (lanHit) {
-          hit = { route: 'lan', health: lanHit };
-        } else if (tsHit) {
-          hit = { route: 'tailscale', health: tsHit };
+        const validLan = lanHit && lanHit.deviceId === paired.deviceId ? lanHit : null;
+        const validTs = tsHit && tsHit.deviceId === paired.deviceId ? tsHit : null;
+
+        if (validLan) {
+          hit = { route: 'lan', health: validLan };
+        } else if (validTs) {
+          hit = { route: 'tailscale', health: validTs };
         }
 
         const prev = this.httpReachablePeers.get(paired.deviceId);
         if (hit) {
-          // Self-healing LAN & Tailscale IP sync from /health for already-paired peers
-          if (hit.health.deviceId === paired.deviceId) {
-            if (
-              hit.health.lanIp &&
-              isGenuineLanIp(hit.health.lanIp) &&
-              paired.lanIp !== hit.health.lanIp
-            ) {
-              paired.lanIp = hit.health.lanIp;
-              pairedMetadataDirty = true;
-              changed = true;
-            }
-            if (
-              hit.health.tailscaleIp &&
-              isTailscaleIp(hit.health.tailscaleIp) &&
-              paired.tailscaleIp !== hit.health.tailscaleIp
-            ) {
-              paired.tailscaleIp = hit.health.tailscaleIp;
-              pairedMetadataDirty = true;
-              changed = true;
-            }
-            if (hit.health.name && paired.name !== hit.health.name) {
-              paired.name = hit.health.name;
-              pairedMetadataDirty = true;
-              changed = true;
-            }
+          // Self-healing LAN & Tailscale IP sync from /health for verified paired peers
+          if (
+            hit.health.lanIp &&
+            isGenuineLanIp(hit.health.lanIp) &&
+            paired.lanIp !== hit.health.lanIp
+          ) {
+            paired.lanIp = hit.health.lanIp;
+            pairedMetadataDirty = true;
+            changed = true;
+          }
+          if (
+            hit.health.tailscaleIp &&
+            isTailscaleIp(hit.health.tailscaleIp) &&
+            paired.tailscaleIp !== hit.health.tailscaleIp
+          ) {
+            paired.tailscaleIp = hit.health.tailscaleIp;
+            pairedMetadataDirty = true;
+            changed = true;
+          }
+          if (hit.health.name && paired.name !== hit.health.name) {
+            paired.name = hit.health.name;
+            pairedMetadataDirty = true;
+            changed = true;
+          }
+          if (pairedMetadataDirty && this.pruneDuplicatePairedPeers(paired)) {
+            changed = true;
           }
 
           const next = {
@@ -3820,6 +4093,7 @@ class VelaApp {
       autoOpenReceived: this.autoOpenReceived,
       sortByCategory: this.sortByCategory,
       bleProximityEnabled: this.bleProximityEnabled,
+      startOnLogin: this.startOnLogin,
       bleStatus: this.bleStatus,
       bleStatusDetail: this.bleStatusDetail,
       proximityLockedDeviceId: this.proximityLockedDeviceId,
@@ -3902,7 +4176,9 @@ class VelaApp {
     );
     ipcMain.on('vela:hide-popover', () => this.popoverWin?.hide());
     ipcMain.on('vela:refresh-discovery', () => {
+      if (!process.argv.includes('--capture-popover')) {
       this.discovery.scanNow();
+    }
       void this.pollManualPeersReachability();
       void this.refreshProbes();
     });
@@ -3951,6 +4227,11 @@ class VelaApp {
     ipcMain.handle('vela:set-ble-proximity-enabled', (_event, enabled: boolean) => {
       this.setBleProximityEnabled(Boolean(enabled));
       return this.bleProximityEnabled;
+    });
+
+    ipcMain.handle('vela:set-start-on-login', (_event, enabled: boolean) => {
+      this.setStartOnLogin(Boolean(enabled));
+      return this.startOnLogin;
     });
 
     ipcMain.handle(
@@ -4044,6 +4325,7 @@ class VelaApp {
     ipcMain.handle(
       'vela:copy-item',
       async (_event, payload: { kind: TransferKind; savedPath?: string; text?: string }) => {
+        if (process.argv.includes('--capture-popover')) return true;
         if (payload.kind === 'clipboard' && payload.text) {
           const hash = sha256Hex(payload.text);
           this.lastIncomingClipHash = hash;
@@ -4097,7 +4379,8 @@ class VelaApp {
   }
 }
 
-const isCaptureOnly = process.argv.includes('--capture-only');
+const isCaptureOnly =
+  process.argv.includes('--capture-only') || process.argv.includes('--capture-popover');
 const gotLock = isCaptureOnly || app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();

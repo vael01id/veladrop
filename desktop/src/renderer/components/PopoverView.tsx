@@ -1,26 +1,33 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowDownLeft,
   ArrowUpRight,
   Bluetooth,
   Check,
   Clipboard,
   Copy,
-  ExternalLink,
+  FileText,
+  Film,
   FolderOpen,
   FolderTree,
   Globe,
   HardDrive,
+  Image as ImageIcon,
   Laptop,
   Link2,
+  Moon,
+  Music,
+  Power,
   Radar,
   RefreshCw,
   Smartphone,
+  Sun,
   Unlink,
   Upload,
   X,
 } from 'lucide-react';
-import type { DesktopStateSnapshot, EnrichedDevice } from '../../shared/ipc';
+import type { DesktopStateSnapshot, EnrichedDevice, TransferHistoryItem } from '../../shared/ipc';
 import {
   formatBytes,
   formatDeviceStatus,
@@ -28,13 +35,53 @@ import {
   formatViaBadge,
 } from '../utils/format';
 
-function DeviceGlyph({ kind, size = 17 }: { kind: EnrichedDevice['kind']; size?: number }) {
-  if (kind === 'phone') return <Smartphone size={size} strokeWidth={1.85} />;
-  if (kind === 'server') return <HardDrive size={size} strokeWidth={1.85} />;
-  return <Laptop size={size} strokeWidth={1.85} />;
+type PopoverTheme = 'dark' | 'light';
+
+function readUrlTheme(): PopoverTheme | null {
+  const fromSearch = new URLSearchParams(window.location.search).get('theme');
+  if (fromSearch === 'dark' || fromSearch === 'light') return fromSearch;
+  const hashQuery = window.location.hash.split('?')[1];
+  if (hashQuery) {
+    const fromHash = new URLSearchParams(hashQuery).get('theme');
+    if (fromHash === 'dark' || fromHash === 'light') return fromHash;
+  }
+  return null;
+}
+
+function thumbSrcFromBase64(b64: string): string {
+  if (b64.startsWith('data:')) return b64;
+  const mime = b64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
+  return `data:${mime};base64,${b64}`;
+}
+
+function DeviceGlyph({ kind, size = 16 }: { kind: EnrichedDevice['kind']; size?: number }) {
+  if (kind === 'phone') return <Smartphone size={size} strokeWidth={1.8} />;
+  if (kind === 'server') return <HardDrive size={size} strokeWidth={1.8} />;
+  return <Laptop size={size} strokeWidth={1.8} />;
+}
+
+function HistoryFileGlyph({ item }: { item: TransferHistoryItem }) {
+  if (item.kind === 'clipboard') return <Clipboard size={15} strokeWidth={1.8} />;
+  if (item.kind === 'image' || /\.(png|jpe?g|webp|gif|bmp|avif|heic|dng|arw|cr2|nef)$/i.test(item.filename)) {
+    return <ImageIcon size={15} strokeWidth={1.8} />;
+  }
+  if (/\.(mp4|mov|mkv|webm|avi|m4v|mts|m2ts|mxf)$/i.test(item.filename)) {
+    return <Film size={15} strokeWidth={1.8} />;
+  }
+  if (/\.(mp3|wav|flac|m4a|ogg|aac|opus)$/i.test(item.filename)) {
+    return <Music size={15} strokeWidth={1.8} />;
+  }
+  if (/\.(zip|7z|rar|tar|gz|bz2|xz)$/i.test(item.filename)) {
+    return <Archive size={15} strokeWidth={1.8} />;
+  }
+  return <FileText size={15} strokeWidth={1.8} />;
 }
 
 export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
+  const urlTheme = useMemo(() => readUrlTheme(), []);
+  const [manualTheme, setManualTheme] = useState<PopoverTheme | null>(null);
+  const resolvedTheme: PopoverTheme = manualTheme ?? urlTheme ?? (state.isDarkTheme ? 'dark' : 'light');
+
   const [dropActive, setDropActive] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -44,6 +91,22 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
   const [ipPairing, setIpPairing] = useState(false);
   const [ipStatus, setIpStatus] = useState<{ text: string; isError: boolean } | null>(null);
   const [copiedTsIp, setCopiedTsIp] = useState(false);
+
+  const noticeTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  const tsTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', resolvedTheme);
+  }, [resolvedTheme]);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+      if (tsTimerRef.current) window.clearTimeout(tsTimerRef.current);
+    };
+  }, []);
 
   const pairedDevices = useMemo(
     () =>
@@ -63,8 +126,8 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
 
   const selectedTarget = useMemo(() => {
     if (state.activeTargetId) {
-      const m = pairedDevices.find((d) => d.deviceId === state.activeTargetId);
-      if (m) return m;
+      const match = pairedDevices.find((d) => d.deviceId === state.activeTargetId);
+      if (match) return match;
     }
     return pairedDevices.find((d) => d.online) || pairedDevices[0] || null;
   }, [pairedDevices, state.activeTargetId]);
@@ -75,7 +138,11 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
-    window.setTimeout(() => setNotice(null), 2600);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice(null);
+    }, 2600);
   };
 
   const handleRequestPair = async (dev: EnrichedDevice) => {
@@ -108,7 +175,9 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
       setIpInput('');
     } else {
       const label = res.peerName || addr;
-      const msg = res.code ? `Pair request sent to ${label} (${res.code.replace('-', ' ')})` : `Connected to ${label}`;
+      const msg = res.code
+        ? `Pair request sent to ${label} (${res.code.replace('-', ' ')})`
+        : `Connected to ${label}`;
       setIpStatus({ text: msg, isError: false });
       flashNotice(msg);
       setIpInput('');
@@ -121,7 +190,11 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
     const ok = await window.vela.copyItem({ kind: 'clipboard', text: tsIp });
     if (ok) {
       setCopiedTsIp(true);
-      window.setTimeout(() => setCopiedTsIp(false), 1600);
+      if (tsTimerRef.current) window.clearTimeout(tsTimerRef.current);
+      tsTimerRef.current = window.setTimeout(() => {
+        tsTimerRef.current = null;
+        setCopiedTsIp(false);
+      }, 1700);
     }
   };
 
@@ -152,24 +225,50 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
     );
   };
 
-  const handleBrowseFiles = async () => {
-    if (!selectedTarget) return;
-    const res = await window.vela.pickAndSendFiles(selectedTarget.deviceId);
+  const handleSendFilesTo = async (target: EnrichedDevice) => {
+    const res = await window.vela.pickAndSendFiles(target.deviceId);
     if (res.ok) {
-      flashNotice(`Sent to ${selectedTarget.name}`);
+      flashNotice(`Sent to ${target.name}`);
     } else if (res.error && res.error !== 'Cancelled') {
       flashNotice(res.error);
     }
   };
 
-  const handleManualClipboard = async () => {
-    if (!selectedTarget) return;
-    const res = await window.vela.sendClipboard(selectedTarget.deviceId);
-    flashNotice(res.ok ? `Clipboard sent to ${selectedTarget.name}` : res.error || 'Empty');
+  const handleSendClipboardTo = async (target: EnrichedDevice) => {
+    const res = await window.vela.sendClipboard(target.deviceId);
+    flashNotice(res.ok ? `Clipboard sent to ${target.name}` : res.error || 'Clipboard empty');
+  };
+
+  const handleCopyHistoryItem = async (item: TransferHistoryItem) => {
+    if (copiedTimerRef.current) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    setCopiedId(item.id);
+    const ok = await window.vela.copyItem(
+      item.kind === 'clipboard'
+        ? { kind: 'clipboard', text: item.textPreview || item.filename }
+        : { kind: item.kind, savedPath: item.savedPath, text: item.textPreview }
+    );
+    if (ok) {
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedId((cur) => (cur === item.id ? null : cur));
+      }, 1800);
+    } else {
+      setCopiedId((cur) => (cur === item.id ? null : cur));
+      flashNotice('Item no longer available to copy');
+    }
   };
 
   const pairedOnlineCount = pairedDevices.filter((d) => d.online).length;
   const pendingPair = state.pendingPairRequest;
+  const networkSummary =
+    pairedOnlineCount > 0
+      ? `${pairedOnlineCount} paired online`
+      : nearbyUnpaired.length > 0
+        ? `${nearbyUnpaired.length} nearby`
+        : 'LAN Ready';
 
   return (
     <div className="popover-shell">
@@ -181,22 +280,22 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
                 <linearGradient id="pop-vela-bg" x1="50%" y1="0%" x2="50%" y2="100%">
                   <stop offset="0%" stopColor="#1C2842" />
                   <stop offset="52%" stopColor="#111829" />
-                  <stop offset="100%" stopColor="#0A0F1A" />
+                  <stop offset="100%" stopColor="#090D16" />
                 </linearGradient>
                 <linearGradient id="pop-vela-fore" x1="88%" y1="12%" x2="14%" y2="92%">
-                  <stop offset="0%" stopColor="#C7E3FF" />
-                  <stop offset="48%" stopColor="#9AC9FD" />
-                  <stop offset="100%" stopColor="#7EB9FB" />
+                  <stop offset="0%" stopColor="#D6ECFF" />
+                  <stop offset="48%" stopColor="#A5D2FE" />
+                  <stop offset="100%" stopColor="#93C5FD" />
                 </linearGradient>
                 <linearGradient id="pop-vela-main" x1="45%" y1="0%" x2="55%" y2="100%">
                   <stop offset="0%" stopColor="#FFFFFF" />
-                  <stop offset="68%" stopColor="#F6F9FE" />
-                  <stop offset="100%" stopColor="#EAF2FE" />
+                  <stop offset="68%" stopColor="#F4FAFF" />
+                  <stop offset="100%" stopColor="#E4F0FD" />
                 </linearGradient>
                 <linearGradient id="pop-vela-arc" x1="0%" y1="50%" x2="100%" y2="50%">
                   <stop offset="0%" stopColor="#FFFFFF" />
-                  <stop offset="46%" stopColor="#F1F7FF" />
-                  <stop offset="76%" stopColor="#B9DCFE" />
+                  <stop offset="48%" stopColor="#ECF5FF" />
+                  <stop offset="78%" stopColor="#BAE6FD" />
                   <stop offset="100%" stopColor="#93C5FD" />
                 </linearGradient>
               </defs>
@@ -218,17 +317,12 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
               />
             </svg>
           </div>
-          <div>
+          <div className="popover-brand-copy">
             <div className="popover-title">Vela</div>
             <div className="popover-subtitle">
-              <span className={`status-dot ${pairedOnlineCount > 0 ? 'dot-ready' : 'dot-always'}`} />
-              <span>
-                {state.selfDevice.name} ·{' '}
-                {pairedOnlineCount > 0
-                  ? `${pairedOnlineCount} paired online`
-                  : nearbyUnpaired.length > 0
-                    ? `${nearbyUnpaired.length} nearby to pair`
-                    : 'LAN Discovery Active'}
+              <span className={`pop-dot ${pairedOnlineCount > 0 ? 'is-ready' : 'is-live'}`} />
+              <span className="popover-subtitle-text">
+                {state.selfDevice.name} · {networkSummary}
               </span>
             </div>
           </div>
@@ -237,527 +331,614 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
         <div className="popover-header-actions">
           <button
             type="button"
-            className="icon-btn"
-            title="Scan nearby devices"
+            className="pop-icon-btn"
+            title="Scan local network"
             onClick={() => {
               window.vela.refreshDiscovery();
               flashNotice('Scanning local network…');
             }}
           >
-            <RefreshCw size={14} />
+            <RefreshCw size={13} />
           </button>
           <button
             type="button"
-            className="icon-btn"
+            className="pop-icon-btn"
             title="Open Downloads folder"
             onClick={() => void window.vela.openDropFolder()}
           >
-            <FolderOpen size={15} />
+            <FolderOpen size={14} />
           </button>
           <button
             type="button"
-            className="icon-btn"
-            title="Open Top Portal (Ctrl+Shift+B)"
+            className="pop-icon-btn"
+            title="Open Celestial Portal (Ctrl+Shift+B)"
             onClick={() => {
               window.vela.hidePopover();
               window.vela.openPortal();
             }}
           >
-            <Upload size={15} />
+            <Upload size={14} />
           </button>
           <button
             type="button"
-            className="icon-btn"
+            className="pop-icon-btn"
+            title={
+              resolvedTheme === 'dark' ? 'Switch to Moonstone Light' : 'Switch to Smoked Obsidian'
+            }
+            onClick={() => setManualTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          >
+            {resolvedTheme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+          </button>
+          <button
+            type="button"
+            className="pop-icon-btn"
             title="Close"
             onClick={() => window.vela.hidePopover()}
           >
-            <X size={15} />
+            <X size={14} />
           </button>
         </div>
       </header>
 
-      {/* Pending Pair Banner (1-Tap AirDrop/HMOS) */}
-      {pendingPair && (() => {
-        const pairDigits = pendingPair.code.replace(/\D/g, '');
-        const quietCode =
-          pairDigits.length === 6
-            ? `${pairDigits.slice(0, 3)} ${pairDigits.slice(3)}`
-            : pendingPair.code.replace(/-/g, ' ');
-        const pairRoute = pendingPair.peerLanIp
-          ? 'LAN'
-          : pendingPair.peerTailscaleIp
-            ? 'Tailscale'
-            : 'Nearby';
-        return (
-          <section className="popover-pair-banner">
-            <div className="popover-pair-banner-top">
-              <div className="popover-pair-icon">
-                <Link2 size={14} />
-              </div>
-              <div className="popover-pair-info">
-                <div className="popover-pair-heading">
-                  {pendingPair.direction === 'incoming'
-                    ? `${pendingPair.peerName} wants to pair`
-                    : `Pairing with ${pendingPair.peerName}…`}
-                </div>
-                <div className="popover-pair-code-line">
-                  {pairRoute} · {quietCode}
-                </div>
-              </div>
-            </div>
-            {pendingPair.direction === 'incoming' ? (
-              <div className="popover-pair-btn-row">
-                <button
-                  type="button"
-                  className="hmos-action-pill primary"
-                  onClick={() => void window.vela.respondPair(pendingPair.requestId, true)}
-                >
-                  <Check size={13} />
-                  <span>Accept</span>
-                </button>
-                <button
-                  type="button"
-                  className="hmos-action-pill"
-                  onClick={() => void window.vela.respondPair(pendingPair.requestId, false)}
-                >
-                  <X size={13} />
-                  <span>Decline</span>
-                </button>
-              </div>
-            ) : (
-              <div className="popover-pair-btn-row">
-                <button
-                  type="button"
-                  className="hmos-action-pill"
-                  onClick={() => void window.vela.respondPair(pendingPair.requestId, false)}
-                >
-                  <X size={13} />
-                  <span>Cancel</span>
-                </button>
-              </div>
-            )}
-          </section>
-        );
-      })()}
-
-      {/* Paired Devices */}
-      <section className="popover-section">
-        <div className="popover-section-row">
-          <span className="popover-section-label">Paired Devices</span>
-          <span className="popover-count">{pairedDevices.length}</span>
-        </div>
-
-        {pairedDevices.length === 0 ? (
-          <div className="popover-empty-card">
-            <Radar size={16} />
-            <span>No paired devices yet. Pair a nearby device below to start beaming.</span>
+      <div className="popover-body">
+        {(notice || state.activeOutgoing) && (
+          <div className="popover-notice">
+            <span className="pop-dot is-live" />
+            <span className="popover-notice-text">
+              {state.activeOutgoing
+                ? `${state.activeOutgoing.status === 'complete' ? 'Sent' : `${state.activeOutgoing.pct}%`} · ${state.activeOutgoing.filename} → ${state.activeOutgoing.toName}`
+                : notice}
+            </span>
           </div>
-        ) : (
-          <div className="popover-device-list">
-            {pairedDevices.map((dev) => {
-              const st = formatDeviceStatus(dev);
-              const isSel = selectedTarget?.deviceId === dev.deviceId;
-              return (
-                <div
-                  key={dev.deviceId}
-                  className={`popover-device-row ${isSel ? 'is-selected' : ''}`}
-                  onClick={() => void window.vela.setActiveTarget(dev.deviceId)}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    void window.vela.setActiveTarget(dev.deviceId);
-                  }}
-                  onDrop={(e) => void handleDropFiles(e, dev)}
-                >
-                  <div className={`hmos-device-well small ${isSel ? 'is-active' : ''}`}>
-                    <DeviceGlyph kind={dev.kind} size={16} />
+        )}
+
+        {/* Pending Pair Banner */}
+        {pendingPair && (() => {
+          const pairDigits = pendingPair.code.replace(/\D/g, '');
+          const quietCode =
+            pairDigits.length === 6
+              ? `${pairDigits.slice(0, 3)} ${pairDigits.slice(3)}`
+              : pendingPair.code.replace(/-/g, ' ');
+          const pairRoute = pendingPair.peerLanIp
+            ? 'LAN'
+            : pendingPair.peerTailscaleIp
+              ? 'Tailscale'
+              : 'Nearby';
+          return (
+            <section className="popover-pair-banner">
+              <div className="popover-pair-banner-top">
+                <div className="popover-pair-icon">
+                  <Link2 size={14} />
+                </div>
+                <div className="popover-pair-info">
+                  <div className="popover-pair-heading">
+                    {pendingPair.direction === 'incoming'
+                      ? `${pendingPair.peerName} wants to pair`
+                      : `Pairing with ${pendingPair.peerName}…`}
                   </div>
-                  <div className="popover-device-meta">
-                    <div className="device-card-name">
-                      {dev.name}
-                      {state.proximityLockedDeviceId === dev.deviceId && (
-                        <span className="active-pill">Nearby</span>
-                      )}
-                      {isSel && <span className="active-pill">Portal Target</span>}
-                    </div>
-                    <div className="device-card-status">
-                      <span className={`status-dot dot-${st.tone}`} />
-                      <span>{st.label}</span>
-                    </div>
+                  <div className="popover-pair-code-line">
+                    {pairRoute} · <span className="pop-mono">{quietCode}</span>
                   </div>
+                </div>
+              </div>
+              {pendingPair.direction === 'incoming' ? (
+                <div className="popover-pair-btn-row">
                   <button
                     type="button"
-                    className="micro-btn"
-                    title={`Unpair ${dev.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void window.vela.unpairDevice(dev.deviceId);
-                      flashNotice(`Unpaired ${dev.name}`);
-                    }}
+                    className="pop-btn-pearl"
+                    onClick={() => void window.vela.respondPair(pendingPair.requestId, true)}
                   >
-                    <Unlink size={12} />
+                    <Check size={13} strokeWidth={2.3} />
+                    <span>Accept</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="pop-btn-quiet"
+                    onClick={() => void window.vela.respondPair(pendingPair.requestId, false)}
+                  >
+                    <X size={13} />
+                    <span>Decline</span>
                   </button>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+              ) : (
+                <div className="popover-pair-btn-row">
+                  <button
+                    type="button"
+                    className="pop-btn-quiet"
+                    onClick={() => void window.vela.respondPair(pendingPair.requestId, false)}
+                  >
+                    <X size={13} />
+                    <span>Cancel</span>
+                  </button>
+                </div>
+              )}
+            </section>
+          );
+        })()}
 
-      {/* Nearby Unpaired LAN Devices + Optional Pair via IP / Tailscale */}
-      <section className="popover-section">
-        <div className="popover-section-row">
-          <span className="popover-section-label">Nearby on Wi-Fi / LAN</span>
-          <div className="popover-section-tools">
-            <button
-              type="button"
-              className={`popover-ip-toggle ${showIpPair ? 'is-open' : ''}`}
-              onClick={() => {
-                setShowIpPair((v) => !v);
-                setIpStatus(null);
-              }}
-            >
-              <Globe size={11} />
-              <span>Pair via IP / Tailscale</span>
-            </button>
-            <span className="popover-count">{nearbyUnpaired.length}</span>
+        {/* Paired Devices */}
+        <section className="popover-section">
+          <div className="popover-section-row">
+            <span className="popover-section-label">Paired Devices</span>
+            <span className="popover-count">{pairedDevices.length}</span>
           </div>
-        </div>
 
-        {state.selfDevice.tailscaleIp && (
-          <div className="popover-tailscale-bar">
-            <div className="popover-tailscale-copy">
-              <span className="popover-tailscale-label">My Tailscale IP</span>
-              <span className="popover-tailscale-val">{state.selfDevice.tailscaleIp}</span>
+          {pairedDevices.length === 0 ? (
+            <div className="popover-empty-card">
+              <Radar size={15} />
+              <span>No paired devices yet. Pair a nearby device below to start beaming.</span>
             </div>
-            <button
-              type="button"
-              className={`popover-tailscale-btn ${copiedTsIp ? 'is-copied' : ''}`}
-              onClick={() => void handleCopyTailscaleIp()}
-            >
-              {copiedTsIp ? <Check size={11} strokeWidth={2.5} /> : <Copy size={11} />}
-              <span>{copiedTsIp ? 'Copied' : 'Copy'}</span>
-            </button>
-          </div>
-        )}
+          ) : (
+            <div className="popover-device-list">
+              {pairedDevices.map((dev) => {
+                const st = formatDeviceStatus(dev);
+                const isSel = selectedTarget?.deviceId === dev.deviceId;
+                const isProximity = state.proximityLockedDeviceId === dev.deviceId;
+                const dotClass =
+                  st.tone === 'ready'
+                    ? 'is-ready'
+                    : st.tone === 'always'
+                      ? 'is-live'
+                      : 'is-offline';
+                return (
+                  <div
+                    key={dev.deviceId}
+                    className={`pop-device-card ${isSel ? 'is-selected' : ''}`}
+                    onClick={() => void window.vela.setActiveTarget(dev.deviceId)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      void window.vela.setActiveTarget(dev.deviceId);
+                    }}
+                    onDrop={(e) => void handleDropFiles(e, dev)}
+                  >
+                    <div className={`pop-device-well ${isSel ? 'is-selected' : ''}`}>
+                      <DeviceGlyph kind={dev.kind} size={16} />
+                    </div>
+                    <div className="pop-device-meta">
+                      <div className="pop-device-name">
+                        <span className="pop-device-name-text">{dev.name}</span>
+                        {isSel && <span className="pop-target-tag">Portal</span>}
+                      </div>
+                      <div className="pop-device-status">
+                        <span className={`pop-dot ${dotClass}`} />
+                        <span>{st.label}</span>
+                        {isProximity && <span className="pop-proximity-note">· Nearby</span>}
+                      </div>
+                    </div>
+                    <div className="pop-device-actions">
+                      <button
+                        type="button"
+                        className="pop-micro-btn"
+                        title={dev.online ? `Send files to ${dev.name}` : `${dev.name} is offline`}
+                        disabled={!dev.online}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleSendFilesTo(dev);
+                        }}
+                      >
+                        <Upload size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="pop-micro-btn"
+                        title={
+                          dev.online ? `Send clipboard to ${dev.name}` : `${dev.name} is offline`
+                        }
+                        disabled={!dev.online}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleSendClipboardTo(dev);
+                        }}
+                      >
+                        <Clipboard size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="pop-micro-btn is-danger"
+                        title={`Unpair ${dev.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void window.vela.unpairDevice(dev.deviceId);
+                          flashNotice(`Unpaired ${dev.name}`);
+                        }}
+                      >
+                        <Unlink size={12} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-        {showIpPair && (
-          <form className="popover-ip-form" onSubmit={(e) => void handlePairByIp(e)}>
-            <div className="popover-ip-row">
-              <input
-                type="text"
-                className="popover-ip-input"
-                placeholder="100.x.y.z or IP:port"
-                value={ipInput}
-                onChange={(e) => setIpInput(e.target.value)}
-                disabled={ipPairing}
-              />
+          {selectedTarget && (
+            <div
+              className={`pop-dropzone ${dropActive ? 'is-active' : ''}`}
+              onDragEnter={(e) => {
+                e.preventDefault();
+                setDropActive(true);
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+                setDropActive(true);
+              }}
+              onDragLeave={() => setDropActive(false)}
+              onDrop={(e) => void handleDropFiles(e, selectedTarget)}
+              onClick={() => void handleSendFilesTo(selectedTarget)}
+            >
+              <div className="pop-dropzone-copy">
+                <div className="pop-dropzone-main">Drop files for {selectedTarget.name}</div>
+                <div className="pop-dropzone-sub">
+                  {selectedTarget.online
+                    ? 'Or drag straight into the top Celestial Portal'
+                    : 'Waiting for LAN or Tailscale connection'}
+                </div>
+              </div>
               <button
-                type="submit"
-                className="popover-pair-cta"
-                disabled={ipPairing || !ipInput.trim()}
+                type="button"
+                className="pop-btn-pearl is-sm"
+                disabled={!selectedTarget.online}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleSendFilesTo(selectedTarget);
+                }}
               >
-                <Link2 size={12} />
-                <span>{ipPairing ? 'Probing…' : 'Pair'}</span>
+                <Upload size={12} />
+                <span>Send</span>
               </button>
             </div>
-            {ipStatus && (
-              <div className={`popover-ip-status ${ipStatus.isError ? 'is-err' : 'is-ok'}`}>
-                {ipStatus.text}
-              </div>
-            )}
-          </form>
-        )}
+          )}
+        </section>
 
-        {nearbyUnpaired.length === 0 ? (
-          <div className="popover-empty-subtle">
-            Open Vela on another PC or Android on the same Wi-Fi to pair.
+        {/* Nearby & Pair via IP / Tailscale */}
+        <section className="popover-section">
+          <div className="popover-section-row">
+            <span className="popover-section-label">Nearby</span>
+            <div className="popover-section-tools">
+              <button
+                type="button"
+                className={`pop-ip-toggle ${showIpPair ? 'is-open' : ''}`}
+                onClick={() => {
+                  setShowIpPair((v) => !v);
+                  setIpStatus(null);
+                }}
+              >
+                <Globe size={11} />
+                <span>Pair via IP / Tailscale</span>
+              </button>
+              <span className="popover-count">{nearbyUnpaired.length}</span>
+            </div>
           </div>
-        ) : (
-          <div className="popover-device-list">
-            {nearbyUnpaired.map((dev) => (
-              <div key={dev.deviceId} className="popover-device-row">
-                <div className="hmos-device-well small">
-                  <DeviceGlyph kind={dev.kind} size={16} />
-                </div>
-                <div className="popover-device-meta">
-                  <div className="device-card-name">{dev.name}</div>
-                  <div className="device-card-status">
-                    <span className="status-dot dot-ready" />
-                    <span>{dev.lanIp}</span>
-                  </div>
-                </div>
+
+          {state.selfDevice.tailscaleIp && (
+            <div className="pop-ts-bar">
+              <div className="pop-ts-copy">
+                <span className="pop-ts-label">Tailscale</span>
+                <span className="pop-ts-val">{state.selfDevice.tailscaleIp}</span>
+              </div>
+              <button
+                type="button"
+                className={`pop-ts-btn ${copiedTsIp ? 'is-copied' : ''}`}
+                onClick={() => void handleCopyTailscaleIp()}
+              >
+                {copiedTsIp ? <Check size={11} strokeWidth={2.5} /> : <Copy size={11} />}
+                <span>{copiedTsIp ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          )}
+
+          {showIpPair && (
+            <form className="pop-ip-form" onSubmit={(e) => void handlePairByIp(e)}>
+              <div className="pop-ip-row">
+                <input
+                  type="text"
+                  className="pop-ip-input"
+                  placeholder="100.x.y.z or IP:port"
+                  value={ipInput}
+                  onChange={(e) => setIpInput(e.target.value)}
+                  disabled={ipPairing}
+                />
                 <button
-                  type="button"
-                  className="popover-pair-cta"
-                  disabled={pairingId === dev.deviceId}
-                  onClick={() => void handleRequestPair(dev)}
+                  type="submit"
+                  className="pop-btn-pearl is-sm"
+                  disabled={ipPairing || !ipInput.trim()}
                 >
                   <Link2 size={12} />
-                  <span>
-                    {pairingId === dev.deviceId ||
-                    (pendingPair?.direction === 'outgoing' && pendingPair.peerId === dev.deviceId)
-                      ? 'Sent…'
-                      : 'Pair'}
-                  </span>
+                  <span>{ipPairing ? 'Probing…' : 'Pair'}</span>
                 </button>
               </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Seamless Sync Toggles */}
-      <section className="popover-clip-card">
-        <div className="popover-clip-left">
-          <div className="popover-clip-icon">
-            <Clipboard size={15} />
-          </div>
-          <div>
-            <div className="popover-clip-title">Auto Clipboard Sync</div>
-            <div className="popover-clip-sub">Sync copied text across paired devices</div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          role="switch"
-          aria-checked={state.autoClipboardSync}
-          className={`hmos-switch ${state.autoClipboardSync ? 'is-on' : ''}`}
-          onClick={async () => {
-            const next = await window.vela.setAutoClipboardSync(!state.autoClipboardSync);
-            flashNotice(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
-          }}
-        >
-          <span className="hmos-switch-thumb" />
-        </button>
-      </section>
-
-      <section className="popover-clip-card">
-        <div className="popover-clip-left">
-          <div className="popover-clip-icon">
-            <FolderOpen size={15} />
-          </div>
-          <div>
-            <div className="popover-clip-title">Auto-Open Saved Folder</div>
-            <div className="popover-clip-sub">Reveal received photos, videos &amp; files</div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          role="switch"
-          aria-checked={state.autoOpenReceived}
-          className={`hmos-switch ${state.autoOpenReceived ? 'is-on' : ''}`}
-          onClick={async () => {
-            const next = await window.vela.setAutoOpenReceived(!state.autoOpenReceived);
-            flashNotice(next ? 'Auto-open folder ON' : 'Auto-open folder OFF');
-          }}
-        >
-          <span className="hmos-switch-thumb" />
-        </button>
-      </section>
-
-      <section className="popover-clip-card">
-        <div className="popover-clip-left">
-          <div className="popover-clip-icon">
-            <FolderTree size={15} />
-          </div>
-          <div>
-            <div className="popover-clip-title">Auto-Sort by File Category</div>
-            <div className="popover-clip-sub">
-              Organize default folder into Images, Videos, Documents…
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          role="switch"
-          aria-checked={state.sortByCategory}
-          className={`hmos-switch ${state.sortByCategory ? 'is-on' : ''}`}
-          onClick={async () => {
-            const next = await window.vela.setSortByCategory(!state.sortByCategory);
-            flashNotice(next ? 'Auto-sort by category ON' : 'Auto-sort by category OFF');
-          }}
-        >
-          <span className="hmos-switch-thumb" />
-        </button>
-      </section>
-
-      <section className="popover-clip-card">
-        <div className="popover-clip-left">
-          <div className="popover-clip-icon">
-            <Bluetooth size={15} />
-          </div>
-          <div>
-            <div className="popover-clip-title">BLE Proximity</div>
-            <div className="popover-clip-sub">
-              {!state.bleProximityEnabled
-                ? 'Paused'
-                : state.bleStatus === 'available'
-                  ? 'Ready · Bring paired phone close'
-                  : state.bleStatus === 'disabled'
-                    ? 'BT Off · Turn on Bluetooth to auto-target'
-                    : 'Unavailable · Bluetooth LE adapter not found'}
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          role="switch"
-          aria-checked={state.bleProximityEnabled}
-          className={`hmos-switch ${state.bleProximityEnabled ? 'is-on' : ''}`}
-          onClick={async () => {
-            const next = await window.vela.setBleProximityEnabled(!state.bleProximityEnabled);
-            flashNotice(next ? 'BLE Proximity ON' : 'BLE Proximity paused');
-          }}
-        >
-          <span className="hmos-switch-thumb" />
-        </button>
-      </section>
-
-      {/* Direct Send Drop Zone */}
-      {selectedTarget && (
-        <section className="popover-send-block">
-          <div
-            className={`hmos-dropzone ${dropActive ? 'is-active' : ''}`}
-            onDragEnter={(e) => {
-              e.preventDefault();
-              setDropActive(true);
-            }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-              setDropActive(true);
-            }}
-            onDragLeave={() => setDropActive(false)}
-            onDrop={(e) => void handleDropFiles(e, selectedTarget)}
-            onClick={() => void handleBrowseFiles()}
-          >
-            <div className="hmos-dropzone-icon">
-              <Upload size={16} />
-            </div>
-            <div className="hmos-dropzone-copy">
-              <div className="hmos-dropzone-main">Send files to {selectedTarget.name}</div>
-              <div className="hmos-dropzone-sub">
-                {selectedTarget.online
-                  ? 'Drop here, drag to top Celestial Portal, or click to browse'
-                  : 'Device offline · Waiting for LAN connection'}
-              </div>
-            </div>
-          </div>
-
-          <div className="popover-quick-actions">
-            <button
-              type="button"
-              className="hmos-secondary-btn"
-              disabled={!selectedTarget.online}
-              onClick={() => void handleManualClipboard()}
-            >
-              <Clipboard size={13} />
-              <span>Send Clipboard Now</span>
-            </button>
-          </div>
-        </section>
-      )}
-
-      {(notice || state.activeOutgoing) && (
-        <div className="popover-notice">
-          {state.activeOutgoing
-            ? `${state.activeOutgoing.status === 'complete' ? 'Sent' : `${state.activeOutgoing.pct}%`} · ${state.activeOutgoing.filename} → ${state.activeOutgoing.toName}`
-            : notice}
-        </div>
-      )}
-
-      {/* Recent Transfers */}
-      <section className="popover-history">
-        <div className="popover-section-row">
-          <span className="popover-section-label">Recent Transfers</span>
-          <span className="popover-count">{state.history.length}</span>
-        </div>
-
-        {state.history.length === 0 ? (
-          <div className="popover-empty">
-            <p>
-              Drag any file straight up into the top Celestial Portal or press{' '}
-              <kbd>Ctrl+Shift+B</kbd>.
-            </p>
-          </div>
-        ) : (
-          <div className="popover-history-list">
-            {state.history.map((item) => (
-              <div key={item.id} className="popover-history-row">
-                <div className={`history-dir-icon ${item.direction}`}>
-                  {item.direction === 'in' ? (
-                    <ArrowDownLeft size={13} />
-                  ) : (
-                    <ArrowUpRight size={13} />
-                  )}
+              {ipStatus && (
+                <div className={`pop-ip-status ${ipStatus.isError ? 'is-err' : 'is-ok'}`}>
+                  {ipStatus.text}
                 </div>
+              )}
+            </form>
+          )}
 
-                <div className="history-info">
-                  <div className="history-filename" title={item.filename}>
-                    {item.filename}
-                  </div>
-                  <div className="history-meta-line">
-                    <span>
-                      {item.direction === 'in' ? `From ${item.peerName}` : `To ${item.peerName}`}
-                    </span>
-                    <span>·</span>
-                    <span>{item.savedFolder || formatViaBadge(item.via)}</span>
-                    <span>·</span>
-                    <span>{formatBytes(item.sizeBytes)}</span>
-                    <span>·</span>
-                    <span>{formatRelativeTime(item.timestamp)}</span>
-                  </div>
-                </div>
-
-                <div className="history-row-actions">
-                  {item.kind === 'clipboard' ? (
+          {nearbyUnpaired.length === 0 ? (
+            <div className="popover-empty-subtle">
+              Open Vela on another PC or Android on the same Wi-Fi to pair.
+            </div>
+          ) : (
+            <div className="popover-device-list">
+              {nearbyUnpaired.map((dev) => {
+                const isSending =
+                  pairingId === dev.deviceId ||
+                  (pendingPair?.direction === 'outgoing' && pendingPair.peerId === dev.deviceId);
+                return (
+                  <div key={dev.deviceId} className="pop-device-card">
+                    <div className="pop-device-well">
+                      <DeviceGlyph kind={dev.kind} size={16} />
+                    </div>
+                    <div className="pop-device-meta">
+                      <div className="pop-device-name">
+                        <span className="pop-device-name-text">{dev.name}</span>
+                      </div>
+                      <div className="pop-device-status">
+                        <span className="pop-dot is-ready" />
+                        <span className="pop-mono">{dev.lanIp || dev.tailscaleIp || 'LAN'}</span>
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      className={`micro-btn ${copiedId === item.id ? 'is-copied' : ''}`}
-                      title={copiedId === item.id ? 'Copied' : 'Copy text'}
-                      onClick={async () => {
-                        setCopiedId(item.id);
-                        await window.vela.copyItem({
-                          kind: 'clipboard',
-                          text: item.textPreview || item.filename,
-                        });
-                        window.setTimeout(() => setCopiedId((cur) => (cur === item.id ? null : cur)), 1600);
-                      }}
+                      className="pop-btn-pearl is-sm"
+                      disabled={pairingId === dev.deviceId}
+                      onClick={() => void handleRequestPair(dev)}
                     >
-                      {copiedId === item.id ? <Check size={12} strokeWidth={2.5} /> : <Copy size={12} />}
+                      <Link2 size={12} />
+                      <span>{isSending ? 'Sent…' : 'Pair'}</span>
                     </button>
-                  ) : (
-                    item.savedPath && (
-                      <>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Preferences & Celestial Toggles */}
+        <section className="popover-section">
+          <div className="popover-section-row">
+            <span className="popover-section-label">Preferences</span>
+          </div>
+
+          <div className="pop-settings-group">
+            <div className="pop-setting-row">
+              <div className="pop-setting-left">
+                <div className="pop-setting-icon">
+                  <Clipboard size={14} />
+                </div>
+                <div className="pop-setting-copy">
+                  <div className="pop-setting-title">Auto Clipboard</div>
+                  <div className="pop-setting-sub">Sync copied text &amp; images across devices</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={state.autoClipboardSync}
+                aria-label="Auto Clipboard"
+                className={`celestial-switch ${state.autoClipboardSync ? 'is-on' : ''}`}
+                onClick={async () => {
+                  const next = await window.vela.setAutoClipboardSync(!state.autoClipboardSync);
+                  flashNotice(next ? 'Auto clipboard ON' : 'Auto clipboard paused');
+                }}
+              >
+                <span className="celestial-switch-thumb" />
+              </button>
+            </div>
+
+            <div className="pop-setting-row">
+              <div className="pop-setting-left">
+                <div className="pop-setting-icon">
+                  <FolderOpen size={14} />
+                </div>
+                <div className="pop-setting-copy">
+                  <div className="pop-setting-title">Auto-Open Folder</div>
+                  <div className="pop-setting-sub">Reveal saved photos, videos &amp; files</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={state.autoOpenReceived}
+                aria-label="Auto-Open Folder"
+                className={`celestial-switch ${state.autoOpenReceived ? 'is-on' : ''}`}
+                onClick={async () => {
+                  const next = await window.vela.setAutoOpenReceived(!state.autoOpenReceived);
+                  flashNotice(next ? 'Auto-open folder ON' : 'Auto-open folder OFF');
+                }}
+              >
+                <span className="celestial-switch-thumb" />
+              </button>
+            </div>
+
+            <div className="pop-setting-row">
+              <div className="pop-setting-left">
+                <div className="pop-setting-icon">
+                  <FolderTree size={14} />
+                </div>
+                <div className="pop-setting-copy">
+                  <div className="pop-setting-title">Sort by Category</div>
+                  <div className="pop-setting-sub">Organize into Images, Videos, Documents…</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={state.sortByCategory}
+                aria-label="Sort by Category"
+                className={`celestial-switch ${state.sortByCategory ? 'is-on' : ''}`}
+                onClick={async () => {
+                  const next = await window.vela.setSortByCategory(!state.sortByCategory);
+                  flashNotice(next ? 'Sort by category ON' : 'Sort by category OFF');
+                }}
+              >
+                <span className="celestial-switch-thumb" />
+              </button>
+            </div>
+
+            <div className="pop-setting-row">
+              <div className="pop-setting-left">
+                <div className="pop-setting-icon">
+                  <Bluetooth size={14} />
+                </div>
+                <div className="pop-setting-copy">
+                  <div className="pop-setting-title">BLE Proximity</div>
+                  <div className="pop-setting-sub">
+                    {!state.bleProximityEnabled
+                      ? 'Paused'
+                      : state.bleStatus === 'available'
+                        ? 'Ready · Bring paired phone close'
+                        : state.bleStatus === 'disabled'
+                          ? 'Bluetooth off · Enable to auto-target'
+                          : 'Bluetooth LE adapter unavailable'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={state.bleProximityEnabled}
+                aria-label="BLE Proximity"
+                className={`celestial-switch ${state.bleProximityEnabled ? 'is-on' : ''}`}
+                onClick={async () => {
+                  const next = await window.vela.setBleProximityEnabled(!state.bleProximityEnabled);
+                  flashNotice(next ? 'BLE Proximity ON' : 'BLE Proximity paused');
+                }}
+              >
+                <span className="celestial-switch-thumb" />
+              </button>
+            </div>
+
+            <div className="pop-setting-row">
+              <div className="pop-setting-left">
+                <div className="pop-setting-icon">
+                  <Power size={14} />
+                </div>
+                <div className="pop-setting-copy">
+                  <div className="pop-setting-title">Start on Login</div>
+                  <div className="pop-setting-sub">Launch quietly in the system tray</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={state.startOnLogin}
+                aria-label="Start on Login"
+                className={`celestial-switch ${state.startOnLogin ? 'is-on' : ''}`}
+                onClick={async () => {
+                  const next = await window.vela.setStartOnLogin(!state.startOnLogin);
+                  flashNotice(next ? 'Start on login enabled' : 'Start on login disabled');
+                }}
+              >
+                <span className="celestial-switch-thumb" />
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Activity History */}
+        <section className="popover-history">
+          <div className="popover-section-row">
+            <span className="popover-section-label">Activity History</span>
+            <span className="popover-count">{state.history.length}</span>
+          </div>
+
+          {state.history.length === 0 ? (
+            <div className="popover-empty">
+              <p>
+                Drag any file into the top Celestial Portal or press <kbd>Ctrl+Shift+B</kbd>.
+              </p>
+            </div>
+          ) : (
+            <div className="popover-history-list">
+              {state.history.map((item) => {
+                const isCopied = copiedId === item.id;
+                const canCopy = item.kind === 'clipboard' || Boolean(item.savedPath);
+                return (
+                  <div key={item.id} className="pop-history-row">
+                    <div className="pop-history-thumb">
+                      {item.thumbBase64 ? (
+                        <img
+                          src={thumbSrcFromBase64(item.thumbBase64)}
+                          alt=""
+                          className="pop-history-img"
+                        />
+                      ) : (
+                        <HistoryFileGlyph item={item} />
+                      )}
+                      <span
+                        className={`pop-history-dir ${item.direction}`}
+                        aria-hidden="true"
+                      >
+                        {item.direction === 'in' ? (
+                          <ArrowDownLeft size={9} strokeWidth={2.4} />
+                        ) : (
+                          <ArrowUpRight size={9} strokeWidth={2.4} />
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="pop-history-info">
+                      <div className="pop-history-filename" title={item.filename}>
+                        {item.kind === 'clipboard' && item.textPreview
+                          ? item.textPreview
+                          : item.filename}
+                      </div>
+                      <div className={`pop-history-meta ${isCopied ? 'is-copied' : ''}`}>
+                        {isCopied
+                          ? 'Copied · Ctrl+V'
+                          : `${item.peerName} · ${item.savedFolder || formatViaBadge(item.via)} · ${formatBytes(item.sizeBytes)} · ${formatRelativeTime(item.timestamp)}`}
+                      </div>
+                    </div>
+
+                    <div className="pop-history-actions">
+                      {item.savedPath && (
                         <button
                           type="button"
-                          className="micro-btn"
+                          className="pop-btn-pearl is-xs"
                           title="Open"
                           onClick={() => void window.vela.openPath(item.savedPath!)}
                         >
-                          <ExternalLink size={12} />
+                          <span>Open</span>
                         </button>
+                      )}
+                      {canCopy && (
                         <button
                           type="button"
-                          className="micro-btn"
+                          data-qa-copy-btn={item.id}
+                          className={`pop-micro-btn ${isCopied ? 'is-copied' : ''}`}
+                          title={
+                            isCopied
+                              ? 'Copied · Ctrl+V'
+                              : item.kind === 'clipboard'
+                                ? 'Copy text'
+                                : 'Copy file'
+                          }
+                          onClick={() => void handleCopyHistoryItem(item)}
+                        >
+                          {isCopied ? <Check size={12} strokeWidth={2.5} /> : <Copy size={12} />}
+                        </button>
+                      )}
+                      {item.savedPath && (
+                        <button
+                          type="button"
+                          className="pop-micro-btn"
                           title="Show in Folder"
                           onClick={() => void window.vela.revealInFolder(item.savedPath!)}
                         >
                           <FolderOpen size={12} />
                         </button>
-                      </>
-                    )
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

@@ -14,9 +14,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,13 +28,22 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,27 +57,38 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.veladrop.app.R
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.ProtocolConstants
 import com.veladrop.app.ui.components.ActiveSuctionAnim
+import com.veladrop.app.ui.components.CelestialPalette
+import com.veladrop.app.ui.components.PearlPrimaryButton
 import com.veladrop.app.ui.components.QuickDragBeamHost
 import com.veladrop.app.ui.components.QuickDragMediaStrip
+import com.veladrop.app.ui.components.QuietGlassButton
 import com.veladrop.app.ui.components.SEND_IMPACT_DELAY_MS
 import com.veladrop.app.ui.components.SEND_IMPACT_INGEST_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_COLLAPSE_EASING
@@ -76,6 +98,8 @@ import com.veladrop.app.ui.components.SEND_VACUUM_TOTAL_MS
 import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.components.TopEdgeSuperPortal
 import com.veladrop.app.ui.components.archPocketClipShape
+import com.veladrop.app.ui.components.celestialGlassSurface
+import com.veladrop.app.ui.components.celestialIslandSurface
 import com.veladrop.app.ui.components.evaluatePortalIngestionPose
 import com.veladrop.app.ui.components.findNearestDevice
 import com.veladrop.app.ui.haptics.VelaHaptics
@@ -87,10 +111,24 @@ import com.veladrop.app.ui.theme.HmosTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private fun deviceIconFor(kind: String): ImageVector = when (kind) {
+    "pc" -> Icons.Rounded.Computer
+    "server" -> Icons.Rounded.CloudDone
+    "phone" -> Icons.Rounded.Smartphone
+    else -> Icons.Rounded.Devices
+}
+
+private fun compactRouteLabel(device: DeviceRecord): String {
+    if (!device.online) return "Offline"
+    val isTailscale = device.route == ProtocolConstants.VIA_DIRECT_TAILSCALE ||
+        (device.lanIp.isBlank() && device.tailscaleIp.isNotBlank())
+    return if (isTailscale) "Tailscale" else "LAN"
+}
+
 /**
- * HarmonyOS NEXT Share Sheet Target (ACTION_SEND / ACTION_SEND_MULTIPLE):
- * Clean translucent blurred veil + Top-Edge Downward Portal Ring + single-point fan-out pills
- * + centered preview card with smooth shrink-to-portal send and unhurried 400ms close.
+ * Celestial Smoked Obsidian Share Sheet Target (ACTION_SEND / ACTION_SEND_MULTIPLE):
+ * Deep obsidian blurred veil + Top-Edge Celestial Portal Dome + Smoked Obsidian preview card
+ * with device selector rows, Pearl-Glass primary CTA, and 3-phase Genie suction send.
  */
 @Composable
 fun SharePortalOverlayScreen(
@@ -110,6 +148,11 @@ fun SharePortalOverlayScreen(
     var rootSize by remember { mutableStateOf(IntSize(1080, 2400)) }
     val bubbleCenters = remember { mutableStateMapOf<String, Offset>() }
     var hoveredId by remember { mutableStateOf<String?>(null) }
+    var selectedTargetId by remember(devices) {
+        mutableStateOf(
+            (devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull())?.deviceId,
+        )
+    }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var cardCenterRoot by remember { mutableStateOf(Offset(540f, 1450f)) }
     var launchingTarget by remember { mutableStateOf<DeviceRecord?>(null) }
@@ -120,6 +163,12 @@ fun SharePortalOverlayScreen(
     val impactPull = remember { Animatable(0f) }
     val closeAnim = remember { Animatable(0f) }
     val shaderTime = rememberShaderTime(active = true)
+
+    val selectedTarget = remember(devices, selectedTargetId) {
+        devices.firstOrNull { it.deviceId == selectedTargetId }
+            ?: devices.firstOrNull { it.online && !it.isAlwaysOn }
+            ?: devices.firstOrNull()
+    }
 
     val animatedDrag by animateOffsetAsState(
         targetValue = dragOffset,
@@ -150,11 +199,6 @@ fun SharePortalOverlayScreen(
         label = "sharePull",
     )
 
-    val targetIdx = devices.indexOfFirst { it.deviceId == hoveredId }
-    val focusX = if (targetIdx >= 0 && devices.isNotEmpty()) {
-        (targetIdx + 0.5f) / devices.size.toFloat()
-    } else 0.5f
-
     fun smoothDismiss() {
         if (isClosing || launchingTarget != null) return
         isClosing = true
@@ -171,6 +215,7 @@ fun SharePortalOverlayScreen(
         if (launchingTarget != null || isClosing) return
         launchingTarget = target
         hoveredId = target.deviceId
+        selectedTargetId = target.deviceId
         suctionOrigin = origin
         haptics.suctionThud()
         onSelectTarget(target)
@@ -208,7 +253,7 @@ fun SharePortalOverlayScreen(
             .fillMaxSize()
             .onGloballyPositioned { rootSize = it.size },
     ) {
-        // Soft frosted scrim behind the downward portal ring (pairs with native Android 12+ FLAG_BLUR_BEHIND)
+        // Deep AMOLED obsidian veil behind the downward portal dome (pairs with native Android 12+ FLAG_BLUR_BEHIND)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -221,17 +266,17 @@ fun SharePortalOverlayScreen(
         TopEdgeSuperPortal(
             visible = !isClosing,
             devices = devices,
-            hoveredDeviceId = hoveredId,
+            hoveredDeviceId = hoveredId ?: selectedTarget?.deviceId,
             proximity = portalProx,
             pull = portalPull,
             ingest = ingestAnim.value,
-            subtitle = "Swipe up to send",
+            subtitle = "Swipe up or tap Send",
             onBubbleTap = { dev -> fireBeam(dev, cardCenterRoot) },
             onBubbleCenterMeasured = { id, cx, cy -> bubbleCenters[id] = Offset(cx, cy) },
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
-        // Centered Liquid Glass Preview Card ("Swipe up to send") with 3-Phase Causal Genie Ingestion
+        // Centered Celestial Smoked Obsidian Preview Card with 3-Phase Causal Genie Ingestion
         val archMetrics = computePortalArchMetrics(
             portalHeightPx = PORTAL_CANVAS_HEIGHT_DP * density,
             expand = if (isClosing) 0f else 1f,
@@ -247,7 +292,7 @@ fun SharePortalOverlayScreen(
             )
         } else null
         val anchorNormX = ingestionPose?.anchorX ?: 0.5f
-        val cardShape = RoundedCornerShape(28.dp)
+        val cardShape = RoundedCornerShape(26.dp)
         val cardWarp = when {
             ingestionPose != null -> ingestionPose.warp
             isClosing -> (closeP * 0.55f).coerceIn(0f, 0.55f)
@@ -273,7 +318,8 @@ fun SharePortalOverlayScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(top = 110.dp, start = 32.dp, end = 32.dp),
+                    .padding(top = 96.dp, start = 24.dp, end = 24.dp)
+                    .widthIn(max = 356.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
@@ -315,168 +361,302 @@ fun SharePortalOverlayScreen(
                                 blurPx = ingestionPose?.blurPx ?: 0f,
                                 timeProvider = { shaderTime.value },
                             )
-                    .pointerInput(devices) {
-                        detectDragGestures(
-                            onDragStart = { haptics.portalPull() },
-                            onDrag = { change, amount ->
-                                if (isClosing || launchingTarget != null) return@detectDragGestures
-                                change.consume()
-                                dragOffset += amount
-                                val curPos = cardCenterRoot + dragOffset
-                                val nextHover = if (dragOffset.y < -64f && devices.isNotEmpty()) {
-                                    findNearestDevice(curPos, devices, bubbleCenters, rootSize.width)
-                                } else null
-                                if (nextHover != hoveredId) {
-                                    hoveredId = nextHover
-                                    if (nextHover != null) haptics.hoverTick()
-                                }
-                            },
-                            onDragEnd = {
-                                val chosen = devices.firstOrNull { it.deviceId == hoveredId }
-                                if (chosen != null && dragOffset.y < -90f) {
-                                    fireBeam(chosen, cardCenterRoot + dragOffset)
-                                } else {
-                                    dragOffset = Offset.Zero
-                                    hoveredId = null
-                                }
-                            },
-                            onDragCancel = {
-                                dragOffset = Offset.Zero
-                                hoveredId = null
-                            },
-                        )
-                    }
-                    .fillMaxWidth()
-                    .shadow(20.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.14f))
-                    .clip(cardShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(palette.liquidGlassTop, palette.liquidGlassBottom),
-                        ),
-                    )
-                    .border(
-                        (0.9f + 1.3f * rimGlow).dp,
-                        if (rimGlow > 0.02f) {
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xFFF2FAFF).copy(alpha = (0.80f + 0.20f * rimGlow).coerceIn(0f, 1f)),
-                                    Color(0xFF7DD3FC).copy(alpha = (0.50f + 0.50f * rimGlow).coerceIn(0f, 1f)),
-                                ),
-                            )
-                        } else {
-                            Brush.verticalGradient(listOf(palette.liquidRimTop, palette.liquidRimBottom))
-                        },
-                        cardShape,
-                    ),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
+                            .pointerInput(devices, selectedTarget) {
+                                detectDragGestures(
+                                    onDragStart = { haptics.portalPull() },
+                                    onDrag = { change, amount ->
+                                        if (isClosing || launchingTarget != null) return@detectDragGestures
+                                        change.consume()
+                                        dragOffset += amount
+                                        val curPos = cardCenterRoot + dragOffset
+                                        val nextHover = if (dragOffset.y < -64f && devices.isNotEmpty()) {
+                                            findNearestDevice(curPos, devices, bubbleCenters, rootSize.width)
+                                        } else null
+                                        if (nextHover != hoveredId) {
+                                            hoveredId = nextHover
+                                            if (nextHover != null) haptics.hoverTick()
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val chosen = devices.firstOrNull { it.deviceId == hoveredId } ?: selectedTarget
+                                        if (chosen != null && dragOffset.y < -90f) {
+                                            fireBeam(chosen, cardCenterRoot + dragOffset)
+                                        } else {
+                                            dragOffset = Offset.Zero
+                                            hoveredId = null
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragOffset = Offset.Zero
+                                        hoveredId = null
+                                    },
+                                )
+                            }
                             .fillMaxWidth()
-                            .height(if (previewThumb != null) 180.dp else 92.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(palette.pillSurface),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (previewThumb != null) {
-                            Image(
-                                bitmap = previewThumb.asImageBitmap(),
-                                contentDescription = title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
+                            .shadow(24.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.62f))
+                            .celestialIslandSurface(
+                                cornerRadius = 26.dp,
+                                rimBoost = 1.08f + rimGlow * 0.42f,
                             )
-                        } else {
-                            Icon(
-                                imageVector = if (isClipboard) Icons.Rounded.ContentPaste else Icons.Rounded.Description,
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(36.dp),
+                            .then(
+                                if (rimGlow > 0.02f) {
+                                    Modifier.border(
+                                        (1.0f + 1.1f * rimGlow).dp,
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color(0xFFF2FAFF).copy(alpha = (0.78f + 0.22f * rimGlow).coerceIn(0f, 1f)),
+                                                Color(0xFF7DD3FC).copy(alpha = (0.48f + 0.52f * rimGlow).coerceIn(0f, 1f)),
+                                            ),
+                                        ),
+                                        cardShape,
+                                    )
+                                } else Modifier,
+                            ),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                        ) {
+                            // Top emblem + quiet close bar
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_launcher_vela),
+                                        contentDescription = "Vela",
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Text(
+                                        text = "Share via Vela",
+                                        color = palette.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.quietGlass)
+                                        .border(0.75.dp, palette.quietGlassBorder, CircleShape)
+                                        .clickable(enabled = launchingTarget == null && !isClosing, onClick = ::smoothDismiss),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Close",
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+
+                            // Smoked obsidian preview well
+                            val thumbShape = RoundedCornerShape(18.dp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(if (previewThumb != null) 144.dp else 72.dp)
+                                    .clip(thumbShape)
+                                    .background(Color(0xFF070B14))
+                                    .border(0.75.dp, palette.hairline, thumbShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (previewThumb != null) {
+                                    Image(
+                                        bitmap = previewThumb.asImageBitmap(),
+                                        contentDescription = title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isClipboard) Icons.Rounded.ContentPaste else Icons.Rounded.Description,
+                                        contentDescription = null,
+                                        tint = CelestialPalette.IceCyanLight,
+                                        modifier = Modifier.size(30.dp),
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+
+                            Text(
+                                text = title,
+                                color = CelestialPalette.TextPrimary,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = subtitle,
+                                color = CelestialPalette.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+
+                            Spacer(Modifier.height(14.dp))
+
+                            // Compact device selector rows
+                            if (devices.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    devices.take(3).forEach { dev ->
+                                        val isSelected = selectedTarget?.deviceId == dev.deviceId
+                                        val rowShape = RoundedCornerShape(14.dp)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(rowShape)
+                                                .background(if (isSelected) Color(0xFF131D30) else Color(0xFF0A101D))
+                                                .border(
+                                                    0.8.dp,
+                                                    if (isSelected) Color(0x60BAE6FD) else palette.hairline,
+                                                    rowShape,
+                                                )
+                                                .clickable(enabled = launchingTarget == null && !isClosing) {
+                                                    selectedTargetId = dev.deviceId
+                                                    haptics.hoverTick()
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = deviceIconFor(dev.kind),
+                                                contentDescription = dev.name,
+                                                tint = if (isSelected) CelestialPalette.IceCyanLight else palette.textSecondary,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = dev.name,
+                                                    color = palette.textPrimary,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(5.5.dp)
+                                                            .clip(CircleShape)
+                                                            .background(if (dev.online) palette.onlineDot else palette.queueText),
+                                                    )
+                                                    Spacer(Modifier.width(5.dp))
+                                                    Text(
+                                                        text = compactRouteLabel(dev),
+                                                        color = palette.textSecondary,
+                                                        fontSize = 11.sp,
+                                                    )
+                                                }
+                                            }
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = CelestialPalette.IceCyanLight,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                if (selectedTarget != null) {
+                                    PearlPrimaryButton(
+                                        text = "Send to ${selectedTarget.name}",
+                                        icon = Icons.Rounded.ArrowUpward,
+                                        height = 40.dp,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        enabled = launchingTarget == null && !isClosing,
+                                        onClick = { fireBeam(selectedTarget, cardCenterRoot) },
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "No paired devices yet. Open Vela to pair a PC or phone.",
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                QuietGlassButton(
+                                    text = "Close",
+                                    height = 38.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = ::smoothDismiss,
+                                )
+                            }
+                        }
+
+                        if (ingestionPose != null && ingestionPose.glowAlpha > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color(0xFFF2FAFF).copy(alpha = ingestionPose.glowAlpha),
+                                                Color(0xFF7DD3FC).copy(alpha = ingestionPose.glowAlpha * 0.65f),
+                                            ),
+                                        ),
+                                    ),
                             )
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = title,
-                        color = palette.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = subtitle,
-                        color = palette.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
-                if (ingestionPose != null && ingestionPose.glowAlpha > 0.01f) {
-                    Box(
+
+                Spacer(Modifier.height(16.dp))
+
+                // Celestial Smoked Obsidian "Swipe up to beam" whisper pill
+                if (launchingTarget == null && !isClosing && devices.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .matchParentSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color(0xFFF2FAFF).copy(alpha = ingestionPose.glowAlpha),
-                                        Color(0xFF7DD3FC).copy(alpha = ingestionPose.glowAlpha * 0.65f),
-                                    ),
-                                ),
-                            ),
-                    )
+                            .celestialIslandSurface(cornerRadius = 99.dp, rimBoost = 0.85f)
+                            .padding(horizontal = 15.dp, vertical = 7.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = null,
+                            tint = CelestialPalette.IceCyanLight,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Swipe up to beam",
+                            color = CelestialPalette.TextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
-            }
-
-            Spacer(Modifier.height(22.dp))
-
-            // Liquid Glass "Swipe up to send" cue
-            if (launchingTarget == null && !isClosing) {
-                val cueShape = RoundedCornerShape(99.dp)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .clip(cueShape)
-                        .background(
-                            Brush.verticalGradient(listOf(palette.liquidGlassTop, palette.liquidGlassBottom)),
-                        )
-                        .border(
-                            0.8.dp,
-                            Brush.verticalGradient(listOf(palette.liquidRimTop, palette.liquidRimBottom)),
-                            cueShape,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "Swipe up to send",
-                        color = palette.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        }
         }
     }
 }
 
 /**
- * Clean HarmonyOS Bottom Quick-Drag Sheet launched by Quick Settings Tile / Edge Handle.
- * Uses unhurried 400ms smooth shrink/fade close before finishing the activity.
+ * Celestial Smoked Obsidian Bottom Quick-Beam Sheet launched by Quick Settings Tile / Home shortcut.
+ * Matches Celestial Liquid Island: obsidian glass + specular top rim + device selector chips +
+ * roomier drag-up rail + Pearl-Glass primary CTA.
  */
 @Composable
 fun QuickBeamSheetOverlayScreen(
@@ -492,6 +672,24 @@ fun QuickBeamSheetOverlayScreen(
     val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     var isClosing by remember { mutableStateOf(false) }
     val closeAnim = remember { Animatable(0f) }
+
+    var selectedTargetId by remember(devices) {
+        mutableStateOf(
+            (devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull())?.deviceId,
+        )
+    }
+    var selectedItemId by remember(items) {
+        mutableStateOf(items.firstOrNull()?.id)
+    }
+
+    val selectedTarget = remember(devices, selectedTargetId) {
+        devices.firstOrNull { it.deviceId == selectedTargetId }
+            ?: devices.firstOrNull { it.online && !it.isAlwaysOn }
+            ?: devices.firstOrNull()
+    }
+    val selectedItem = remember(items, selectedItemId) {
+        items.firstOrNull { it.id == selectedItemId } ?: items.firstOrNull()
+    }
 
     fun smoothDismiss(afterPortalCollapse: Boolean = false) {
         if (isClosing) return
@@ -509,36 +707,47 @@ fun QuickBeamSheetOverlayScreen(
         devices = devices,
         haptics = haptics,
         onBeamItem = onBeamItem,
-        modifier = Modifier.background(Color.Black.copy(alpha = 0.22f * (1f - c))),
+        modifier = Modifier.background(Color(0xFF05070D).copy(alpha = 0.62f * (1f - c))),
     ) { portalState ->
-        LaunchedEffect(nfcTriggeredTarget?.deviceId, items.size) {
-            val target = nfcTriggeredTarget ?: return@LaunchedEffect
-            val item = items.firstOrNull() ?: return@LaunchedEffect
-            if (!isClosing && portalState.suctionAnim == null) {
-                val targetCenter = portalState.bubbleCenters[target.deviceId]
-                    ?: Offset(portalState.rootSize.width * 0.5f, 36f)
-                val origin = Offset(
-                    portalState.rootSize.width * 0.5f,
-                    portalState.rootSize.height * 0.78f,
-                )
-                val cachedThumb = item.uri?.toString()?.let { ThumbMemoryCache.get(it) }
-                haptics.suctionThud()
-                portalState.suctionAnim = ActiveSuctionAnim(
-                    item = item,
-                    target = target,
-                    originPx = origin,
-                    targetPx = targetCenter,
-                    thumb = cachedThumb,
-                )
-                onBeamItem(item, target)
+        fun launchBeam(item: QuickBeamItem, target: DeviceRecord, origin: Offset? = null, thumb: Bitmap? = null) {
+            if (isClosing || portalState.suctionAnim != null) return
+            val targetCenter = portalState.bubbleCenters[target.deviceId]
+                ?: Offset(portalState.rootSize.width * 0.5f, 36f)
+            val resolvedOrigin = origin ?: Offset(
+                portalState.rootSize.width * 0.5f,
+                portalState.rootSize.height * 0.78f,
+            )
+            val resolvedThumb = thumb ?: item.uri?.toString()?.let { ThumbMemoryCache.get(it) }
+            haptics.suctionThud()
+            portalState.suctionAnim = ActiveSuctionAnim(
+                item = item,
+                target = target,
+                originPx = resolvedOrigin,
+                targetPx = targetCenter,
+                thumb = resolvedThumb,
+            )
+            onBeamItem(item, target)
+            scope.launch {
                 delay(SEND_PORTAL_HOLD_MS)
                 smoothDismiss(afterPortalCollapse = true)
             }
         }
+
+        LaunchedEffect(nfcTriggeredTarget?.deviceId, items.size) {
+            val target = nfcTriggeredTarget ?: return@LaunchedEffect
+            val item = selectedItem ?: items.firstOrNull() ?: return@LaunchedEffect
+            launchBeam(item, target)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(enabled = portalState.draggedItem == null && !isClosing, onClick = { smoothDismiss() }),
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = portalState.draggedItem == null && !isClosing,
+                    onClick = { smoothDismiss() },
+                ),
         ) {
             Column(
                 modifier = Modifier
@@ -546,24 +755,66 @@ fun QuickBeamSheetOverlayScreen(
                     .fillMaxWidth()
                     .graphicsLayer {
                         translationY = c * 180f
-                        val sc = 1f - c * 0.08f
+                        val sc = 1f - c * 0.06f
                         scaleX = sc
                         scaleY = sc
                         alpha = (1f - c).coerceIn(0f, 1f)
                     }
-                    .shadow(18.dp, sheetShape, ambientColor = Color.Black.copy(alpha = 0.16f))
+                    .shadow(24.dp, sheetShape, ambientColor = Color.Black.copy(alpha = 0.65f))
                     .clip(sheetShape)
-                    .background(
-                        Brush.verticalGradient(listOf(palette.liquidGlassTop, palette.liquidGlassBottom)),
-                    )
-                    .border(
-                        0.8.dp,
-                        Brush.verticalGradient(listOf(palette.liquidRimTop, palette.liquidRimBottom)),
-                        sheetShape,
+                    .drawWithContent {
+                        val cr = 28.dp.toPx()
+                        val rRect = CornerRadius(cr, cr)
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                listOf(Color(0xF511192B), Color(0xFC080C15)),
+                            ),
+                            cornerRadius = rRect,
+                        )
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                0.0f to Color(0x1EBAE6FD),
+                                0.52f to Color(0x05E2F0FF),
+                                1.0f to Color.Transparent,
+                                center = Offset(size.width * 0.5f, 0f),
+                                radius = maxOf(size.width * 0.62f, size.height * 0.7f).coerceAtLeast(1f),
+                            ),
+                            cornerRadius = rRect,
+                        )
+                        drawContent()
+                        val strokePx = 1.dp.toPx()
+                        val half = strokePx * 0.5f
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color(0x52E2F0FF),
+                                0.35f to Color(0x1CE2F0FF),
+                                1.0f to Color(0x08E2F0FF),
+                            ),
+                            topLeft = Offset(half, half),
+                            size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height + cr).coerceAtLeast(0f)),
+                            cornerRadius = CornerRadius((cr - half).coerceAtLeast(0f), (cr - half).coerceAtLeast(0f)),
+                            style = Stroke(width = strokePx),
+                        )
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
                     )
                     .navigationBarsPadding()
-                    .padding(vertical = 18.dp),
+                    .padding(top = 10.dp, bottom = 18.dp),
             ) {
+                // Subtle ice-pearl grab handle
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x38E2F0FF)),
+                )
+                Spacer(Modifier.height(14.dp))
+
+                // Header with crisp official Vela emblem & quiet close
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -571,79 +822,173 @@ fun QuickBeamSheetOverlayScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
-                        Text(
-                            text = "Vela",
-                            color = palette.textPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_launcher_vela),
+                            contentDescription = "Vela",
+                            modifier = Modifier.size(30.dp),
                         )
-                        Text(
-                            text = "Long-press & drag upward to send",
-                            color = palette.textSecondary,
-                            fontSize = 12.sp,
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Quick Beam",
+                                color = palette.textPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "Hold & glide up, or tap below to send",
+                                color = palette.textSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
+                    Spacer(Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(palette.pillSurface)
+                            .background(palette.quietGlass)
+                            .border(0.75.dp, palette.quietGlassBorder, CircleShape)
                             .clickable(onClick = { smoothDismiss() }),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(17.dp),
+                        )
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                QuickDragMediaStrip(
-                    items = items,
-                    devices = devices,
-                    portalState = portalState,
-                    haptics = haptics,
-                    onQuickTapItem = { item ->
-                        val primary = devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull()
-                        if (primary != null && !isClosing && portalState.suctionAnim == null) {
-                            val targetCenter = portalState.bubbleCenters[primary.deviceId]
-                                ?: Offset(portalState.rootSize.width * 0.5f, 36f)
-                            val origin = Offset(
-                                portalState.rootSize.width * 0.5f,
-                                portalState.rootSize.height * 0.78f,
-                            )
-                            val cachedThumb = item.uri?.toString()?.let { ThumbMemoryCache.get(it) }
-                            haptics.suctionThud()
-                            portalState.suctionAnim = ActiveSuctionAnim(
-                                item = item,
-                                target = primary,
-                                originPx = origin,
-                                targetPx = targetCenter,
-                                thumb = cachedThumb,
-                            )
-                            onBeamItem(item, primary)
-                            scope.launch {
-                                delay(SEND_PORTAL_HOLD_MS)
-                                smoothDismiss(afterPortalCollapse = true)
+
+                // Target device selector chips
+                if (devices.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(devices, key = { it.deviceId }) { dev ->
+                            val isSelected = selectedTarget?.deviceId == dev.deviceId
+                            Row(
+                                modifier = Modifier
+                                    .celestialGlassSurface(
+                                        cornerRadius = 15.dp,
+                                        elevated = isSelected,
+                                        accentRim = isSelected,
+                                    )
+                                    .clickable {
+                                        selectedTargetId = dev.deviceId
+                                        haptics.hoverTick()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Icon(
+                                    imageVector = deviceIconFor(dev.kind),
+                                    contentDescription = dev.name,
+                                    tint = if (isSelected) CelestialPalette.IceCyanLight else palette.textSecondary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = dev.name,
+                                    color = if (isSelected) palette.textPrimary else palette.textSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (dev.online) palette.onlineDot else palette.queueText),
+                                )
                             }
                         }
-                    },
-                    onDropToTarget = { item, target, releasePos, thumb ->
-                        val targetCenter = portalState.bubbleCenters[target.deviceId]
-                            ?: Offset(portalState.rootSize.width * 0.5f, 36f)
-                        haptics.suctionThud()
-                        portalState.suctionAnim = ActiveSuctionAnim(
-                            item = item,
-                            target = target,
-                            originPx = releasePos,
-                            targetPx = targetCenter,
-                            thumb = thumb,
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Roomier media/clipboard strip
+                if (items.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF070B14))
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(18.dp))
+                            .padding(16.dp),
+                    ) {
+                        Text(
+                            text = "Copy text or capture a photo to beam it here.",
+                            color = palette.textSecondary,
+                            fontSize = 12.5.sp,
                         )
-                        onBeamItem(item, target)
-                        scope.launch {
-                            delay(SEND_PORTAL_HOLD_MS)
-                            smoothDismiss(afterPortalCollapse = true)
-                        }
-                    },
-                )
+                    }
+                } else {
+                    QuickDragMediaStrip(
+                        items = items,
+                        devices = devices,
+                        portalState = portalState,
+                        haptics = haptics,
+                        selectedItemId = selectedItem?.id,
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        onQuickTapItem = { item ->
+                            if (selectedItemId == item.id && selectedTarget != null) {
+                                launchBeam(item, selectedTarget)
+                            } else {
+                                selectedItemId = item.id
+                                haptics.hoverTick()
+                            }
+                        },
+                        onDropToTarget = { item, target, releasePos, thumb ->
+                            launchBeam(item, target, origin = releasePos, thumb = thumb)
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                // Pearl-Glass primary CTA
+                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    if (selectedTarget != null && selectedItem != null) {
+                        PearlPrimaryButton(
+                            text = "Send to ${selectedTarget.name}",
+                            icon = Icons.Rounded.ArrowUpward,
+                            height = 42.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !isClosing && portalState.suctionAnim == null,
+                            onClick = { launchBeam(selectedItem, selectedTarget) },
+                        )
+                    } else if (devices.isEmpty()) {
+                        QuietGlassButton(
+                            text = "Pair a device in Vela to beam",
+                            height = 40.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            textColor = palette.textSecondary,
+                            onClick = { smoothDismiss() },
+                        )
+                    } else {
+                        QuietGlassButton(
+                            text = "Close",
+                            height = 40.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { smoothDismiss() },
+                        )
+                    }
+                }
             }
         }
     }

@@ -397,7 +397,7 @@ fun QuickDragBeamHost(
                             )
                             .size(76.dp)
                             .clip(shape)
-                            .background(palette.liquidGlassTop)
+                            .background(CelestialPalette.GlassTop)
                             .border((1.0f + 1.1f * pose.rimGlowAlpha).dp, rimBrush, shape),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -412,7 +412,7 @@ fun QuickDragBeamHost(
                             Icon(
                                 imageVector = Icons.Rounded.North,
                                 contentDescription = null,
-                                tint = palette.accent,
+                                tint = CelestialPalette.IceCyanLight,
                                 modifier = Modifier.size(26.dp),
                             )
                         }
@@ -452,11 +452,13 @@ fun QuickDragMediaStrip(
     onQuickTapItem: (QuickBeamItem) -> Unit,
     onDropToTarget: (QuickBeamItem, DeviceRecord, Offset, Bitmap?) -> Unit,
     modifier: Modifier = Modifier,
+    selectedItemId: String? = null,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
 ) {
     LazyRow(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         items(items, key = { it.id }) { item ->
             QuickDragItemCard(
@@ -464,6 +466,7 @@ fun QuickDragMediaStrip(
                 devices = devices,
                 portalState = portalState,
                 haptics = haptics,
+                isSelected = selectedItemId == item.id,
                 onTap = { onQuickTapItem(item) },
                 onDropToTarget = onDropToTarget,
             )
@@ -477,21 +480,25 @@ private fun QuickDragItemCard(
     devices: List<DeviceRecord>,
     portalState: DragPortalState,
     haptics: VelaHaptics,
+    isSelected: Boolean,
     onTap: () -> Unit,
     onDropToTarget: (QuickBeamItem, DeviceRecord, Offset, Bitmap?) -> Unit,
 ) {
     val palette = HmosTheme.colors
     val thumb = rememberMediaThumbnail(item.uri, item.kind)
     var cardRootOrigin by remember { mutableStateOf(Offset.Zero) }
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(19.dp)
+    val thumbShape = RoundedCornerShape(13.dp)
 
     Column(
         modifier = Modifier
-            .width(108.dp)
-            .shadow(3.dp, shape, ambientColor = Color.Black.copy(alpha = 0.08f))
-            .clip(shape)
-            .background(palette.card)
-            .border(0.7.dp, palette.hairline, shape)
+            .width(118.dp)
+            .shadow(4.dp, shape, ambientColor = Color.Black.copy(alpha = 0.42f))
+            .celestialGlassSurface(
+                cornerRadius = 19.dp,
+                elevated = isSelected,
+                accentRim = isSelected,
+            )
             .onGloballyPositioned { coords ->
                 cardRootOrigin = coords.positionInRoot()
             }
@@ -539,14 +546,15 @@ private fun QuickDragItemCard(
                 )
             }
             .clickable(onClick = onTap)
-            .padding(8.dp),
+            .padding(9.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(78.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.pillSurface),
+                .height(84.dp)
+                .clip(thumbShape)
+                .background(Color(0xFF070B14))
+                .border(0.7.dp, Color(0x1AE2F0FF), thumbShape),
             contentAlignment = Alignment.Center,
         ) {
             if (thumb != null) {
@@ -564,20 +572,21 @@ private fun QuickDragItemCard(
                         else -> Icons.Rounded.Description
                     },
                     contentDescription = item.label,
-                    tint = palette.accent,
+                    tint = CelestialPalette.IceCyanLight,
                     modifier = Modifier.size(26.dp),
                 )
             }
         }
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = item.label,
             color = palette.textPrimary,
-            fontSize = 11.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        Spacer(Modifier.height(1.dp))
         Text(
             text = item.subtitle,
             color = palette.textSecondary,

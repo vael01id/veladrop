@@ -260,15 +260,25 @@ class VelaApp : Application() {
             var reachableViaTs = false
 
             if (resolvedLan.isNotBlank()) {
-                val lanProbe = transferEngine.probePeerHealth(resolvedLan, port, timeoutMs = 2_000L).getOrNull()
-                if (lanProbe != null) {
+                val lanProbe = transferEngine.probePeerHealth(
+                    host = resolvedLan,
+                    port = port,
+                    timeoutMs = 2_000L,
+                    expectedDeviceId = peer.deviceId,
+                ).getOrNull()
+                if (lanProbe != null && VelaRepository.isMatchingPeerHealth(peer.deviceId, lanProbe.first)) {
                     if (lanProbe.first.name.isNotBlank()) resolvedName = lanProbe.first.name
                     rttMs = lanProbe.second
                 }
             }
             if (rttMs == null && resolvedTs.isNotBlank()) {
-                val tsProbe = transferEngine.probePeerHealth(resolvedTs, port, timeoutMs = 2_200L).getOrNull()
-                if (tsProbe != null) {
+                val tsProbe = transferEngine.probePeerHealth(
+                    host = resolvedTs,
+                    port = port,
+                    timeoutMs = 2_200L,
+                    expectedDeviceId = peer.deviceId,
+                ).getOrNull()
+                if (tsProbe != null && VelaRepository.isMatchingPeerHealth(peer.deviceId, tsProbe.first)) {
                     if (tsProbe.first.name.isNotBlank()) resolvedName = tsProbe.first.name
                     rttMs = tsProbe.second
                     reachableViaTs = true
@@ -665,9 +675,10 @@ class VelaApp : Application() {
                         host = peer.lanIp,
                         port = peer.httpPort,
                         timeoutMs = BeamTransferEngine.LAN_CONNECT_TIMEOUT_MS,
+                        expectedDeviceId = peer.deviceId,
                     )
                     val pair = res.getOrNull()
-                    if (pair != null) {
+                    if (pair != null && VelaRepository.isMatchingPeerHealth(peer.deviceId, pair.first)) {
                         val health = pair.first
                         repository.updatePolledReachability(
                             deviceId = peer.deviceId,
@@ -677,6 +688,7 @@ class VelaApp : Application() {
                             updatedName = health.name,
                             updatedLanIp = health.lanIp,
                             updatedTailscaleIp = health.tailscaleIp,
+                            healthDeviceId = health.deviceId,
                         )
                         reached = true
                     } else if (repository.isDiscoveredOnLan(peer.deviceId)) {
@@ -686,9 +698,14 @@ class VelaApp : Application() {
                     repository.evictStaleDiscoveredPeer(peer.deviceId)
                 }
                 if (!reached && peer.tailscaleIp.isNotBlank()) {
-                    val res = transferEngine.probePeerHealth(peer.tailscaleIp, peer.httpPort, timeoutMs = 4_000L)
+                    val res = transferEngine.probePeerHealth(
+                        host = peer.tailscaleIp,
+                        port = peer.httpPort,
+                        timeoutMs = 4_000L,
+                        expectedDeviceId = peer.deviceId,
+                    )
                     val pair = res.getOrNull()
-                    if (pair != null) {
+                    if (pair != null && VelaRepository.isMatchingPeerHealth(peer.deviceId, pair.first)) {
                         val health = pair.first
                         repository.updatePolledReachability(
                             deviceId = peer.deviceId,
@@ -698,6 +715,7 @@ class VelaApp : Application() {
                             updatedName = health.name,
                             updatedLanIp = health.lanIp,
                             updatedTailscaleIp = health.tailscaleIp,
+                            healthDeviceId = health.deviceId,
                         )
                         reached = true
                     }

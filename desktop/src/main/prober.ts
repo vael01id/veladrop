@@ -1,5 +1,6 @@
+import http from 'node:http';
 import net from 'node:net';
-import type { DeviceRecord, EnrichedDevice, PeerRoute } from '../shared/ipc';
+import { PATHS, type DeviceRecord, type EnrichedDevice, type PeerRoute } from '../shared/ipc';
 
 function tcpProbe(host: string, port: number, timeoutMs = 800): Promise<number | null> {
   return new Promise((resolve) => {
@@ -22,6 +23,66 @@ function tcpProbe(host: string, port: number, timeoutMs = 800): Promise<number |
     socket.on('connect', () => finish(Math.max(1, Date.now() - start)));
     socket.on('timeout', () => finish(null));
     socket.on('error', () => finish(null));
+  });
+}
+
+function httpHealthProbe(
+  host: string,
+  port: number,
+  expectedDeviceId: string,
+  timeoutMs = 800
+): Promise<number | null> {
+  return new Promise((resolve) => {
+    if (!host || !port || !expectedDeviceId) {
+      resolve(null);
+      return;
+    }
+    const start = Date.now();
+    let done = false;
+    const finish = (rtt: number | null) => {
+      if (done) return;
+      done = true;
+      resolve(rtt);
+    };
+
+    const req = http.get(
+      {
+        hostname: host,
+        port,
+        path: PATHS.health,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          if ((res.statusCode || 500) !== 200) {
+            finish(null);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              ok?: boolean;
+              deviceId?: string;
+            };
+            if (parsed.ok === true && parsed.deviceId === expectedDeviceId) {
+              finish(Math.max(1, Date.now() - start));
+            } else {
+              finish(null);
+            }
+          } catch {
+            finish(null);
+          }
+        });
+        res.on('error', () => finish(null));
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy();
+      finish(null);
+    });
+    req.on('error', () => finish(null));
   });
 }
 
@@ -53,13 +114,18 @@ export class PeerProber {
           return { ...dev, online: cachedOnline, route: cached.route, probeRttMs: cached.rttMs };
         }
 
-        const lanRtt = await tcpProbe(dev.lanIp, dev.httpPort, 650);
+        const probeHost = (host: string, timeoutMs: number): Promise<number | null> =>
+          dev.alwaysOn && !dev.paired
+            ? tcpProbe(host, dev.httpPort, timeoutMs)
+            : httpHealthProbe(host, dev.httpPort, dev.deviceId, timeoutMs);
+
+        const lanRtt = await probeHost(dev.lanIp, 850);
         if (lanRtt !== null) {
           this.cache.set(dev.deviceId, { route: 'lan', rttMs: lanRtt, probedAt: Date.now() });
           return { ...dev, online: true, route: 'lan', probeRttMs: lanRtt };
         }
 
-        const tsRtt = await tcpProbe(dev.tailscaleIp, dev.httpPort, 4000);
+        const tsRtt = await probeHost(dev.tailscaleIp, 4000);
         if (tsRtt !== null) {
           this.cache.set(dev.deviceId, { route: 'tailscale', rttMs: tsRtt, probedAt: Date.now() });
           return { ...dev, online: true, route: 'tailscale', probeRttMs: tsRtt };

@@ -113,6 +113,7 @@ class BeamTransferEngine(
         host: String,
         port: Int,
         timeoutMs: Long = 2500L,
+        expectedDeviceId: String? = null,
     ): Result<Pair<HealthResponse, Long>> = withContext(Dispatchers.IO) {
         if (host.isBlank() || port !in 1..65535) {
             return@withContext Result.failure(IllegalArgumentException("Invalid host or port"))
@@ -139,6 +140,9 @@ class BeamTransferEngine(
                 val parsed = json.decodeFromString<HealthResponse>(body)
                 if (!parsed.ok || parsed.deviceId.isBlank()) {
                     throw IllegalStateException("Not a Vela peer")
+                }
+                if (!expectedDeviceId.isNullOrBlank() && parsed.deviceId != expectedDeviceId) {
+                    throw IllegalStateException("Peer deviceId mismatch: expected=$expectedDeviceId actual=${parsed.deviceId}")
                 }
                 parsed to rttMs
             }

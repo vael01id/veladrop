@@ -54,6 +54,8 @@ const api: VelaApi = {
     ipcRenderer.invoke('vela:set-sort-by-category', enabled),
   setBleProximityEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('vela:set-ble-proximity-enabled', enabled),
+  setStartOnLogin: (enabled: boolean) =>
+    ipcRenderer.invoke('vela:set-start-on-login', enabled),
   getClipboardPreview: () => ipcRenderer.invoke('vela:get-clipboard-preview'),
   copyFile: (savedPath: string) => ipcRenderer.invoke('vela:copy-file', savedPath),
   copyItem: (payload) => ipcRenderer.invoke('vela:copy-item', payload),

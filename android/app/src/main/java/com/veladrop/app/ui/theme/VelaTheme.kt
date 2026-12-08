@@ -1,10 +1,8 @@
 package com.veladrop.app.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -16,74 +14,71 @@ import androidx.compose.ui.unit.sp
 data class HmosPalette(
     val isDark: Boolean,
     val background: Color,
+    val backgroundElevated: Color,
     val card: Color,
+    val cardTop: Color,
+    val cardBottom: Color,
     val frostedCard: Color,
     val liquidGlassTop: Color,
     val liquidGlassBottom: Color,
     val liquidRimTop: Color,
     val liquidRimBottom: Color,
     val pillSurface: Color,
+    val quietGlass: Color,
+    val quietGlassBorder: Color,
+    val pearlBg: Color,
+    val pearlBgBottom: Color,
+    val pearlInk: Color,
     val hairline: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
     val accent: Color,
+    val accentSoft: Color,
     val onlineDot: Color,
     val queueText: Color,
     val error: Color,
     val overlayScrim: Color,
 )
 
-private val HmosLightPalette = HmosPalette(
-    isDark = false,
-    background = Color(0xFFF2F4F8),
-    card = Color(0xFFFFFFFF),
-    frostedCard = Color(0xE8FFFFFF),
-    liquidGlassTop = Color(0xFFFFFFFF),
-    liquidGlassBottom = Color(0xFFF3F6FC),
-    liquidRimTop = Color(0xFFFFFFFF),
-    liquidRimBottom = Color(0x55CBD5E1),
-    pillSurface = Color(0xFFEBEFF6),
-    hairline = Color(0x14000000),
-    textPrimary = Color(0xFF111318),
-    textSecondary = Color(0xFF5C6470),
-    textMuted = Color(0xFF8A92A0),
-    accent = Color(0xFF0A59F7),
-    onlineDot = Color(0xFF16A34A),
-    queueText = Color(0xFFB45309),
-    error = Color(0xFFDC2626),
-    overlayScrim = Color(0x9EF2F4F8),
-)
-
-private val HmosDarkPalette = HmosPalette(
+private val CelestialObsidianPalette = HmosPalette(
     isDark = true,
-    background = Color(0xFF121316),
-    card = Color(0xFF1C1E22),
-    frostedCard = Color(0xDC22242A),
-    liquidGlassTop = Color(0xFF252935),
-    liquidGlassBottom = Color(0xFF1A1D26),
-    liquidRimTop = Color(0x78FFFFFF),
-    liquidRimBottom = Color(0x1EFFFFFF),
-    pillSurface = Color(0xFF282B32),
-    hairline = Color(0x18FFFFFF),
-    textPrimary = Color(0xFFF5F7FA),
-    textSecondary = Color(0xFF9BA3B0),
-    textMuted = Color(0xFF6B7280),
-    accent = Color(0xFF3B82F6),
-    onlineDot = Color(0xFF22C55E),
-    queueText = Color(0xFFF59E0B),
-    error = Color(0xFFEF4444),
-    overlayScrim = Color(0xB0121316),
+    background = Color(0xFF05070D),
+    backgroundElevated = Color(0xFF080B12),
+    card = Color(0xFF0C121F),
+    cardTop = Color(0xFF11192B),
+    cardBottom = Color(0xFF090D16),
+    frostedCard = Color(0xEB0A0F1A),
+    liquidGlassTop = Color(0xEE121A2B),
+    liquidGlassBottom = Color(0xF5090D16),
+    liquidRimTop = Color(0x3BE2F0FF),
+    liquidRimBottom = Color(0x0DE2F0FF),
+    pillSurface = Color(0xFF131B2C),
+    quietGlass = Color(0xFF161F33),
+    quietGlassBorder = Color(0x2BE2F0FF),
+    pearlBg = Color(0xFFF4FAFF),
+    pearlBgBottom = Color(0xFFE3EFFB),
+    pearlInk = Color(0xFF090D16),
+    hairline = Color(0x1AE2F0FF),
+    textPrimary = Color(0xFFF4FAFF),
+    textSecondary = Color(0xFF8EA4C0),
+    textMuted = Color(0xFF5D728F),
+    accent = Color(0xFF93C5FD),
+    accentSoft = Color(0xFFBAE6FD),
+    onlineDot = Color(0xFF6EE7B7),
+    queueText = Color(0xFFFBBF24),
+    error = Color(0xFFF87171),
+    overlayScrim = Color(0xB305070D),
 )
 
-val LocalHmosPalette = staticCompositionLocalOf { HmosLightPalette }
+val LocalHmosPalette = staticCompositionLocalOf { CelestialObsidianPalette }
 
 object HmosTheme {
     val colors: HmosPalette
         @Composable get() = LocalHmosPalette.current
 }
 
-private val HmosTypography = Typography(
+private val VelaTypography = Typography(
     headlineSmall = TextStyle(
         fontSize = 24.sp,
         fontWeight = FontWeight.SemiBold,
@@ -107,36 +102,29 @@ private val HmosTypography = Typography(
 
 @Composable
 fun VelaTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val palette = if (darkTheme) HmosDarkPalette else HmosLightPalette
-    val m3Scheme = if (darkTheme) {
-        darkColorScheme(
-            primary = palette.accent,
-            background = palette.background,
-            surface = palette.card,
-            onBackground = palette.textPrimary,
-            onSurface = palette.textPrimary,
-            onSurfaceVariant = palette.textSecondary,
-            error = palette.error,
-        )
-    } else {
-        lightColorScheme(
-            primary = palette.accent,
-            background = palette.background,
-            surface = palette.card,
-            onBackground = palette.textPrimary,
-            onSurface = palette.textPrimary,
-            onSurfaceVariant = palette.textSecondary,
-            error = palette.error,
-        )
-    }
+    val palette = CelestialObsidianPalette
+    val m3Scheme = darkColorScheme(
+        primary = palette.pearlBg,
+        onPrimary = palette.pearlInk,
+        secondary = palette.accent,
+        onSecondary = palette.pearlInk,
+        background = palette.background,
+        surface = palette.card,
+        surfaceVariant = palette.pillSurface,
+        onBackground = palette.textPrimary,
+        onSurface = palette.textPrimary,
+        onSurfaceVariant = palette.textSecondary,
+        outline = palette.hairline,
+        error = palette.error,
+    )
 
     CompositionLocalProvider(LocalHmosPalette provides palette) {
         MaterialTheme(
             colorScheme = m3Scheme,
-            typography = HmosTypography,
+            typography = VelaTypography,
             content = content,
         )
     }
