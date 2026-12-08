@@ -3629,7 +3629,10 @@ class VelaApp {
     } catch {
       // Fallback below
     }
-    return this.win32.copyFilesToClipboard([savedPath]);
+    const fileOk = await this.win32.copyFilesToClipboard([savedPath]);
+    if (fileOk) return true;
+    clipboard.writeText(savedPath);
+    return true;
   }
 
   private pushHistory(item: TransferHistoryItem): void {

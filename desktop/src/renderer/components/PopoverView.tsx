@@ -392,10 +392,10 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
             </div>
             <button
               type="button"
-              className="popover-tailscale-btn"
+              className={`popover-tailscale-btn ${copiedTsIp ? 'is-copied' : ''}`}
               onClick={() => void handleCopyTailscaleIp()}
             >
-              {copiedTsIp ? <Check size={11} /> : <Copy size={11} />}
+              {copiedTsIp ? <Check size={11} strokeWidth={2.5} /> : <Copy size={11} />}
               <span>{copiedTsIp ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
@@ -678,18 +678,18 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
                   {item.kind === 'clipboard' ? (
                     <button
                       type="button"
-                      className="micro-btn"
-                      title="Copy text"
+                      className={`micro-btn ${copiedId === item.id ? 'is-copied' : ''}`}
+                      title={copiedId === item.id ? 'Copied' : 'Copy text'}
                       onClick={async () => {
+                        setCopiedId(item.id);
                         await window.vela.copyItem({
                           kind: 'clipboard',
                           text: item.textPreview || item.filename,
                         });
-                        setCopiedId(item.id);
-                        window.setTimeout(() => setCopiedId(null), 1500);
+                        window.setTimeout(() => setCopiedId((cur) => (cur === item.id ? null : cur)), 1600);
                       }}
                     >
-                      {copiedId === item.id ? <Check size={12} /> : <Copy size={12} />}
+                      {copiedId === item.id ? <Check size={12} strokeWidth={2.5} /> : <Copy size={12} />}
                     </button>
                   ) : (
                     item.savedPath && (

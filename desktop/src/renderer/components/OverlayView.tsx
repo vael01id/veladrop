@@ -980,6 +980,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const pairCardRef = useRef<HTMLDivElement | null>(null);
   const pairRespondedRef = useRef<string | null>(null);
   const lastBtnActionRef = useRef<{ key: string; at: number } | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const runButtonOnce = useCallback((key: string, fn: () => void) => {
     const now = Date.now();
     const prev = lastBtnActionRef.current;
@@ -2102,14 +2103,23 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const handleCopyIncoming = async () => {
     const inc = state.activeIncoming;
     if (!inc) return;
+    if (copiedTimerRef.current) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    setCopiedId(inc.transferId);
     const ok = await window.vela.copyItem({
       kind: inc.kind,
       savedPath: inc.savedPath,
       text: inc.fullText || inc.textPreview,
     });
     if (ok) {
-      setCopiedId(inc.transferId);
-      window.setTimeout(() => setCopiedId(null), 1600);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedId((cur) => (cur === inc.transferId ? null : cur));
+      }, 1800);
+    } else {
+      setCopiedId((cur) => (cur === inc.transferId ? null : cur));
     }
   };
 
@@ -3058,14 +3068,24 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                   ? incoming.textPreview
                   : incoming.filename}
               </div>
-              <div className={`island-meta ${incoming.status === 'error' ? 'is-error' : ''}`}>
+              <div
+                className={`island-meta ${
+                  incoming.status === 'error'
+                    ? 'is-error'
+                    : copiedId === incoming.transferId
+                      ? 'is-copied'
+                      : ''
+                }`}
+              >
                 {incoming.status === 'receiving'
                   ? `Receiving · ${incoming.pct}%`
                   : incoming.status === 'error'
                     ? incoming.error || 'Transfer failed'
-                    : incoming.kind === 'clipboard'
+                    : copiedId === incoming.transferId
                       ? 'Copied · Ctrl+V'
-                      : formatBytes(incoming.sizeBytes)}
+                      : incoming.kind === 'clipboard'
+                        ? 'Copied · Ctrl+V'
+                        : formatBytes(incoming.sizeBytes)}
               </div>
             </div>
 
@@ -3102,7 +3122,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
 
                   <button
                     type="button"
-                    className="island-circle-btn"
+                    className={`island-circle-btn ${copiedId === incoming.transferId ? 'is-copied' : ''}`}
                     title={
                       copiedId === incoming.transferId
                         ? 'Copied'
@@ -3125,7 +3145,11 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
                       });
                     }}
                   >
-                    {copiedId === incoming.transferId ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedId === incoming.transferId ? (
+                      <Check size={14} strokeWidth={2.5} />
+                    ) : (
+                      <Copy size={13} />
+                    )}
                   </button>
 
                   {incoming.savedPath && (
