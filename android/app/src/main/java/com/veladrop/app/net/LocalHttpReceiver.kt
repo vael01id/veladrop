@@ -6,12 +6,16 @@ import android.net.Uri
 import android.util.Log
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
+import com.veladrop.app.data.EphemeralGuestGrant
 import com.veladrop.app.data.IncomingBeamState
+import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.TransferHistoryItem
 import com.veladrop.app.protocol.AuthCertResponse
 import com.veladrop.app.protocol.BatchAckResponse
 import com.veladrop.app.protocol.BatchAnnouncePayload
 import com.veladrop.app.protocol.BatchCancelPayload
+import com.veladrop.app.protocol.GuestRequestPayload
+import com.veladrop.app.protocol.GuestRequestResponse
 import com.veladrop.app.protocol.HealthResponse
 import com.veladrop.app.protocol.PairRequestPayload
 import com.veladrop.app.protocol.PairRespondPayload
@@ -31,6 +35,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -58,6 +64,7 @@ class LocalHttpReceiver(
     private val config: VelaConfig,
     private val repo: VelaRepository,
     private val tlsManager: VelaTlsManager,
+    private val webDropManager: WebDropManager,
     private val scope: CoroutineScope,
     private val onClipboardText: (transferId: String, fromId: String, fromName: String, text: String, passive: Boolean, hash: String?) -> Unit,
     private val onClipboardImage: (fromId: String, fromName: String, file: File, mime: String, hash: String) -> Unit = { _, _, _, _, _ -> },
@@ -67,11 +74,14 @@ class LocalHttpReceiver(
     private val onPairRespond: (PairRespondPayload) -> Unit = {},
     private val onPairUnpair: (fromId: String) -> Unit = {},
     private val onRemoteBatchCancel: (BatchCancelPayload) -> Boolean = { false },
+    private val onGuestRequestPrompt: (PendingGuestRequest) -> Unit = {},
 ) {
     private data class AuthResult(
         val authorized: Boolean,
         val peer: PairedDeviceRecord? = null,
         val senderId: String? = null,
+        val guestGrant: EphemeralGuestGrant? = null,
+        val guestToken: String? = null,
     )
 
     private data class ChunkSessionMeta(
@@ -223,7 +233,11 @@ class LocalHttpReceiver(
             ?: parseQueryParam(query, "token")?.takeIf { it.isNotBlank() }
     }
 
-    private fun resolveAuth(senderId: String?, providedToken: String?): AuthResult {
+    private fun resolveAuth(
+        senderId: String?,
+        providedToken: String?,
+        transferId: String? = null,
+    ): AuthResult {
         if (providedToken.isNullOrBlank()) return AuthResult(false)
         if (!senderId.isNullOrBlank()) {
             val peer = repo.getPairedPeer(senderId)
@@ -235,6 +249,20 @@ class LocalHttpReceiver(
         if (matchedByToken != null) {
             return AuthResult(true, peer = matchedByToken, senderId = matchedByToken.deviceId)
         }
+        val guestGrant = repo.guestTokenStore.validateGuestToken(
+            token = providedToken,
+            transferId = transferId,
+            consume = false,
+        )
+        if (guestGrant != null) {
+            return AuthResult(
+                authorized = true,
+                peer = null,
+                senderId = guestGrant.fromDeviceId,
+                guestGrant = guestGrant,
+                guestToken = providedToken,
+            )
+        }
         val globalToken = config.token
         if (globalToken.isNotBlank() && safeEqual(providedToken, globalToken)) {
             return AuthResult(true, peer = null, senderId = senderId)
@@ -244,6 +272,7 @@ class LocalHttpReceiver(
 
     private fun requiresTlsUpgrade(isTls: Boolean, auth: AuthResult): Boolean {
         if (isTls) return false
+        if (auth.guestGrant != null) return true
         val peer = auth.peer ?: return false
         return peer.certFingerprint.isNotBlank() || peer.httpsPort > 0
     }
@@ -307,8 +336,15 @@ class LocalHttpReceiver(
                     tailscaleIp = NetworkUtils.detectTailscaleIp(),
                     httpsPort = config.httpsPort,
                     certFingerprint = tlsManager.certFingerprint,
+                    guestMode = repo.isGuestModeActive(),
+                    guestExpiresInSec = repo.guestExpiresInSec(),
                 )
                 writeJson(output, 200, "OK", json.encodeToString(h))
+                return
+            }
+
+            if (method == "GET" && (path == ProtocolConstants.PATH_DROP || path == "${ProtocolConstants.PATH_DROP}/")) {
+                writeHtml(output, 200, "OK", webDropManager.renderDropHtml(config.deviceName))
                 return
             }
 
@@ -341,6 +377,27 @@ class LocalHttpReceiver(
 
             val remoteIp = s.inetAddress?.hostAddress.orEmpty()
             when {
+                method == "POST" && path == ProtocolConstants.PATH_DROP_AUTH -> {
+                    handleWebDropAuth(remoteIp, headers, input, output)
+                    return
+                }
+                method == "GET" && path == ProtocolConstants.PATH_DROP_FILES -> {
+                    handleWebDropFiles(headers, query, output)
+                    return
+                }
+                method == "GET" && path.startsWith("${ProtocolConstants.PATH_DROP_DOWNLOAD}/") -> {
+                    val fileId = path.removePrefix("${ProtocolConstants.PATH_DROP_DOWNLOAD}/").substringBefore('/')
+                    handleWebDropDownload(fileId, headers, query, output)
+                    return
+                }
+                method == "POST" && path == ProtocolConstants.PATH_DROP_UPLOAD -> {
+                    handleWebDropUpload(s, headers, query, input, output)
+                    return
+                }
+                method == "POST" && path == ProtocolConstants.PATH_GUEST_REQUEST -> {
+                    handleGuestRequest(headers, input, output)
+                    return
+                }
                 method == "POST" && path == ProtocolConstants.PATH_PAIR_REQUEST -> {
                     handlePairRequest(remoteIp, headers, input, output)
                     return
@@ -376,7 +433,8 @@ class LocalHttpReceiver(
                         ProtocolConstants.HEADER_SENDER_ID_ALIAS,
                         "x-beam-sender-id",
                     )
-                    val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+                    val transferIdHeader = headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID, "x-beam-transfer-id")
+                    val auth = resolveAuth(senderId, extractProvidedToken(headers, query), transferId = transferIdHeader)
                     if (!auth.authorized) {
                         writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
                         return
@@ -385,7 +443,18 @@ class LocalHttpReceiver(
                         writeTlsRequired(output)
                         return
                     }
-                    handleUpload(s, headers, auth.senderId, input, output)
+                    try {
+                        handleUpload(
+                            socket = s,
+                            headers = headers,
+                            authenticatedSenderId = auth.senderId,
+                            senderNameOverride = auth.guestGrant?.fromName,
+                            input = input,
+                            output = output,
+                        )
+                    } finally {
+                        auth.guestToken?.let { repo.guestTokenStore.consumeToken(it) }
+                    }
                     return
                 }
                 method == "POST" && (path == ProtocolConstants.PATH_PEER_CLIPBOARD || path == ProtocolConstants.PATH_CLIPBOARD_SYNC) -> {
@@ -596,7 +665,9 @@ class LocalHttpReceiver(
             ProtocolConstants.HEADER_SENDER_ID_ALIAS,
             "x-beam-sender-id",
         )
-        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        val transferId = parseQueryParam(query, "transferId")
+            ?: headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID)
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query), transferId = transferId)
         if (!auth.authorized) {
             writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""", headOnly = headOnly)
             return
@@ -605,8 +676,6 @@ class LocalHttpReceiver(
             writeTlsRequired(output)
             return
         }
-        val transferId = parseQueryParam(query, "transferId")
-            ?: headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID)
         if (transferId.isNullOrBlank()) {
             writeJson(output, 400, "Bad Request", """{"ok":false,"error":"missing transferId"}""", headOnly = headOnly)
             return
@@ -651,7 +720,8 @@ class LocalHttpReceiver(
             ProtocolConstants.HEADER_SENDER_ID_ALIAS,
             "x-beam-sender-id",
         )
-        val auth = resolveAuth(senderHeader, extractProvidedToken(headers, query))
+        val transferIdHdr = headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID, "x-beam-transfer-id")
+        val auth = resolveAuth(senderHeader, extractProvidedToken(headers, query), transferId = transferIdHdr)
         if (!auth.authorized) {
             writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
             return
@@ -706,7 +776,9 @@ class LocalHttpReceiver(
 
         val remoteIp = socket.inetAddress?.hostAddress.orEmpty()
         val via = if (NetworkUtils.isTailscaleIp(remoteIp)) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN
-        val senderName = repo.findDevice(senderId)?.name ?: senderId
+        val senderName = auth.guestGrant?.fromName?.takeIf { it.isNotBlank() }
+            ?: repo.findDevice(senderId)?.name
+            ?: senderId
         val plan = NetworkUtils.planSmartDestination(config.dropDirPath, rawFilename, mime, config.sortByCategory, sanitizedRelPath)
         val kind = if (plan.isMedia) "image" else "file"
 
@@ -900,6 +972,7 @@ class LocalHttpReceiver(
                 val savedRef = saveTarget.savedRef
                 runCatching { partFile.delete() }
                 session.completed = true
+                auth.guestToken?.let { repo.guestTokenStore.consumeToken(it) }
                 val shouldAutoOpenGallery = !isMultiFileBatch && saveTarget.isMedia && config.autoOpenGallery && sanitizedRelPath?.relDir.isNullOrEmpty()
 
                 if (isMultiFileBatch) {
@@ -1061,10 +1134,191 @@ class LocalHttpReceiver(
         }
     }
 
+    private fun extractDropToken(headers: Map<String, String>, query: String): String? =
+        headerAny(headers, ProtocolConstants.HEADER_DROP_TOKEN)
+            ?: extractProvidedToken(headers, query)
+
+    private fun handleWebDropAuth(
+        remoteIp: String,
+        headers: Map<String, String>,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val body = readBodyText(headers, input, 8_192L)
+        val parsed = runCatching { json.decodeFromString<WebDropAuthRequest>(body) }.getOrNull()
+        val pin = parsed?.pin?.trim().orEmpty()
+        when (val res = webDropManager.authenticatePin(remoteIp, pin)) {
+            is WebDropAuthResult.Inactive ->
+                writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
+            is WebDropAuthResult.RateLimited ->
+                writeJson(output, 429, "Too Many Requests", """{"ok":false,"error":"too_many_attempts"}""")
+            is WebDropAuthResult.InvalidPin ->
+                writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_pin"}""")
+            is WebDropAuthResult.Success -> {
+                val resp = WebDropAuthResponse(
+                    ok = true,
+                    sessionToken = res.sessionToken,
+                    deviceName = config.deviceName,
+                    sharedFiles = res.files,
+                )
+                writeJson(output, 200, "OK", json.encodeToString(resp))
+            }
+        }
+    }
+
+    private fun handleWebDropFiles(
+        headers: Map<String, String>,
+        query: String,
+        output: OutputStream,
+    ) {
+        if (!webDropManager.isActive()) {
+            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
+            return
+        }
+        val token = extractDropToken(headers, query)
+        if (!webDropManager.validateSessionToken(token)) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
+            return
+        }
+        val resp = WebDropFilesResponse(ok = true, files = webDropManager.listSharedFiles())
+        writeJson(output, 200, "OK", json.encodeToString(resp))
+    }
+
+    private fun handleWebDropDownload(
+        fileId: String,
+        headers: Map<String, String>,
+        query: String,
+        output: OutputStream,
+    ) {
+        if (!webDropManager.isActive()) {
+            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
+            return
+        }
+        val token = extractDropToken(headers, query)
+        if (!webDropManager.validateSessionToken(token)) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
+            return
+        }
+        val item = webDropManager.findSharedFile(fileId)
+        if (item == null) {
+            writeJson(output, 404, "Not Found", """{"ok":false,"error":"file_not_found"}""")
+            return
+        }
+        val stream = runCatching {
+            when {
+                item.file != null && item.file.exists() -> FileInputStream(item.file)
+                item.uri != null -> context.contentResolver.openInputStream(item.uri)
+                else -> null
+            }
+        }.getOrNull()
+        if (stream == null) {
+            writeJson(output, 404, "Not Found", """{"ok":false,"error":"file_unreadable"}""")
+            return
+        }
+        stream.use { fis ->
+            val safeDisp = item.name.replace("\"", "_")
+            val hdr = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: ").append(item.mime.ifBlank { "application/octet-stream" }).append("\r\n")
+                append("Content-Disposition: attachment; filename=\"").append(safeDisp).append("\"\r\n")
+                if (item.sizeBytes > 0L) append("Content-Length: ").append(item.sizeBytes).append("\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(hdr.toByteArray(Charsets.US_ASCII))
+            val buf = ByteArray(65_536)
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+            }
+            output.flush()
+        }
+    }
+
+    private fun handleWebDropUpload(
+        socket: Socket,
+        headers: Map<String, String>,
+        query: String,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        if (!webDropManager.isActive()) {
+            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
+            return
+        }
+        val token = extractDropToken(headers, query)
+        if (!webDropManager.validateSessionToken(token)) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
+            return
+        }
+        handleUpload(
+            socket = socket,
+            headers = headers,
+            authenticatedSenderId = "web-drop",
+            senderNameOverride = "Web Drop",
+            input = input,
+            output = output,
+        )
+    }
+
+    private fun handleGuestRequest(
+        headers: Map<String, String>,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        if (!repo.isGuestModeActive()) {
+            writeJson(output, 403, "Forbidden", """{"ok":false,"accepted":false,"error":"guest_mode_off"}""")
+            return
+        }
+        val body = readBodyText(headers, input, 32_768L)
+        val parsed = runCatching { json.decodeFromString<GuestRequestPayload>(body) }.getOrNull()
+        if (parsed == null || parsed.transferId.isBlank() || parsed.fileName.isBlank()) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"accepted":false,"error":"invalid_guest_request"}""")
+            return
+        }
+        val req = PendingGuestRequest(
+            transferId = parsed.transferId,
+            fromDeviceId = parsed.fromDeviceId.ifBlank { "guest" },
+            fromName = parsed.fromName.ifBlank { "Guest Device" }.take(48),
+            fromPlatform = parsed.fromPlatform.ifBlank { "unknown" },
+            fileName = NetworkUtils.sanitizeFilename(parsed.fileName),
+            fileSize = parsed.fileSize.coerceAtLeast(0L),
+            mimeType = parsed.mimeType.ifBlank { NetworkUtils.guessMimeFromName(parsed.fileName) },
+        )
+        repo.setPendingGuestRequest(req)
+        onGuestRequestPrompt(req)
+
+        val accepted = runBlocking {
+            withTimeoutOrNull(45_000L) { req.decision.await() } ?: false
+        }
+        if (repo.pendingGuestRequest.value?.transferId == req.transferId) {
+            repo.setPendingGuestRequest(null)
+        }
+        if (!accepted || !repo.isGuestModeActive()) {
+            writeJson(output, 403, "Forbidden", json.encodeToString(GuestRequestResponse(ok = false, accepted = false, error = "guest_declined")))
+            return
+        }
+        val guestToken = repo.guestTokenStore.mintSingleUseToken(
+            transferId = req.transferId,
+            fromDeviceId = req.fromDeviceId,
+            fromName = req.fromName,
+        )
+        val resp = GuestRequestResponse(
+            ok = true,
+            accepted = true,
+            guestToken = guestToken,
+            httpsPort = config.httpsPort,
+            certFingerprint = tlsManager.certFingerprint,
+        )
+        writeJson(output, 200, "OK", json.encodeToString(resp))
+    }
+
     private fun handleUpload(
         socket: Socket,
         headers: Map<String, String>,
         authenticatedSenderId: String?,
+        senderNameOverride: String? = null,
         input: BufferedInputStream,
         output: OutputStream,
     ) {
@@ -1112,7 +1366,9 @@ class LocalHttpReceiver(
             ProtocolConstants.VIA_DIRECT_LAN
         }
 
-        val senderName = repo.findDevice(senderId)?.name ?: senderId
+        val senderName = senderNameOverride?.takeIf { it.isNotBlank() }
+            ?: repo.findDevice(senderId)?.name
+            ?: senderId
         val saveTarget = NetworkUtils.openScopedSaveTarget(
             context = context,
             defaultDropDir = config.dropDirPath,
@@ -1543,6 +1799,20 @@ class LocalHttpReceiver(
             }
             .firstOrNull { it.first == key }?.second ?: return null
         return runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+    }
+
+    private fun writeHtml(out: OutputStream, code: Int, reason: String, html: String) {
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val header = buildString {
+            append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
+            append("Content-Type: text/html; charset=utf-8\r\n")
+            append("Content-Length: ").append(bytes.size).append("\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(header.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+        out.flush()
     }
 
     private fun writeJson(

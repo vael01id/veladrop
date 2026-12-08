@@ -2,6 +2,7 @@ package com.veladrop.app
 
 import com.veladrop.app.data.AbortedTransferGuard
 import com.veladrop.app.data.AutoMinimizeGate
+import com.veladrop.app.data.GuestTokenStore
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.net.BeamTransferEngine
@@ -11,8 +12,12 @@ import com.veladrop.app.net.LocalHttpReceiver
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcPeerDescriptor
+import com.veladrop.app.net.OfflineQrEncoder
 import com.veladrop.app.net.ProximityPeerPhase
+import com.veladrop.app.net.QrEccLevel
 import com.veladrop.app.net.VelaTlsManager
+import com.veladrop.app.net.WebDropAuthResult
+import com.veladrop.app.net.WebDropManager
 import com.veladrop.app.service.ClipboardSyncEchoGuard
 import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.NfcHceProtocol
@@ -21,6 +26,7 @@ import com.veladrop.app.ui.components.SEND_IMPACT_INGEST_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_COLLAPSE_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_HOLD_MS
 import com.veladrop.app.ui.components.SEND_VACUUM_TOTAL_MS
+import com.veladrop.app.ui.components.SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -1581,5 +1587,150 @@ class ProtocolAndUtilsTest {
         serverThread.join(3000)
         ss.close()
         assertEquals(1, healthyResponses.get())
+    }
+
+    @Test
+    fun offlineQrEncoderGeneratesValidSquareMatrixAndFinders() {
+        val url = "http://192.168.0.105:3103/drop?pin=482910"
+        val qrL = OfflineQrEncoder.encode(url, QrEccLevel.L)
+        assertTrue("Version must be in 1..6", qrL.version in 1..6)
+        assertEquals(17 + 4 * qrL.version, qrL.size)
+        assertEquals(qrL.size * qrL.size, qrL.modules.size)
+
+        // Verify all 3 7x7 finder corners (outer ring dark, inner 3x3 dark, ring-1 light)
+        val finderOrigins = listOf(0 to 0, (qrL.size - 7) to 0, 0 to (qrL.size - 7))
+        for ((ox, oy) in finderOrigins) {
+            for (dy in 0..6) {
+                for (dx in 0..6) {
+                    val expectedDark = dx == 0 || dx == 6 || dy == 0 || dy == 6 || (dx in 2..4 && dy in 2..4)
+                    assertEquals("Finder mismatch at ($ox+$dx,$oy+$dy)", expectedDark, qrL.isDark(ox + dx, oy + dy))
+                }
+            }
+        }
+
+        // Verify dark/light balance is reasonable (not degenerate all-black / all-white)
+        val darkCount = qrL.modules.count { it }
+        val ratio = darkCount.toDouble() / qrL.modules.size.toDouble()
+        assertTrue("QR dark ratio should be balanced (got $ratio)", ratio in 0.25..0.75)
+
+        // ECC M also encodes cleanly
+        val qrM = OfflineQrEncoder.encode("http://10.0.0.5:3103/drop", QrEccLevel.M)
+        assertTrue(qrM.version in 1..6)
+        assertEquals(17 + 4 * qrM.version, qrM.size)
+    }
+
+    @Test
+    fun webDropManagerPinAuthExpiryAndSharedFilesFlow() {
+        val mgr = WebDropManager()
+        val t0 = 1_700_000_000_000L
+
+        // Inactive by default
+        assertFalse(mgr.isActive(t0))
+        assertEquals(WebDropAuthResult.Inactive, mgr.authenticatePin("192.168.0.20", "123456", t0))
+        assertFalse(mgr.validateSessionToken("anything", t0))
+        assertTrue(mgr.renderDropHtml("Garnet", t0).contains("inactive", ignoreCase = true))
+
+        // Start session -> 6-digit PIN + active HTML with zero external CDNs
+        val started = mgr.start(t0)
+        assertTrue(started.active)
+        assertEquals(6, started.pin.length)
+        assertTrue(started.pin.all { it.isDigit() })
+        val html = mgr.renderDropHtml("Garnet", t0)
+        assertFalse("Offline Web Drop HTML must not load external CDNs", html.contains("https://"))
+        assertFalse("Offline Web Drop HTML must not load external CDNs", html.contains("http://"))
+
+        // Wrong PIN fails and triggers rate limit after 10 tries
+        val wrongPin = if (started.pin == "000000") "999999" else "000000"
+        repeat(10) {
+            assertEquals(WebDropAuthResult.InvalidPin, mgr.authenticatePin("192.168.0.21", wrongPin, t0 + it))
+        }
+        assertEquals(WebDropAuthResult.RateLimited, mgr.authenticatePin("192.168.0.21", started.pin, t0 + 15))
+
+        // Valid PIN from non-rate-limited client returns sessionToken
+        val auth = mgr.authenticatePin("192.168.0.22", started.pin, t0 + 20)
+        assertTrue(auth is WebDropAuthResult.Success)
+        val token = (auth as WebDropAuthResult.Success).sessionToken
+        assertTrue(token.length >= 32)
+        assertTrue(mgr.validateSessionToken(token, t0 + 30))
+        assertFalse(mgr.validateSessionToken("wrong-token", t0 + 30))
+
+        // Shared file staging & removal
+        val shared = mgr.addSharedFile("deck.pdf", "application/pdf", 2048L)
+        assertEquals(1, mgr.listSharedFiles(t0 + 40).size)
+        assertEquals("deck.pdf", mgr.findSharedFile(shared.id, t0 + 40)?.name)
+        mgr.removeSharedFile(shared.id)
+        assertTrue(mgr.listSharedFiles(t0 + 50).isEmpty())
+
+        // Auto-expires after 15 minutes
+        val after15m = t0 + WebDropManager.SESSION_DURATION_MS + 1L
+        assertFalse(mgr.isActive(after15m))
+        assertFalse(mgr.validateSessionToken(token, after15m))
+        assertEquals(WebDropAuthResult.Inactive, mgr.authenticatePin("192.168.0.22", started.pin, after15m))
+
+        // Explicit stop invalidates active session immediately
+        val s2 = mgr.start(t0 + 100)
+        val ok2 = mgr.authenticatePin("192.168.0.22", s2.pin, t0 + 110) as WebDropAuthResult.Success
+        assertTrue(mgr.validateSessionToken(ok2.sessionToken, t0 + 120))
+        mgr.stop()
+        assertFalse(mgr.validateSessionToken(ok2.sessionToken, t0 + 130))
+    }
+
+    @Test
+    fun guestModeSingleUseTokenExpiryAndNonPersistence() {
+        val store = GuestTokenStore()
+        val t0 = 1_700_100_000_000L
+
+        assertFalse(store.isGuestModeActive(t0))
+        assertEquals(0, store.guestExpiresInSec(t0))
+
+        val expiresAt = store.setGuestMode(true, t0)
+        assertEquals(t0 + ProtocolConstants.GUEST_MODE_DURATION_MS, expiresAt)
+        assertTrue(store.isGuestModeActive(t0 + 1_000L))
+        assertEquals(599, store.guestExpiresInSec(t0 + 1_000L))
+
+        val token = store.mintSingleUseToken(
+            transferId = "tx-guest-1",
+            fromDeviceId = "phone-stranger",
+            fromName = "Visitor Phone",
+            nowMs = t0 + 2_000L,
+        )
+        // Wrong transferId rejected
+        assertNull(store.validateGuestToken(token, "tx-other", consume = false, nowMs = t0 + 3_000L))
+        // Non-consuming peek succeeds (for chunked upload-status / intermediate chunks)
+        val peek = store.validateGuestToken(token, "tx-guest-1", consume = false, nowMs = t0 + 3_000L)
+        assertEquals("Visitor Phone", peek?.fromName)
+        // Consuming validation succeeds ONCE and burns the token immediately
+        val consumed = store.validateGuestToken(token, "tx-guest-1", consume = true, nowMs = t0 + 4_000L)
+        assertEquals("tx-guest-1", consumed?.transferId)
+        assertNull("Guest token must be strictly single-use", store.validateGuestToken(token, "tx-guest-1", consume = false, nowMs = t0 + 5_000L))
+
+        // Guest mode expires cleanly after 10 minutes
+        assertFalse(store.isGuestModeActive(t0 + ProtocolConstants.GUEST_MODE_DURATION_MS + 1L))
+        assertEquals(0, store.guestExpiresInSec(t0 + ProtocolConstants.GUEST_MODE_DURATION_MS + 1L))
+
+        // Token expires after TTL even if unused
+        val token2 = store.mintSingleUseToken("tx-guest-2", "p2", "Guest 2", nowMs = t0, ttlMs = 300_000L)
+        assertNull(store.validateGuestToken(token2, "tx-guest-2", consume = false, nowMs = t0 + 300_001L))
+    }
+
+    @Test
+    fun extractSingleHandoffUrlValidatesStrictlyAndThresholdMatches8Mb() {
+        assertEquals("https://github.com/org/repo?tab=1", NetworkUtils.extractSingleHandoffUrl("  https://github.com/org/repo?tab=1  "))
+        assertEquals("http://192.168.0.10:8080/drop", NetworkUtils.extractSingleHandoffUrl("http://192.168.0.10:8080/drop"))
+        assertEquals("http://localhost:3000", NetworkUtils.extractSingleHandoffUrl("http://localhost:3000"))
+        assertEquals("github.com", NetworkUtils.extractHandoffDomain("https://www.github.com/org/repo"))
+
+        // Reject unsafe schemes, multi-line, sentences, and non-URLs
+        assertNull(NetworkUtils.extractSingleHandoffUrl("javascript:alert(1)"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("file:///etc/passwd"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("data:text/html,<h1>hi</h1>"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("check https://example.com"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("https://example.com\nhttps://other.com"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("hello world"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("   "))
+        assertNull(NetworkUtils.extractSingleHandoffUrl(null))
+
+        // Small-file seamless outgoing portal threshold is strictly 8 MB
+        assertEquals(8L * 1024L * 1024L, SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES)
     }
 }

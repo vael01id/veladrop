@@ -62,8 +62,18 @@ const api: VelaApi = {
   copyFile: (savedPath: string) => ipcRenderer.invoke('vela:copy-file', savedPath),
   copyItem: (payload) => ipcRenderer.invoke('vela:copy-item', payload),
   openPath: (savedPath: string) => ipcRenderer.invoke('vela:open-path', savedPath),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('vela:open-external-url', url),
   revealInFolder: (savedPath: string) => ipcRenderer.invoke('vela:reveal-in-folder', savedPath),
   openDropFolder: () => ipcRenderer.invoke('vela:open-drop-folder'),
+  startWebDrop: () => ipcRenderer.invoke('vela:start-web-drop'),
+  stopWebDrop: () => ipcRenderer.invoke('vela:stop-web-drop'),
+  pickWebDropFiles: () => ipcRenderer.invoke('vela:pick-web-drop-files'),
+  removeWebDropFile: (fileId: string) => ipcRenderer.invoke('vela:remove-web-drop-file', fileId),
+  setGuestMode: (enabled: boolean) => ipcRenderer.invoke('vela:set-guest-mode', enabled),
+  respondGuestRequest: (requestId: string, accepted: boolean) =>
+    ipcRenderer.invoke('vela:respond-guest-request', { requestId, accepted }),
+  pickAndSendGuestFile: (deviceId: string) =>
+    ipcRenderer.invoke('vela:pick-and-send-guest-file', { deviceId }),
   startDrag: (savedPath: string) => ipcRenderer.send('vela:start-drag', savedPath),
   getFilePaths: (files: File[]) => {
     const out: string[] = [];

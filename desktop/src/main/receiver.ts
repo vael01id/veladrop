@@ -14,6 +14,7 @@ import {
 } from './config';
 import { createThumbnailBase64, guessMime, isImageMime } from './mime';
 import type { TlsIdentity } from './tls';
+import { renderWebDropHtml, type WebDropManager } from './webdrop';
 import {
   HEADERS,
   PATHS,
@@ -23,6 +24,8 @@ import {
   type AuthCertResponse,
   type BatchAnnouncePayload,
   type BatchCancelPayload,
+  type GuestRequestPayload,
+  type GuestRequestResponse,
   type PairRequestPayload,
   type PairRespondPayload,
   type PairedDeviceRecord,
@@ -44,6 +47,7 @@ export interface IncomingUploadBatchMeta {
 export interface IncomingUploadStart {
   transferId: string;
   fromId: string;
+  fromNameOverride?: string;
   filename: string;
   mime: string;
   sizeBytes: number;
@@ -63,6 +67,7 @@ export interface IncomingUploadProgress {
 export interface IncomingUploadComplete {
   transferId: string;
   fromId: string;
+  fromNameOverride?: string;
   filename: string;
   mime: string;
   savedPath: string;
@@ -115,6 +120,19 @@ interface CompletedTransferInfo {
   savedPath: string;
   savedFolder: string;
   completedAt: number;
+}
+
+interface EphemeralGuestGrant {
+  token: string;
+  transferId: string;
+  fromDeviceId: string;
+  fromName: string;
+  expiresAt: number;
+}
+
+export interface GuestReceiverCallbacks {
+  getGuestStatus: () => { active: boolean; expiresInSec: number };
+  onGuestRequest: (req: GuestRequestPayload) => Promise<boolean>;
 }
 
 const MAX_CLIPBOARD_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -206,6 +224,7 @@ export class LocalHttpReceiver extends EventEmitter {
   private startedChunkTransfers = new Set<string>();
   private partialMetaMap = new Map<string, PartialUploadMeta>();
   private completedTransfers = new Map<string, CompletedTransferInfo>();
+  private ephemeralGuestGrants = new Map<string, EphemeralGuestGrant>(); // keyed by transferId, never persisted
   private skippedTransferIds = new Set<string>();
   private cancelledBatchIds = new Set<string>();
   private abortedTransferIds = new Map<string, number>(); // bounded (max 64, 2-min TTL)
@@ -218,7 +237,9 @@ export class LocalHttpReceiver extends EventEmitter {
     private readonly tlsIdentity: TlsIdentity,
     private readonly resolvePeerById: (senderId: string) => PairedDeviceRecord | null,
     private readonly resolvePeerByToken: (token: string) => PairedDeviceRecord | null,
-    private readonly shouldSortByCategory: () => boolean
+    private readonly shouldSortByCategory: () => boolean,
+    private readonly webDrop?: WebDropManager,
+    private readonly guestCallbacks?: GuestReceiverCallbacks
   ) {
     super();
   }
@@ -412,6 +433,7 @@ export class LocalHttpReceiver extends EventEmitter {
     }
     const active = this.activeUploads.get(transferId);
     if (active) active.abort();
+    this.ephemeralGuestGrants.delete(transferId);
     this.cleanupPartialFiles(transferId);
   }
 
@@ -453,6 +475,33 @@ export class LocalHttpReceiver extends EventEmitter {
       if (bearer) return bearer;
     }
     return this.getHeader(req, HEADERS.token);
+  }
+
+  private pruneExpiredGuestGrants(): void {
+    const now = Date.now();
+    for (const [tid, g] of Array.from(this.ephemeralGuestGrants.entries())) {
+      if (now > g.expiresAt) {
+        this.ephemeralGuestGrants.delete(tid);
+      }
+    }
+  }
+
+  private authenticateGuestToken(
+    req: http.IncomingMessage,
+    transferId: string,
+    consumeImmediately: boolean
+  ): EphemeralGuestGrant | null {
+    if (!transferId) return null;
+    this.pruneExpiredGuestGrants();
+    const providedToken = this.getAuthToken(req);
+    if (!providedToken) return null;
+    const grant = this.ephemeralGuestGrants.get(transferId);
+    if (!grant) return null;
+    if (!safeCompare(providedToken, grant.token)) return null;
+    if (consumeImmediately) {
+      this.ephemeralGuestGrants.delete(transferId);
+    }
+    return grant;
   }
 
   private authenticatePeer(
@@ -586,6 +635,7 @@ export class LocalHttpReceiver extends EventEmitter {
         : isTailscaleIp(this.config.tailscaleIp)
           ? this.config.tailscaleIp
           : '';
+      const guest = this.guestCallbacks?.getGuestStatus() ?? { active: false, expiresInSec: 0 };
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -597,8 +647,53 @@ export class LocalHttpReceiver extends EventEmitter {
           tailscaleIp,
           httpsPort: this.config.httpsPort,
           certFingerprint: this.tlsIdentity.certFingerprint,
+          guestMode: guest.active,
+          ...(guest.active ? { guestExpiresInSec: Math.max(0, Math.round(guest.expiresInSec)) } : {}),
         })
       );
+      return;
+    }
+
+    // Zero-Install Offline Web Drop routes
+    if (req.method === 'GET' && pathname === PATHS.webDrop) {
+      const html = renderWebDropHtml({
+        deviceName: this.config.name,
+        active: Boolean(this.webDrop?.isActive()),
+      });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(html);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === PATHS.webDropAuth) {
+      await this.handleWebDropAuth(req, res);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === PATHS.webDropFiles) {
+      this.handleWebDropFiles(req, res, parsedUrl);
+      return;
+    }
+
+    if (
+      req.method === 'GET' &&
+      pathname.startsWith(`${PATHS.webDropDownload}/`)
+    ) {
+      this.handleWebDropDownload(req, res, parsedUrl, pathname.slice(PATHS.webDropDownload.length + 1));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === PATHS.webDropUpload) {
+      await this.handleWebDropUpload(req, res);
+      return;
+    }
+
+    // Everyone for 10 Minutes — Guest Share approval endpoint
+    if (req.method === 'POST' && pathname === PATHS.guestRequest) {
+      await this.handleGuestRequest(req, res);
       return;
     }
 
@@ -662,15 +757,29 @@ export class LocalHttpReceiver extends EventEmitter {
     }
 
     if (req.method === 'POST' && pathname === PATHS.peerUpload) {
+      const transferId = this.getHeader(req, HEADERS.transferId);
       const auth = this.authenticatePeer(req);
-      if (!auth.ok) {
-        req.resume();
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
+      if (auth.ok) {
+        if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, false)) return;
+        await this.handleUpload(req, res, auth.senderId);
         return;
       }
-      if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, false)) return;
-      await this.handleUpload(req, res, auth.senderId);
+      const guestGrant = this.authenticateGuestToken(req, transferId, isTls);
+      if (guestGrant) {
+        if (!isTls) {
+          req.resume();
+          res.writeHead(426, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({ ok: false, error: 'tls_required', httpsPort: this.config.httpsPort })
+          );
+          return;
+        }
+        await this.handleUpload(req, res, guestGrant.fromDeviceId, guestGrant.fromName);
+        return;
+      }
+      req.resume();
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
       return;
     }
 
@@ -692,6 +801,218 @@ export class LocalHttpReceiver extends EventEmitter {
 
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+  }
+
+  private async handleWebDropAuth(
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): Promise<void> {
+    if (!this.webDrop || !this.webDrop.isActive()) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'web_drop_inactive' }));
+      return;
+    }
+    const raw = await readJsonBody(req, 16 * 1024);
+    let pin = '';
+    try {
+      const parsed = JSON.parse(raw) as { pin?: string };
+      pin = String(parsed.pin || '');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+      return;
+    }
+    const check = this.webDrop.verifyPin(pin, cleanRemoteIp(req.socket.remoteAddress));
+    if (!check.ok) {
+      const code = check.error === 'web_drop_inactive' ? 403 : check.rateLimited ? 429 : 401;
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: check.error }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        sessionToken: check.sessionToken,
+        deviceName: this.config.name,
+        sharedFiles: this.webDrop.listSharedFiles(),
+      })
+    );
+  }
+
+  private getWebDropToken(req: http.IncomingMessage, parsedUrl?: URL): string {
+    return (
+      this.getHeader(req, HEADERS.dropToken) ||
+      (parsedUrl?.searchParams.get('token') || '').trim()
+    );
+  }
+
+  private handleWebDropFiles(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    parsedUrl: URL
+  ): void {
+    if (!this.webDrop || !this.webDrop.isActive()) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'web_drop_inactive' }));
+      return;
+    }
+    const tok = this.getWebDropToken(req, parsedUrl);
+    if (!this.webDrop.verifyToken(tok)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: true, files: this.webDrop.listSharedFiles() }));
+  }
+
+  private handleWebDropDownload(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    parsedUrl: URL,
+    rawId: string
+  ): void {
+    if (!this.webDrop || !this.webDrop.isActive()) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'web_drop_inactive' }));
+      return;
+    }
+    const tok = this.getWebDropToken(req, parsedUrl);
+    if (!this.webDrop.verifyToken(tok)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+      return;
+    }
+    const fileId = decodeURIComponent(rawId || '').trim();
+    const rec = this.webDrop.getSharedFile(fileId);
+    if (!rec) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'File not found' }));
+      return;
+    }
+    try {
+      const stat = fs.statSync(rec.filePath);
+      const safeHeaderName = rec.name.replace(/["\\\r\n]/g, '_');
+      res.writeHead(200, {
+        'Content-Type': rec.mime || 'application/octet-stream',
+        'Content-Length': String(stat.size),
+        'Content-Disposition': `attachment; filename="${safeHeaderName}"; filename*=UTF-8''${encodeURIComponent(rec.name)}`,
+        'Cache-Control': 'no-store',
+      });
+      const stream = fs.createReadStream(rec.filePath);
+      stream.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
+      stream.pipe(res);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'File unavailable' }));
+    }
+  }
+
+  private async handleWebDropUpload(
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): Promise<void> {
+    if (!this.webDrop || !this.webDrop.isActive()) {
+      req.resume();
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'web_drop_inactive' }));
+      return;
+    }
+    const tok = this.getWebDropToken(req);
+    if (!this.webDrop.verifyToken(tok)) {
+      req.resume();
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+      return;
+    }
+    await this.handleUpload(req, res, 'web-drop', 'Web Drop');
+  }
+
+  private async handleGuestRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): Promise<void> {
+    const guestStatus = this.guestCallbacks?.getGuestStatus() ?? { active: false, expiresInSec: 0 };
+    if (!this.guestCallbacks || !guestStatus.active) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          accepted: false,
+          error: 'guest_mode_off',
+        } satisfies GuestRequestResponse)
+      );
+      return;
+    }
+
+    const raw = await readJsonBody(req, 32 * 1024);
+    let parsed: Partial<GuestRequestPayload>;
+    try {
+      parsed = JSON.parse(raw) as Partial<GuestRequestPayload>;
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+      return;
+    }
+
+    const transferId = String(parsed.transferId || '').trim();
+    const fromDeviceId = String(parsed.fromDeviceId || '').trim();
+    const fromName = String(parsed.fromName || fromDeviceId || 'Guest').trim().slice(0, 48);
+    const fileName = String(parsed.fileName || '').trim().slice(0, 180);
+    const fileSize = Math.max(0, Number(parsed.fileSize || 0));
+    const mimeType = String(parsed.mimeType || guessMime(fileName || 'file.bin'));
+
+    if (!transferId || !fromDeviceId || !fileName) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Missing guest request fields' }));
+      return;
+    }
+
+    const accepted = await this.guestCallbacks.onGuestRequest({
+      transferId,
+      fromDeviceId,
+      fromName,
+      fromPlatform: String(parsed.fromPlatform || 'device'),
+      fileName,
+      fileSize,
+      mimeType,
+    });
+
+    if (!accepted) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          accepted: false,
+          error: 'declined',
+        } satisfies GuestRequestResponse)
+      );
+      return;
+    }
+
+    this.pruneExpiredGuestGrants();
+    const guestToken = crypto.randomBytes(32).toString('hex');
+    this.ephemeralGuestGrants.set(transferId, {
+      token: guestToken,
+      transferId,
+      fromDeviceId,
+      fromName,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        accepted: true,
+        guestToken,
+        httpsPort: this.config.httpsPort,
+        certFingerprint: this.tlsIdentity.certFingerprint,
+      } satisfies GuestRequestResponse)
+    );
   }
 
   private async handlePairRequest(
@@ -990,17 +1311,18 @@ export class LocalHttpReceiver extends EventEmitter {
     parsedUrl: URL,
     isTls: boolean
   ): Promise<void> {
+    const transferId = (
+      parsedUrl.searchParams.get('transferId') || this.getHeader(req, HEADERS.transferId)
+    ).trim();
     const auth = this.authenticatePeer(req);
-    if (!auth.ok) {
+    const guestGrant = !auth.ok ? this.authenticateGuestToken(req, transferId, false) : null;
+    if (!auth.ok && !guestGrant) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
       return;
     }
     if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, true)) return;
 
-    const transferId = (
-      parsedUrl.searchParams.get('transferId') || this.getHeader(req, HEADERS.transferId)
-    ).trim();
     if (!transferId) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Missing transferId' }));
@@ -1053,16 +1375,18 @@ export class LocalHttpReceiver extends EventEmitter {
     res: http.ServerResponse,
     isTls: boolean
   ): Promise<void> {
+    const transferId = this.getHeader(req, HEADERS.transferId);
     const auth = this.authenticatePeer(req);
-    if (!auth.ok) {
+    const guestGrant = !auth.ok ? this.authenticateGuestToken(req, transferId, false) : null;
+    if (!auth.ok && !guestGrant) {
       req.resume();
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'Device not paired' }));
       return;
     }
     if (this.rejectIfTlsRequired(isTls, auth.peer, res, req, true)) return;
-
-    const transferId = this.getHeader(req, HEADERS.transferId);
+    const effectiveSenderId = auth.ok ? auth.senderId : guestGrant!.fromDeviceId;
+    const fromNameOverride = guestGrant ? guestGrant.fromName : undefined;
     const rawFilename = decodeHeaderFilename(
       this.getHeader(req, HEADERS.fileName) || this.getHeader(req, HEADERS.filename)
     );
@@ -1198,7 +1522,8 @@ export class LocalHttpReceiver extends EventEmitter {
       this.startedChunkTransfers.add(transferId);
       this.emit('upload_start', {
         transferId,
-        fromId: auth.senderId || 'peer',
+        fromId: effectiveSenderId || 'peer',
+        ...(fromNameOverride ? { fromNameOverride } : {}),
         filename: dest.leafName,
         mime,
         sizeBytes: totalSize,
@@ -1413,6 +1738,7 @@ export class LocalHttpReceiver extends EventEmitter {
           moveFileAtomically(partPath, finalPath);
           this.partialMetaMap.delete(transferId);
           this.startedChunkTransfers.delete(transferId);
+          this.ephemeralGuestGrants.delete(transferId);
           fs.unlink(this.getMetaPath(transferId), () => {});
 
           this.recordCompletedTransfer(transferId, {
@@ -1429,7 +1755,8 @@ export class LocalHttpReceiver extends EventEmitter {
 
           this.emit('upload_complete', {
             transferId,
-            fromId: auth.senderId || 'peer',
+            fromId: effectiveSenderId || 'peer',
+            ...(fromNameOverride ? { fromNameOverride } : {}),
             filename: finalName,
             mime,
             savedPath: finalPath,
@@ -1484,7 +1811,8 @@ export class LocalHttpReceiver extends EventEmitter {
   private async handleUpload(
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    authenticatedSenderId: string
+    authenticatedSenderId: string,
+    fromNameOverride?: string
   ): Promise<void> {
     const transferId = this.getHeader(req, HEADERS.transferId) || crypto.randomUUID();
     const rawFilename = decodeHeaderFilename(
@@ -1559,6 +1887,7 @@ export class LocalHttpReceiver extends EventEmitter {
     this.emit('upload_start', {
       transferId,
       fromId,
+      ...(fromNameOverride ? { fromNameOverride } : {}),
       filename: finalName,
       mime,
       sizeBytes: totalBytes,
@@ -1701,6 +2030,7 @@ export class LocalHttpReceiver extends EventEmitter {
         this.emit('upload_complete', {
           transferId,
           fromId,
+          ...(fromNameOverride ? { fromNameOverride } : {}),
           filename: finalName,
           mime,
           savedPath: finalPath,

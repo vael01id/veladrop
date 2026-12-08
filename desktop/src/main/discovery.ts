@@ -41,7 +41,11 @@ export class LanDiscovery extends EventEmitter {
 
   constructor(
     private readonly config: DesktopConfig,
-    private readonly certFingerprint: string = ''
+    private readonly certFingerprint: string = '',
+    private readonly getGuestStatus: () => { active: boolean; expiresInSec: number } = () => ({
+      active: false,
+      expiresInSec: 0,
+    })
   ) {
     super();
   }
@@ -129,6 +133,7 @@ export class LanDiscovery extends EventEmitter {
     const ips = detectLocalIps();
     if (ips.lanIp) this.config.lanIp = ips.lanIp;
     if (ips.tailscaleIp) this.config.tailscaleIp = ips.tailscaleIp;
+    const guest = this.getGuestStatus();
     return {
       type,
       deviceId: this.config.deviceId,
@@ -139,6 +144,9 @@ export class LanDiscovery extends EventEmitter {
       httpPort: this.config.httpPort,
       httpsPort: this.config.httpsPort,
       ...(this.certFingerprint ? { certFingerprint: this.certFingerprint } : {}),
+      ...(guest.active
+        ? { guestMode: true, guestExpiresInSec: Math.max(0, Math.round(guest.expiresInSec)) }
+        : { guestMode: false }),
       accentColor: this.config.accentColor,
       ts: Date.now(),
     };
@@ -227,6 +235,10 @@ export class LanDiscovery extends EventEmitter {
       httpPort: msg.httpPort,
       ...(msgHttpsPort ? { httpsPort: msgHttpsPort } : {}),
       ...(msgFp || prev?.certFingerprint ? { certFingerprint: msgFp || prev?.certFingerprint } : {}),
+      ...(typeof msg.guestMode === 'boolean' ? { guestMode: msg.guestMode } : {}),
+      ...(typeof msg.guestExpiresInSec === 'number' && msg.guestMode
+        ? { guestExpiresInSec: Math.max(0, Math.round(msg.guestExpiresInSec)) }
+        : {}),
       rttMs: prev?.rttMs ?? null,
       lastSeen: now,
       accentColor: msg.accentColor || '#0A59F7',
@@ -237,6 +249,7 @@ export class LanDiscovery extends EventEmitter {
       prev.name !== updated.name ||
       prev.lanIp !== updated.lanIp ||
       prev.httpPort !== updated.httpPort ||
+      Boolean(prev.guestMode) !== Boolean(updated.guestMode) ||
       !prev.online;
     this.peers.set(msg.deviceId, updated);
 

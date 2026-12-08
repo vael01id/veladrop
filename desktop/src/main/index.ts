@@ -56,11 +56,14 @@ import {
   type TlsIdentity,
 } from './tls';
 import { createTrayIcon } from './trayIcon';
+import { WebDropManager } from './webdrop';
 import { Win32Helper } from './win32';
 import {
+  GUEST_MODE_DURATION_MS,
   HEADERS,
   PATHS,
   PORTS,
+  extractSingleHandoffUrl,
   normalizeCertFingerprint,
   type AuthCertResponse,
   type BatchCancelPayload,
@@ -70,6 +73,7 @@ import {
   type DeviceKind,
   type DeviceRecord,
   type EnrichedDevice,
+  type GuestRequestPayload,
   type IncomingBatchItemState,
   type IncomingBatchState,
   type IncomingCapsuleState,
@@ -82,6 +86,7 @@ import {
   type PairRespondPayload,
   type PassiveNotice,
   type PeerRoute,
+  type PendingGuestRequest,
   type PendingPairRequest,
   type TransferHistoryItem,
   type TransferKind,
@@ -496,6 +501,15 @@ class VelaApp {
   private pendingPair: InternalPairPending | null = null;
   private pendingPairTimer: NodeJS.Timeout | null = null;
 
+  private webDrop: WebDropManager;
+  private guestModeExpiresAt: number | null = null;
+  private guestModeTimer: NodeJS.Timeout | null = null;
+  private pendingGuest: {
+    request: PendingGuestRequest;
+    resolve: (accepted: boolean) => void;
+    timer: NodeJS.Timeout;
+  } | null = null;
+
   private activeIncoming: IncomingCapsuleState | null = null;
   private activeIncomingBatch: IncomingBatchState | null = null;
   private activeOutgoing: OutgoingTransferState | null = null;
@@ -627,14 +641,24 @@ class VelaApp {
       }
     }
 
-    this.discovery = new LanDiscovery(this.config, this.tlsIdentity.certFingerprint);
+    this.webDrop = new WebDropManager(() => this.broadcastState());
+    this.discovery = new LanDiscovery(
+      this.config,
+      this.tlsIdentity.certFingerprint,
+      () => this.getGuestStatus()
+    );
     this.signaling = new SignalingClient(this.config);
     this.receiver = new LocalHttpReceiver(
       this.config,
       this.tlsIdentity,
       (senderId) => this.pairedMap.get(senderId) ?? null,
       (token) => this.findPairedByToken(token),
-      () => this.sortByCategory
+      () => this.sortByCategory,
+      this.webDrop,
+      {
+        getGuestStatus: () => this.getGuestStatus(),
+        onGuestRequest: (req) => this.handleIncomingGuestRequest(req),
+      }
     );
     this.sender = new BeamSender(
       this.config,
@@ -768,6 +792,84 @@ class VelaApp {
         this.tlsUpgradeInFlight.delete(target.deviceId);
       }
     }
+  }
+
+  private getGuestStatus(): { active: boolean; expiresInSec: number } {
+    if (this.guestModeExpiresAt === null) return { active: false, expiresInSec: 0 };
+    const remainingMs = this.guestModeExpiresAt - Date.now();
+    if (remainingMs <= 0) {
+      this.setGuestMode(false);
+      return { active: false, expiresInSec: 0 };
+    }
+    return { active: true, expiresInSec: Math.ceil(remainingMs / 1000) };
+  }
+
+  private setGuestMode(enabled: boolean): { active: boolean; expiresAt: number | null } {
+    if (this.guestModeTimer) {
+      clearTimeout(this.guestModeTimer);
+      this.guestModeTimer = null;
+    }
+    if (enabled) {
+      this.guestModeExpiresAt = Date.now() + GUEST_MODE_DURATION_MS;
+      this.guestModeTimer = setTimeout(() => {
+        this.guestModeTimer = null;
+        this.guestModeExpiresAt = null;
+        this.resolvePendingGuest(false);
+        this.broadcastState();
+      }, GUEST_MODE_DURATION_MS);
+    } else {
+      this.guestModeExpiresAt = null;
+      this.resolvePendingGuest(false);
+    }
+    if (!process.argv.includes('--capture-popover') && !process.argv.includes('--capture-only')) {
+      this.discovery.scanNow();
+    }
+    this.broadcastState();
+    return { active: this.guestModeExpiresAt !== null, expiresAt: this.guestModeExpiresAt };
+  }
+
+  private resolvePendingGuest(accepted: boolean, expectedRequestId?: string): boolean {
+    const cur = this.pendingGuest;
+    if (!cur) return false;
+    if (expectedRequestId && cur.request.requestId !== expectedRequestId) return false;
+    clearTimeout(cur.timer);
+    this.pendingGuest = null;
+    cur.resolve(accepted);
+    this.syncHitTester();
+    this.broadcastState();
+    return true;
+  }
+
+  private handleIncomingGuestRequest(req: GuestRequestPayload): Promise<boolean> {
+    if (!this.getGuestStatus().active) return Promise.resolve(false);
+    if (this.pendingGuest) {
+      this.resolvePendingGuest(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const requestId = crypto.randomUUID();
+      const pending: PendingGuestRequest = {
+        requestId,
+        transferId: req.transferId,
+        fromDeviceId: req.fromDeviceId,
+        fromName: req.fromName,
+        fromPlatform: String(req.fromPlatform || 'device'),
+        fileName: req.fileName,
+        fileSize: req.fileSize,
+        mimeType: req.mimeType || 'application/octet-stream',
+        createdAt: Date.now(),
+      };
+      const timer = setTimeout(() => {
+        this.resolvePendingGuest(false, requestId);
+      }, 45_000);
+      this.pendingGuest = { request: pending, resolve, timer };
+      const overlay = this.ensureOverlayWindow();
+      if (!overlay.isDestroyed()) {
+        this.repositionOverlay();
+        this.showOverlaySafely(overlay);
+      }
+      this.syncHitTester();
+      this.broadcastState();
+    });
   }
 
   private buildSelfRecord(): DeviceRecord {
@@ -1469,6 +1571,9 @@ class VelaApp {
     if (this.armDisarmTimer) clearTimeout(this.armDisarmTimer);
     if (this.passiveNoticeTimer) clearTimeout(this.passiveNoticeTimer);
     if (this.pendingPairTimer) clearTimeout(this.pendingPairTimer);
+    if (this.guestModeTimer) clearTimeout(this.guestModeTimer);
+    this.resolvePendingGuest(false);
+    this.webDrop.stop();
     if (this.proximityLockClearTimer) clearTimeout(this.proximityLockClearTimer);
     if (this.blePruneTimer) clearInterval(this.blePruneTimer);
     this.clearBatchPeelTimers();
@@ -1494,6 +1599,7 @@ class VelaApp {
       this.activeIncoming ||
         this.activeIncomingBatch ||
         this.pendingPair?.request.direction === 'incoming' ||
+        this.pendingGuest ||
         this.activeOutgoing ||
         this.activeOutgoingBatch
     );
@@ -1509,6 +1615,7 @@ class VelaApp {
         this.activeOutgoing ||
         this.activeOutgoingBatch ||
         this.pendingPair ||
+        this.pendingGuest ||
         this.passiveNotice
     );
   }
@@ -1619,8 +1726,8 @@ class VelaApp {
             },
           ];
 
-    // Guarantee incoming Pair Card is always clickable even during initial emerge animation
-    if (this.pendingPair?.request.direction === 'incoming') {
+    // Guarantee incoming Pair or Guest Share Card is always clickable even during initial emerge animation
+    if (this.pendingPair?.request.direction === 'incoming' || this.pendingGuest) {
       rects.push({
         x: Math.round(bounds.width / 2 - 176),
         y: 74,
@@ -3468,7 +3575,7 @@ class VelaApp {
       this.activeIncoming = {
         transferId: ev.transferId,
         fromId: ev.fromId,
-        fromName: existing?.fromName || this.getPeerName(ev.fromId),
+        fromName: ev.fromNameOverride || existing?.fromName || this.getPeerName(ev.fromId),
         kind: existing?.kind || (isImageMime(ev.mime, ev.filename) ? 'image' : 'file'),
         filename: ev.filename,
         mime: ev.mime,
@@ -3551,7 +3658,7 @@ class VelaApp {
       const kind: TransferKind =
         existing?.kind || (isImageMime(ev.mime, ev.filename) ? 'image' : 'file');
       const thumb = ev.thumbBase64 || existing?.thumbBase64;
-      const fromName = existing?.fromName || this.getPeerName(ev.fromId);
+      const fromName = ev.fromNameOverride || existing?.fromName || this.getPeerName(ev.fromId);
 
       this.activeIncoming = {
         transferId: ev.transferId,
@@ -4101,8 +4208,9 @@ class VelaApp {
     clipboard.writeText(opts.text);
 
     const peerName = opts.fromName || this.getPeerName(opts.fromId);
+    const handoffUrl = extractSingleHandoffUrl(opts.text);
 
-    if (opts.passive) {
+    if (opts.passive && !handoffUrl) {
       this.showPassiveNotice(`Clipboard synced from ${peerName}`);
       return;
     }
@@ -4387,6 +4495,12 @@ class VelaApp {
       pairedDeviceIds: Array.from(this.pairedMap.keys()),
       activeTargetId: this.activeTargetId,
       pendingPairRequest: this.pendingPair?.request ?? null,
+      pendingGuestRequest: this.pendingGuest?.request ?? null,
+      webDrop: this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      ),
+      guestModeExpiresAt: this.getGuestStatus().active ? this.guestModeExpiresAt : null,
       activeIncoming: this.activeIncoming,
       activeIncomingBatch: this.activeIncomingBatch,
       activeOutgoing: this.activeOutgoing,
@@ -4679,6 +4793,93 @@ class VelaApp {
       if (savedPath && fs.existsSync(savedPath)) {
         await shell.openPath(savedPath);
       }
+    });
+
+    ipcMain.handle('vela:open-external-url', async (_event, rawUrl: string) => {
+      const safeUrl = extractSingleHandoffUrl(rawUrl);
+      if (!safeUrl) return false;
+      try {
+        await shell.openExternal(safeUrl);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+    ipcMain.handle('vela:start-web-drop', () => {
+      this.webDrop.start();
+      return this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      );
+    });
+
+    ipcMain.handle('vela:stop-web-drop', () => {
+      this.webDrop.stop();
+      return this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      );
+    });
+
+    ipcMain.handle('vela:pick-web-drop-files', async () => {
+      this.dialogOpen = true;
+      try {
+        const result = await dialog.showOpenDialog({
+          title: 'Share files to Web Drop browser',
+          properties: ['openFile', 'multiSelections'],
+        });
+        if (!result.canceled && result.filePaths.length) {
+          this.webDrop.addSharedFiles(result.filePaths);
+        }
+      } finally {
+        this.dialogOpen = false;
+      }
+      return this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      );
+    });
+
+    ipcMain.handle('vela:remove-web-drop-file', (_event, fileId: string) => {
+      this.webDrop.removeSharedFile(String(fileId || ''));
+      return this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      );
+    });
+
+    ipcMain.handle('vela:set-guest-mode', (_event, enabled: boolean) =>
+      this.setGuestMode(Boolean(enabled))
+    );
+
+    ipcMain.handle(
+      'vela:respond-guest-request',
+      (_event, args: { requestId: string; accepted: boolean }) => ({
+        ok: this.resolvePendingGuest(Boolean(args.accepted), args.requestId),
+      })
+    );
+
+    ipcMain.handle('vela:pick-and-send-guest-file', async (_event, args: { deviceId: string }) => {
+      const target = this.findDevice(args.deviceId);
+      if (!target || (!target.lanIp && !target.tailscaleIp)) {
+        return { ok: false, error: 'Guest device unreachable' };
+      }
+      this.dialogOpen = true;
+      let pickedPath = '';
+      try {
+        const result = await dialog.showOpenDialog({
+          title: `Send Guest file to ${target.name}`,
+          properties: ['openFile'],
+        });
+        if (result.canceled || !result.filePaths.length) {
+          return { ok: false, error: 'Cancelled' };
+        }
+        pickedPath = result.filePaths[0];
+      } finally {
+        this.dialogOpen = false;
+      }
+      return this.sender.sendGuestFile(target, pickedPath);
     });
 
     ipcMain.handle('vela:reveal-in-folder', (_event, savedPath: string) => {

@@ -16,6 +16,9 @@ export const PORTS = {
 
 export const CHUNK_THRESHOLD_BYTES = 25 * 1024 * 1024;
 export const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
+export const GUEST_MODE_DURATION_MS = 10 * 60 * 1000;
+export const WEB_DROP_DURATION_MS = 15 * 60 * 1000;
+export const SMALL_OUTGOING_PORTAL_MAX_BYTES = 8 * 1024 * 1024;
 
 export const DISCOVERY_MULTICAST_ADDR = "239.255.42.99";
 
@@ -48,10 +51,17 @@ export const PATHS = {
   pairRequest: "/pair/request",
   pairRespond: "/pair/respond",
   pairUnpair: "/pair/unpair",
+  webDrop: "/drop",
+  webDropAuth: "/drop/auth",
+  webDropFiles: "/drop/files",
+  webDropDownload: "/drop/download",
+  webDropUpload: "/drop/upload",
+  guestRequest: "/guest/request",
 } as const;
 
 export const HEADERS = {
   token: "X-Vela-Token",
+  dropToken: "X-Vela-Drop-Token",
   transferId: "X-Vela-Transfer-Id",
   filename: "X-Vela-Filename",
   fileName: "X-Vela-File-Name",
@@ -78,6 +88,41 @@ export function isValidCertFingerprint(fp: unknown): fp is string {
 
 export function normalizeCertFingerprint(fp: unknown): string {
   return isValidCertFingerprint(fp) ? fp.trim().toLowerCase() : "";
+}
+
+/**
+ * Extracts a single clean http(s) URL for Instant Link Handoff.
+ * Rejects javascript:, file:, data:, multi-line text, whitespace inside URL,
+ * invalid/empty hostnames, or non-URL prose.
+ */
+export function extractSingleHandoffUrl(text: string): string | null {
+  if (!text || typeof text !== "string") return null;
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  if (/[\s\r\n\x00-\x1f]/.test(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return null;
+  const isIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(host);
+  const isLocal = host === "localhost";
+  const isDomain =
+    host.includes(".") &&
+    !host.startsWith(".") &&
+    !host.endsWith(".") &&
+    /^[a-z0-9.-]+$/.test(host) &&
+    host.split(".").every((label) => label.length > 0 && !label.startsWith("-") && !label.endsWith("-"));
+
+  if (!isIpv4 && !isLocal && !isDomain) return null;
+  return parsed.toString();
 }
 
 /**
@@ -136,6 +181,8 @@ export interface DeviceRecord {
   httpPort: number;
   httpsPort?: number;
   certFingerprint?: string;
+  guestMode?: boolean;
+  guestExpiresInSec?: number;
   rttMs: number | null;
   lastSeen: number;
   accentColor: string;
@@ -165,6 +212,8 @@ export interface DiscoveryBeacon {
   httpPort: number;
   httpsPort?: number;
   certFingerprint?: string;
+  guestMode?: boolean;
+  guestExpiresInSec?: number;
   accentColor: string;
   ts: number;
 }
@@ -391,4 +440,51 @@ export interface BatchCancelPayload {
   scope?: BatchCancelScope;
   transferId?: string;
   reason?: string;
+}
+
+export interface GuestRequestPayload {
+  transferId: string;
+  fromDeviceId: string;
+  fromName: string;
+  fromPlatform?: DeviceKind | string;
+  fileName: string;
+  fileSize: number;
+  mimeType?: string;
+}
+
+export interface GuestRequestResponse {
+  ok: boolean;
+  accepted?: boolean;
+  guestToken?: string;
+  httpsPort?: number;
+  certFingerprint?: string;
+  error?: string;
+}
+
+export interface PendingGuestRequest {
+  requestId: string;
+  transferId: string;
+  fromDeviceId: string;
+  fromName: string;
+  fromPlatform: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  createdAt: number;
+}
+
+export interface WebDropSharedFile {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  mime: string;
+}
+
+export interface WebDropSessionSnapshot {
+  active: boolean;
+  url: string;
+  pin: string;
+  qrSvg: string;
+  expiresAt: number | null;
+  sharedFiles: WebDropSharedFile[];
 }

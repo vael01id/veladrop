@@ -30,6 +30,8 @@ import {
   type BatchAnnouncePayload,
   type BatchCancelPayload,
   type DeviceRecord,
+  type GuestRequestPayload,
+  type GuestRequestResponse,
   type OutgoingBatchState,
   type OutgoingTransferState,
   type PeerClipboardRequest,
@@ -1051,6 +1053,185 @@ export class BeamSender {
 
     this.scheduleClearOutgoing(transferId, 3000);
     return { ok: false, error: lastError };
+  }
+
+  public async sendGuestFile(
+    target: DeviceRecord & { route?: string },
+    filePath: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+      if (!stat.isFile()) return { ok: false, error: 'Select a single file for Guest Share' };
+    } catch (err) {
+      return { ok: false, error: `Cannot read file: ${(err as Error).message}` };
+    }
+
+    const transferId = crypto.randomUUID();
+    const filename = path.basename(filePath);
+    const mime = guessMime(filename);
+    const isImg = isImageMime(mime, filename);
+    const kind = isImg ? 'image' : 'file';
+    const thumbBase64 = isImg ? createThumbnailBase64(filePath) : undefined;
+    const sizeBytes = stat.size;
+
+    const reqPayload: GuestRequestPayload = {
+      transferId,
+      fromDeviceId: this.config.deviceId,
+      fromName: this.config.name,
+      fromPlatform: 'pc',
+      fileName: filename,
+      fileSize: sizeBytes,
+      mimeType: mime,
+    };
+
+    const guestHost = target.lanIp || target.tailscaleIp;
+    if (!guestHost || !target.httpPort) {
+      return { ok: false, error: 'Guest device unreachable' };
+    }
+
+    const approval = await new Promise<GuestRequestResponse>((resolve) => {
+      const body = Buffer.from(JSON.stringify(reqPayload), 'utf8');
+      const req = http.request(
+        {
+          hostname: guestHost,
+          port: target.httpPort,
+          path: PATHS.guestRequest,
+          method: 'POST',
+          agent: false,
+          headers: {
+            Connection: 'close',
+            'Content-Type': 'application/json',
+            'Content-Length': String(body.length),
+          },
+          timeout: 48_000,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => {
+            try {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as GuestRequestResponse;
+              resolve(parsed);
+            } catch {
+              resolve({ ok: false, accepted: false, error: `HTTP ${res.statusCode}` });
+            }
+          });
+        }
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({ ok: false, accepted: false, error: 'Guest request timed out' });
+      });
+      req.on('error', (err) => resolve({ ok: false, accepted: false, error: err.message }));
+      req.end(body);
+    });
+
+    const fp = normalizeCertFingerprint(approval.certFingerprint);
+    if (!approval.ok || !approval.accepted || !approval.guestToken || !fp) {
+      return { ok: false, error: approval.error || 'Guest request declined' };
+    }
+
+    const httpsPort = approval.httpsPort || target.httpPort + PORTS.httpsPortOffset;
+    const tlsInfo: PeerTlsInfo = { httpsPort, certFingerprint: fp };
+
+    const outgoing: OutgoingTransferState = {
+      transferId,
+      toId: target.deviceId,
+      toName: target.name,
+      kind,
+      filename,
+      sizeBytes,
+      sentBytes: 0,
+      pct: 0,
+      status: 'sending',
+      startedAt: Date.now(),
+    };
+    this.emitOutgoing(outgoing);
+
+    const abortCtrl = new AbortController();
+    this.activeSingleTransferId = transferId;
+    this.activeSingleAbort = abortCtrl;
+    this.activeSingleTarget = target;
+
+    try {
+      let result: StreamAttemptResult;
+      if (sizeBytes > this.chunkThresholdBytes) {
+        result = await this.sendFileChunked({
+          target,
+          tlsInfo,
+          filePath,
+          sizeBytes,
+          transferId,
+          filename,
+          mime,
+          authToken: approval.guestToken,
+          signal: abortCtrl.signal,
+          onProgress: (sentBytes, via) => {
+            outgoing.sentBytes = sentBytes;
+            outgoing.pct = sizeBytes > 0 ? Math.min(99, Math.round((sentBytes / sizeBytes) * 100)) : 99;
+            outgoing.via = via;
+            this.emitOutgoing(outgoing);
+          },
+        });
+      } else {
+        const ep = this.buildDirectEndpoints(target, PATHS.peerUpload, tlsInfo)[0];
+        if (!ep) throw new Error('Guest HTTPS endpoint unavailable');
+        const response = await this.streamToEndpoint({
+          url: ep.url,
+          certFingerprint: tlsInfo.certFingerprint,
+          filePath,
+          sizeBytes,
+          transferId,
+          filename,
+          mime,
+          targetId: target.deviceId,
+          authToken: approval.guestToken,
+          connectTimeoutMs: ep.timeoutMs,
+          signal: abortCtrl.signal,
+          onProgress: (sentBytes, pct) => {
+            outgoing.sentBytes = sentBytes;
+            outgoing.pct = pct;
+            outgoing.via = ep.via;
+            this.emitOutgoing(outgoing);
+          },
+        });
+        result = { via: ep.via, response };
+      }
+
+      outgoing.sentBytes = sizeBytes;
+      outgoing.pct = 100;
+      outgoing.via = result.via;
+      outgoing.status = 'complete';
+      this.emitOutgoing(outgoing);
+      this.onHistoryAdd({
+        id: transferId,
+        peer: target,
+        kind,
+        filename,
+        sizeBytes,
+        via: result.via,
+        savedPath: filePath,
+        savedFolder: result.response.savedFolder,
+        thumbBase64,
+        ok: true,
+      });
+      this.scheduleClearOutgoing(transferId, 3400);
+      return { ok: true };
+    } catch (err) {
+      const msg = (err as Error).message || 'Guest transfer failed';
+      outgoing.status = 'error';
+      outgoing.error = msg;
+      this.emitOutgoing(outgoing);
+      this.scheduleClearOutgoing(transferId, 3000);
+      return { ok: false, error: msg };
+    } finally {
+      if (this.activeSingleTransferId === transferId) {
+        this.activeSingleTransferId = null;
+        this.activeSingleAbort = null;
+        this.activeSingleTarget = null;
+      }
+    }
   }
 
   public async sendFileChunked(opts: {

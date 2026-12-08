@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
@@ -75,6 +76,7 @@ import com.veladrop.app.data.AutoMinimizeGate
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.IncomingBeamState
 import com.veladrop.app.data.PassiveClipBanner
+import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.ProximityNearbyBanner
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.protocol.DeviceRecord
@@ -104,6 +106,7 @@ import com.veladrop.app.ui.components.SEND_IMPACT_INGEST_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_COLLAPSE_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_HOLD_MS
 import com.veladrop.app.ui.components.SEND_VACUUM_TOTAL_MS
+import com.veladrop.app.ui.components.SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES
 import com.veladrop.app.ui.components.TopEdgeSuperPortal
 import com.veladrop.app.ui.components.archPocketClipShape
 import com.veladrop.app.ui.components.celestialIslandSurface
@@ -208,6 +211,10 @@ class TopEdgeOverlayController(
     private var pairLifecycle: OverlayLifecycleOwner? = null
     private var pairObserveJob: Job? = null
 
+    private var guestView: ComposeView? = null
+    private var guestLifecycle: OverlayLifecycleOwner? = null
+    private var guestObserveJob: Job? = null
+
     private var outgoingBatchView: ComposeView? = null
     private var outgoingBatchLifecycle: OverlayLifecycleOwner? = null
     private var outgoingPerimeterPillView: ComposeView? = null
@@ -305,6 +312,12 @@ class TopEdgeOverlayController(
                 mainHandler.post { syncPairRequestOverlay(req) }
             }
         }
+        guestObserveJob?.cancel()
+        guestObserveJob = scope.launch {
+            app.repository.pendingGuestRequest.collectLatest { req ->
+                mainHandler.post { syncGuestRequestOverlay(req) }
+            }
+        }
     }
 
     fun refreshOverlayPermission() {
@@ -322,6 +335,7 @@ class TopEdgeOverlayController(
             syncPassiveClipPill(app.repository.passiveClipBanner.value)
             syncProximityNearbyPill(app.repository.proximityNearbyBanner.value)
             syncPairRequestOverlay(app.repository.pendingPairRequest.value)
+            syncGuestRequestOverlay(app.repository.pendingGuestRequest.value)
         }
     }
 
@@ -331,6 +345,7 @@ class TopEdgeOverlayController(
         clipObserveJob?.cancel()
         proximityObserveJob?.cancel()
         pairObserveJob?.cancel()
+        guestObserveJob?.cancel()
         autoDismissJob?.cancel()
         autoMinimizeJob?.cancel()
         outgoingAutoMinimizeJob?.cancel()
@@ -343,6 +358,7 @@ class TopEdgeOverlayController(
             removePassiveClipPill()
             removeProximityNearbyPill()
             removePairOverlay()
+            removeGuestOverlay()
         }
     }
 
@@ -1136,6 +1152,9 @@ class TopEdgeOverlayController(
                                     onCopy = { s ->
                                         app.copyIncomingAction(s)
                                     },
+                                    onOpenLink = { url ->
+                                        app.openExternalLink(url)
+                                    },
                                     onCancelActive = { tid ->
                                         app.cancelActiveIncomingSingle(tid)
                                     },
@@ -1302,6 +1321,8 @@ class TopEdgeOverlayController(
 
     private fun scheduleOutgoingAutoMinimizeIfNeeded(batchId: String) {
         if (activeOutgoingDemoStage != null) return
+        val total = lastActiveOutgoingBatch?.totalBytes ?: 0L
+        if (total in 1L..SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES) return
         if (!outgoingMinimizeGate.tryArm(
                 activeId = batchId,
                 isActiveTransfer = true,
@@ -1874,6 +1895,134 @@ class TopEdgeOverlayController(
         pairLifecycle?.onDestroy()
         pairView = null
         pairLifecycle = null
+    }
+
+    private fun syncGuestRequestOverlay(req: PendingGuestRequest?) {
+        if (req == null || !canDraw()) {
+            removeGuestOverlay()
+            return
+        }
+        if (guestView != null) return
+        val density = app.resources.displayMetrics.density
+        runCatching {
+            val owner = OverlayLifecycleOwner().apply { onCreate() }
+            val view = ComposeView(app).apply {
+                setViewTreeLifecycleOwner(owner)
+                setViewTreeSavedStateRegistryOwner(owner)
+                setViewTreeViewModelStoreOwner(owner)
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+                setContent {
+                    VelaTheme {
+                        val cur by app.repository.pendingGuestRequest.collectAsState()
+                        cur?.let { pending ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .padding(top = 14.dp, start = 18.dp, end = 18.dp),
+                                contentAlignment = Alignment.TopCenter,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .widthIn(max = 324.dp)
+                                        .fillMaxWidth()
+                                        .shadow(20.dp, RoundedCornerShape(22.dp), ambientColor = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f))
+                                        .celestialIslandSurface(cornerRadius = 22.dp, rimBoost = 1.15f)
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(CelestialPalette.QuietButtonBg),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Link,
+                                                contentDescription = null,
+                                                tint = CelestialPalette.IceCyanLight,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${pending.fromName} (Guest)",
+                                                color = CelestialPalette.TextPrimary,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${pending.fileName} · ${NetworkUtils.formatBytes(pending.fileSize)}",
+                                                color = CelestialPalette.TextSecondary,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(CelestialPalette.PearlPillBg)
+                                                .clickable { app.respondGuestRequest(pending.transferId, true) }
+                                                .padding(vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.Check, null, tint = CelestialPalette.PearlPillInk, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Accept", color = CelestialPalette.PearlPillInk, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(CelestialPalette.QuietButtonBg)
+                                                .border(0.8.dp, CelestialPalette.QuietButtonBorder, RoundedCornerShape(99.dp))
+                                                .clickable { app.respondGuestRequest(pending.transferId, false) }
+                                                .padding(vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.Close, null, tint = CelestialPalette.QuietIcon, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Decline", color = CelestialPalette.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val params = buildOverlayLayoutParams(
+                width = WindowManager.LayoutParams.MATCH_PARENT,
+                height = (220 * density).toInt(),
+                touchable = true,
+            )
+            wm.addView(view, params)
+            owner.onResume()
+            guestView = view
+            guestLifecycle = owner
+        }.onFailure {
+            Log.w(TAG, "Failed adding guest request overlay: ${it.message}")
+        }
+    }
+
+    private fun removeGuestOverlay() {
+        guestView?.let { runCatching { wm.removeViewImmediate(it) } }
+        guestLifecycle?.onDestroy()
+        guestView = null
+        guestLifecycle = null
     }
 
     private fun removePassiveClipPill() {

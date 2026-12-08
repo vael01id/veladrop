@@ -27,6 +27,8 @@ import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPeerDescriptor
 import com.veladrop.app.net.ProximityLockEvent
 import com.veladrop.app.net.VelaTlsManager
+import com.veladrop.app.net.WebDropManager
+import com.veladrop.app.net.WifiDirectManager
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.protocol.PairRequestPayload
 import com.veladrop.app.protocol.PairRespondPayload
@@ -61,6 +63,8 @@ class VelaApp : Application() {
     private var activeSendJob: Job? = null
     private var proximityBannerJob: Job? = null
     private var proximityLockExpiryJob: Job? = null
+    private var guestModeExpiryJob: Job? = null
+    private var webDropExpiryJob: Job? = null
     private var pendingNfcBeamPeerId: String? = null
     private var pendingNfcBeamCallback: ((DeviceRecord) -> Unit)? = null
     private var pendingNfcBeamExpiresAt: Long = 0L
@@ -84,6 +88,9 @@ class VelaApp : Application() {
     lateinit var clipboardSync: PassiveClipboardSyncManager
         private set
     lateinit var bleProximity: BleProximityManager
+        private set
+    val webDropManager = WebDropManager()
+    lateinit var wifiDirectManager: WifiDirectManager
         private set
 
     override fun onCreate() {
@@ -116,6 +123,7 @@ class VelaApp : Application() {
             config = config,
             scope = appScope,
             certFingerprintProvider = { tlsManager.certFingerprint },
+            guestStatusProvider = { repository.isGuestModeActive() to repository.guestExpiresInSec() },
             onPeersChanged = { peers ->
                 repository.updateDiscoveredPeers(peers)
             },
@@ -126,6 +134,7 @@ class VelaApp : Application() {
             config = config,
             repo = repository,
             tlsManager = tlsManager,
+            webDropManager = webDropManager,
             scope = appScope,
             onClipboardText = { id, fromId, fromName, text, passive, hash ->
                 handleIncomingClipboard(id, fromId, fromName, text, ProtocolConstants.VIA_DIRECT_LAN, passive, hash)
@@ -147,6 +156,9 @@ class VelaApp : Application() {
             onRemoteBatchCancel = { payload ->
                 if (::transferEngine.isInitialized) transferEngine.handleRemoteBatchCancel(payload) else false
             },
+            onGuestRequestPrompt = {
+                haptics.hoverTick()
+            },
         )
 
         transferEngine = BeamTransferEngine(
@@ -164,11 +176,80 @@ class VelaApp : Application() {
             hasPairedPeersProvider = { repository.pairedDevicesSnapshot().isNotEmpty() },
             onProximityLocked = { event -> handleBleProximityLocked(event) },
         )
+        wifiDirectManager = WifiDirectManager(
+            context = this,
+            scope = appScope,
+            onGroupOwnerIpDiscovered = { ownerIp ->
+                discoveryManager.probeDirectIp(ownerIp)
+            },
+        )
+        if (config.wifiDirectEnabled) {
+            wifiDirectManager.setEnabled(true)
+        }
     }
 
     fun setBleProximityEnabled(enabled: Boolean) {
         config.bleProximityEnabled = enabled
         bleProximity.startOrRefresh()
+    }
+
+    fun setWifiDirectEnabled(enabled: Boolean) {
+        config.wifiDirectEnabled = enabled
+        wifiDirectManager.setEnabled(enabled)
+    }
+
+    fun setGuestModeEnabled(enabled: Boolean) {
+        repository.setGuestModeEnabled(enabled)
+        guestModeExpiryJob?.cancel()
+        if (enabled) {
+            guestModeExpiryJob = appScope.launch {
+                delay(ProtocolConstants.GUEST_MODE_DURATION_MS + 250L)
+                repository.isGuestModeActive()
+                discoveryManager.scanNow()
+            }
+        }
+        discoveryManager.scanNow()
+    }
+
+    fun respondGuestRequest(transferId: String, accepted: Boolean) {
+        if (accepted) haptics.suctionThud() else haptics.hoverTick()
+        repository.resolvePendingGuestRequest(transferId, accepted)
+    }
+
+    fun startWebDrop() {
+        webDropManager.start()
+        webDropExpiryJob?.cancel()
+        webDropExpiryJob = appScope.launch {
+            delay(WebDropManager.SESSION_DURATION_MS + 300L)
+            webDropManager.isActive()
+        }
+    }
+
+    fun stopWebDrop() {
+        webDropExpiryJob?.cancel()
+        webDropManager.stop()
+    }
+
+    fun addWebDropSharedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        appScope.launch(Dispatchers.IO) {
+            for (uri in uris) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val (name, mime, size) = NetworkUtils.resolveUriMetadata(contentResolver, uri)
+                webDropManager.addSharedFile(
+                    name = name,
+                    mime = mime,
+                    sizeBytes = size,
+                    uri = uri,
+                )
+            }
+        }
+    }
+
+    fun removeWebDropSharedFile(id: String) {
+        webDropManager.removeSharedFile(id)
     }
 
     private fun surfaceProximityNearby(deviceId: String, peerName: String, kind: String) {
@@ -988,6 +1069,16 @@ class VelaApp : Application() {
         }
     }
 
+    fun beamGuestUri(uri: Uri, target: DeviceRecord) {
+        activeSendJob = appScope.launch {
+            val res = transferEngine.sendGuestUri(uri, target)
+            if (res.isFailure) {
+                showToast(res.exceptionOrNull()?.message ?: "Guest send failed")
+            }
+            clearOutgoingSoon()
+        }
+    }
+
     fun beamFolderTree(treeUri: Uri, target: DeviceRecord) {
         activeSendJob = appScope.launch(Dispatchers.IO) {
             val (folderName, items) = BeamTransferEngine.walkSafFolderTree(contentResolver, treeUri)
@@ -1249,6 +1340,20 @@ class VelaApp : Application() {
             }
         }.onFailure { err ->
             Log.w(TAG, "Auto-copy received item failed: ${err.message}")
+        }
+    }
+
+    fun openExternalLink(rawUrl: String) {
+        val validUrl = NetworkUtils.extractSingleHandoffUrl(rawUrl) ?: return
+        mainHandler.post {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(validUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            }.onFailure {
+                showToast("No browser available")
+            }
         }
     }
 

@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private val app: VelaApp get() = application as VelaApp
     private var pendingPickTarget: DeviceRecord? = null
     private var pendingFolderTarget: DeviceRecord? = null
+    private var pendingGuestTarget: DeviceRecord? = null
     private var resumeTick by mutableIntStateOf(0)
     private var activityResumed = false
     private var nfcWriteTarget by mutableStateOf<DeviceRecord?>(null)
@@ -53,6 +54,9 @@ class MainActivity : ComponentActivity() {
     ) { _ ->
         runtimePromptAttempts++
         app.setBleProximityEnabled(app.config.bleProximityEnabled)
+        if (app.config.wifiDirectEnabled) {
+            app.setWifiDirectEnabled(true)
+        }
         VelaService.start(this)
         resumeTick++
         if (pendingSpecialAfterRuntime) {
@@ -83,6 +87,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val guestFilePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val target = pendingGuestTarget
+        pendingGuestTarget = null
+        if (uri != null && target != null) {
+            app.haptics.suctionThud()
+            app.beamGuestUri(uri, target)
+            app.showToast("Requesting guest send to ${target.name}…")
+        }
+    }
+
+    private val webDropFilePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            app.addWebDropSharedUris(uris)
+            val label = if (uris.size == 1) "Added 1 file to Web Drop" else "Added ${uris.size} files to Web Drop"
+            app.showToast(label)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -101,6 +123,10 @@ class MainActivity : ComponentActivity() {
                 val proximityLockedDeviceId by app.repository.proximityLockedDeviceId.collectAsState()
                 val bleStatus by app.bleProximity.status.collectAsState()
                 val pendingPair by app.repository.pendingPairRequest.collectAsState()
+                val webDropState by app.webDropManager.state.collectAsState()
+                val guestModeExpiresAtMs by app.repository.guestModeExpiresAtMs.collectAsState()
+                val pendingGuestRequest by app.repository.pendingGuestRequest.collectAsState()
+                val wifiDirectState by app.wifiDirectManager.state.collectAsState()
                 val history by app.repository.history.collectAsState()
                 val outgoing by app.repository.activeOutgoing.collectAsState()
                 val outgoingBatch by app.repository.activeOutgoingBatch.collectAsState()
@@ -110,6 +136,7 @@ class MainActivity : ComponentActivity() {
                 var autoGallery by remember { mutableStateOf(app.config.autoOpenGallery) }
                 var sortByCategory by remember { mutableStateOf(app.config.sortByCategory) }
                 var bleProximityEnabled by remember { mutableStateOf(app.config.bleProximityEnabled) }
+                var wifiDirectEnabled by remember { mutableStateOf(app.config.wifiDirectEnabled) }
 
                 val pairedPeers = remember(allDevices, activeTargetId) {
                     val sorted = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
@@ -128,6 +155,7 @@ class MainActivity : ComponentActivity() {
                 val perms = remember(resumeTick) { buildPermissionStatuses() }
                 val nfcStatus = remember(resumeTick) { NfcProximityManager.getStatus(this@MainActivity) }
                 val myTailscaleIp = remember(refreshCounter, resumeTick) { NetworkUtils.detectTailscaleIp() }
+                val myLanIp = remember(refreshCounter, resumeTick) { NetworkUtils.detectLanIp() }
 
                 LaunchedEffect(Unit) {
                     if (!app.config.permissionOnboardingPrompted) {
@@ -179,12 +207,43 @@ class MainActivity : ComponentActivity() {
                     currentLanServer = app.config.lanServer,
                     currentTsServer = app.config.tailscaleServer,
                     myTailscaleIp = myTailscaleIp,
+                    myLanIp = myLanIp,
+                    localHttpPort = app.config.httpPort,
+                    webDropState = webDropState,
+                    guestModeExpiresAtMs = guestModeExpiresAtMs,
+                    pendingGuestRequest = pendingGuestRequest,
+                    wifiDirectEnabled = wifiDirectEnabled,
+                    wifiDirectState = wifiDirectState,
                     onCopyText = { text ->
                         app.copyTextToClipboard("Vela", text)
                         app.showToast("Copied $text")
                     },
                     onPairByIp = { address, onResult ->
                         app.pairByIp(address, onResult)
+                    },
+                    onStartWebDrop = { app.startWebDrop() },
+                    onStopWebDrop = { app.stopWebDrop() },
+                    onPickWebDropFiles = { webDropFilePickerLauncher.launch(arrayOf("*/*")) },
+                    onRemoveWebDropFile = { id -> app.removeWebDropSharedFile(id) },
+                    onToggleGuestMode = { enabled ->
+                        app.setGuestModeEnabled(enabled)
+                    },
+                    onGuestSendTo = { target ->
+                        pendingGuestTarget = target
+                        guestFilePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRespondGuestRequest = { transferId, accepted ->
+                        app.respondGuestRequest(transferId, accepted)
+                    },
+                    onToggleWifiDirect = { enabled ->
+                        wifiDirectEnabled = enabled
+                        app.setWifiDirectEnabled(enabled)
+                        if (enabled && !app.wifiDirectManager.hasRequiredPermission()) {
+                            val reqPerms = app.wifiDirectManager.requiredRuntimePermissions()
+                            if (reqPerms.isNotEmpty()) {
+                                runtimePermissionLauncher.launch(reqPerms)
+                            }
+                        }
                     },
                     onToggleAutoClipboard = { enabled ->
                         autoClip = enabled

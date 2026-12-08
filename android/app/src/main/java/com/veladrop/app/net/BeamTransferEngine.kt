@@ -14,6 +14,8 @@ import com.veladrop.app.protocol.BatchAnnounceItem
 import com.veladrop.app.protocol.BatchAnnouncePayload
 import com.veladrop.app.protocol.BatchCancelPayload
 import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.GuestRequestPayload
+import com.veladrop.app.protocol.GuestRequestResponse
 import com.veladrop.app.protocol.HealthResponse
 import com.veladrop.app.protocol.OutgoingBatchState
 import com.veladrop.app.protocol.PeerClipboardRequest
@@ -691,6 +693,137 @@ class BeamTransferEngine(
             openStream = { FileInputStream(file) },
             readChunk = fileChunkReader(file),
         )
+    }
+
+    suspend fun sendGuestUri(uri: Uri, target: DeviceRecord): Result<UploadResponse> = withContext(Dispatchers.IO) {
+        val (name, mime, size) = NetworkUtils.resolveUriMetadata(context.contentResolver, uri)
+        val transferId = UUID.randomUUID().toString()
+        val host = target.lanIp.takeIf { it.isNotBlank() } ?: target.tailscaleIp
+        if (host.isBlank() || target.httpPort <= 0) {
+            return@withContext Result.failure(IllegalStateException("Guest device unreachable"))
+        }
+        val reqPayload = json.encodeToString(
+            GuestRequestPayload(
+                transferId = transferId,
+                fromDeviceId = config.deviceId,
+                fromName = config.deviceName,
+                fromPlatform = "android",
+                fileName = name,
+                fileSize = size.coerceAtLeast(0L),
+                mimeType = mime,
+            ),
+        )
+        val guestClient = lanJsonClient.newBuilder()
+            .connectTimeout(4_000L, TimeUnit.MILLISECONDS)
+            .readTimeout(50_000L, TimeUnit.MILLISECONDS)
+            .callTimeout(55_000L, TimeUnit.MILLISECONDS)
+            .build()
+
+        val approval = runCatching {
+            val req = Request.Builder()
+                .url("http://$host:${target.httpPort}${ProtocolConstants.PATH_GUEST_REQUEST}")
+                .post(reqPayload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                .build()
+            guestClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val parsed = runCatching { json.decodeFromString<GuestRequestResponse>(body) }.getOrNull()
+                if (!resp.isSuccessful || parsed == null || !parsed.ok || !parsed.accepted || parsed.guestToken.isBlank()) {
+                    throw IllegalStateException(parsed?.error ?: "HTTP ${resp.code}")
+                }
+                parsed
+            }
+        }.getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
+
+        val isTs = NetworkUtils.isTailscaleIp(host)
+        val via = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN
+        val fp = VelaTlsManager.normalizeFingerprint(approval.certFingerprint)
+        val useTls = VelaTlsManager.isValidFingerprint(fp)
+        val httpsPort = approval.httpsPort.takeIf { it in 1..65535 } ?: (target.httpPort + ProtocolConstants.HTTPS_PORT_OFFSET)
+        val uploadUrl = if (useTls) {
+            "https://$host:$httpsPort${ProtocolConstants.PATH_PEER_UPLOAD}"
+        } else {
+            "http://$host:${target.httpPort}${ProtocolConstants.PATH_PEER_UPLOAD}"
+        }
+        val uploadClient = if (useTls) {
+            pinnedClientFor(fp, isTs, isJson = false)
+        } else if (isTs) {
+            fallbackClient
+        } else {
+            lanClient
+        }
+
+        repo.setOutgoing(
+            OutgoingBeamState(
+                transferId = transferId,
+                targetDeviceId = target.deviceId,
+                targetName = target.name,
+                filename = name,
+                pct = 5,
+                via = via,
+            ),
+        )
+
+        val encodedName = NetworkUtils.encodeHeaderValue(name)
+        val res = runCatching {
+            val body = StreamingInputBody(
+                mediaType = mime.toMediaTypeOrNull(),
+                contentLen = if (size > 0L) size else -1L,
+                openStream = {
+                    context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Cannot open content URI")
+                },
+                onProgress = { sent, total ->
+                    val pct = if (total > 0L) ((sent * 100L) / total).toInt().coerceIn(1, 99) else 50
+                    repo.setOutgoing(
+                        OutgoingBeamState(
+                            transferId = transferId,
+                            targetDeviceId = target.deviceId,
+                            targetName = target.name,
+                            filename = name,
+                            pct = pct,
+                            via = via,
+                        ),
+                    )
+                },
+            )
+            val req = Request.Builder()
+                .url(uploadUrl)
+                .header("Authorization", "Bearer ${approval.guestToken}")
+                .header(ProtocolConstants.HEADER_TOKEN, approval.guestToken)
+                .header(ProtocolConstants.HEADER_TRANSFER_ID, transferId)
+                .header(ProtocolConstants.HEADER_FILENAME, encodedName)
+                .header(ProtocolConstants.HEADER_FILE_NAME, encodedName)
+                .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
+                .header(ProtocolConstants.HEADER_TARGET_ID, target.deviceId)
+                .header(ProtocolConstants.HEADER_MIME, mime)
+                .header(ProtocolConstants.HEADER_MIME_TYPE, mime)
+                .post(body)
+                .build()
+            uploadClient.newCall(req).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}: $respBody")
+                runCatching { json.decodeFromString<UploadResponse>(respBody) }.getOrNull()
+                    ?: UploadResponse(ok = true, transferId = transferId, filename = name, sizeBytes = size, via = via)
+            }
+        }
+        val finalErr = res.exceptionOrNull()?.let { wrapPinError(it) }
+        val ok = res.isSuccess && res.getOrNull()?.ok == true
+        repo.setOutgoing(
+            OutgoingBeamState(
+                transferId = transferId,
+                targetDeviceId = target.deviceId,
+                targetName = target.name,
+                filename = name,
+                pct = if (ok) 100 else 0,
+                via = via,
+                completed = true,
+                ok = ok,
+                error = if (ok) null else (finalErr?.message ?: "Guest send failed"),
+            ),
+        )
+        if (ok) Result.success(res.getOrThrow()) else Result.failure(finalErr ?: IllegalStateException("Guest send failed"))
     }
 
     suspend fun sendUri(uri: Uri, target: DeviceRecord, relPath: String? = null): Result<UploadResponse> = withContext(Dispatchers.IO) {

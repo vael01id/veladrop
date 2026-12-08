@@ -25,14 +25,22 @@ object ProtocolConstants {
     const val HEADER_CHUNK_LENGTH = "X-Vela-Chunk-Length"
     const val HEADER_CHUNK_SHA256 = "X-Vela-Chunk-Sha256"
     const val HEADER_RECEIVED_BYTES = "X-Vela-Received-Bytes"
+    const val HEADER_DROP_TOKEN = "X-Vela-Drop-Token"
 
     const val HTTPS_PORT_OFFSET = 10
     const val CHUNK_THRESHOLD_BYTES = 25L * 1024L * 1024L
     const val CHUNK_SIZE_BYTES = 4 * 1024 * 1024
+    const val GUEST_MODE_DURATION_MS = 10L * 60L * 1000L
 
     const val PATH_WS = "/ws/beam"
     const val PATH_HEALTH = "/health"
     const val PATH_AUTH_CERT = "/auth/cert"
+    const val PATH_DROP = "/drop"
+    const val PATH_DROP_AUTH = "/drop/auth"
+    const val PATH_DROP_FILES = "/drop/files"
+    const val PATH_DROP_DOWNLOAD = "/drop/download"
+    const val PATH_DROP_UPLOAD = "/drop/upload"
+    const val PATH_GUEST_REQUEST = "/guest/request"
     const val PATH_PEER_UPLOAD = "/beam/upload"
     const val PATH_UPLOAD_STATUS = "/beam/upload-status"
     const val PATH_UPLOAD_CHUNK = "/beam/upload-chunk"
@@ -81,6 +89,8 @@ data class DeviceRecord(
     val httpPort: Int = 0,
     val httpsPort: Int = 0,
     val certFingerprint: String = "",
+    val guestMode: Boolean = false,
+    val guestExpiresInSec: Int = 0,
     val rttMs: Long? = null,
     val route: String = "",
     val lastSeen: Long = 0L,
@@ -116,6 +126,8 @@ data class DiscoveryBeacon(
     val httpPort: Int = 3103,
     val httpsPort: Int = 0,
     val certFingerprint: String = "",
+    val guestMode: Boolean = false,
+    val guestExpiresInSec: Int = 0,
     val accentColor: String = "#0A59F7",
     val ts: Long = System.currentTimeMillis(),
 )
@@ -316,6 +328,29 @@ data class HealthResponse(
     val tailscaleIp: String = "",
     val httpsPort: Int = 0,
     val certFingerprint: String = "",
+    val guestMode: Boolean = false,
+    val guestExpiresInSec: Int = 0,
+)
+
+@Serializable
+data class GuestRequestPayload(
+    val transferId: String,
+    val fromDeviceId: String,
+    val fromName: String,
+    val fromPlatform: String = "android",
+    val fileName: String,
+    val fileSize: Long = 0L,
+    val mimeType: String = "application/octet-stream",
+)
+
+@Serializable
+data class GuestRequestResponse(
+    val ok: Boolean,
+    val accepted: Boolean = false,
+    val guestToken: String = "",
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
+    val error: String? = null,
 )
 
 @Serializable

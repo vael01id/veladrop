@@ -35,6 +35,7 @@ class LanDiscoveryManager(
     private val config: VelaConfig,
     private val scope: CoroutineScope,
     private val certFingerprintProvider: () -> String = { "" },
+    private val guestStatusProvider: () -> Pair<Boolean, Int> = { false to 0 },
     private val onPeersChanged: (List<DeviceRecord>) -> Unit,
 ) {
     private val json = ProtocolConstants.json
@@ -162,6 +163,7 @@ class LanDiscoveryManager(
     }
 
     private fun buildBeaconBytes(type: String): ByteArray {
+        val (guestActive, guestSec) = guestStatusProvider()
         val beacon = DiscoveryBeacon(
             type = type,
             deviceId = config.deviceId,
@@ -172,6 +174,8 @@ class LanDiscoveryManager(
             httpPort = config.httpPort,
             httpsPort = config.httpsPort,
             certFingerprint = certFingerprintProvider(),
+            guestMode = guestActive,
+            guestExpiresInSec = guestSec,
             accentColor = config.accentColor,
             ts = System.currentTimeMillis(),
         )
@@ -196,6 +200,15 @@ class LanDiscoveryManager(
             }
         }
         return out
+    }
+
+    fun probeDirectIp(ip: String) {
+        if (!NetworkUtils.isValidIpv4(ip)) return
+        scope.launch(Dispatchers.IO) {
+            sendPacket("vela_probe", ip)
+            delay(180L)
+            sendPacket("vela_beacon", ip)
+        }
     }
 
     private fun sendPacket(type: String, unicastIp: String? = null) {
@@ -260,6 +273,8 @@ class LanDiscoveryManager(
             httpPort = msg.httpPort,
             httpsPort = msg.httpsPort.takeIf { it > 0 } ?: (prev?.httpsPort ?: 0),
             certFingerprint = msg.certFingerprint.ifBlank { prev?.certFingerprint.orEmpty() },
+            guestMode = msg.guestMode,
+            guestExpiresInSec = msg.guestExpiresInSec,
             rttMs = prev?.rttMs,
             lastSeen = now,
             accentColor = msg.accentColor.ifBlank { "#0A59F7" },
@@ -268,6 +283,7 @@ class LanDiscoveryManager(
             prev.name != rec.name ||
             prev.lanIp != rec.lanIp ||
             prev.httpPort != rec.httpPort ||
+            prev.guestMode != rec.guestMode ||
             !prev.online
         peers[msg.deviceId] = rec
 

@@ -82,6 +82,12 @@ class VelaConfig(context: Context) {
             prefs.edit().putBoolean(KEY_BLE_PROXIMITY_ENABLED, value).apply()
         }
 
+    var wifiDirectEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WIFI_DIRECT_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_WIFI_DIRECT_ENABLED, value).apply()
+        }
+
     var activeTargetId: String?
         get() = prefs.getString(KEY_ACTIVE_TARGET, null)?.takeIf { it.isNotBlank() }
         set(value) {
@@ -152,6 +158,7 @@ class VelaConfig(context: Context) {
         private const val KEY_AUTO_OPEN_GALLERY = "auto_open_gallery"
         private const val KEY_SORT_BY_CATEGORY = "sort_by_category"
         private const val KEY_BLE_PROXIMITY_ENABLED = "ble_proximity_enabled"
+        private const val KEY_WIFI_DIRECT_ENABLED = "wifi_direct_enabled"
         private const val KEY_ACTIVE_TARGET = "active_target_id"
         private const val KEY_PERMISSION_ONBOARDING_PROMPTED = "permission_onboarding_prompted"
         private const val KEY_PAIRED_DEVICES = "paired_devices_json"

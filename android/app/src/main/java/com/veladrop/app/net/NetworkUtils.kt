@@ -334,6 +334,32 @@ object NetworkUtils {
             .joinToString("/") { encodeHeaderValue(it) }
 
     /**
+     * Strict single-URL extractor for Instant Link Handoff.
+     * Accepts ONLY a clean single http:// or https:// URL; strictly rejects javascript:,
+     * file:, data:, intent:, multi-line text, whitespace, or invalid hosts.
+     */
+    fun extractSingleHandoffUrl(text: String?): String? {
+        val trimmed = text?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > 2048) return null
+        if (trimmed.any { it.isWhitespace() || it.code < 0x20 }) return null
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.trim().orEmpty()
+        if (host.isEmpty()) return null
+        val validHost = host.equals("localhost", ignoreCase = true) ||
+            isValidIpv4(host) ||
+            (host.contains('.') && !host.startsWith('.') && !host.endsWith('.'))
+        if (!validHost) return null
+        return trimmed
+    }
+
+    fun extractHandoffDomain(url: String): String =
+        runCatching { java.net.URI(url).host?.removePrefix("www.").orEmpty() }
+            .getOrDefault("")
+            .ifBlank { url }
+
+    /**
      * Strict path-traversal sanitizer for X-Vela-Rel-Path.
      * Rejects (returns null) any input containing null bytes, ".." traversal segments,
      * Windows drive letters (e.g. "C:"), or yielding no valid filename.

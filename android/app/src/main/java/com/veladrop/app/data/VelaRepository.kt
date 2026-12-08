@@ -15,6 +15,7 @@ import com.veladrop.app.protocol.OutgoingBatchState
 import com.veladrop.app.protocol.PairedDeviceRecord
 import com.veladrop.app.protocol.PendingPairRequest
 import com.veladrop.app.protocol.ProtocolConstants
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +26,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 
 sealed interface ConnectionStatus {
@@ -71,6 +73,117 @@ data class ProximityNearbyBanner(
     val kind: String = "pc",
     val timestamp: Long = System.currentTimeMillis(),
 )
+
+data class PendingGuestRequest(
+    val transferId: String,
+    val fromDeviceId: String,
+    val fromName: String,
+    val fromPlatform: String,
+    val fileName: String,
+    val fileSize: Long,
+    val mimeType: String,
+    val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+data class EphemeralGuestGrant(
+    val transferId: String,
+    val fromDeviceId: String,
+    val fromName: String,
+    val expiresAtMs: Long,
+)
+
+/**
+ * In-memory ephemeral guest mode & single-use token store (NEVER persisted to paired peers).
+ * Each minted guest token is strictly bound to one transferId and consumed immediately on completion.
+ */
+class GuestTokenStore {
+    private val rng = SecureRandom()
+    private val lock = Any()
+    private var guestModeExpiresAtMs: Long = 0L
+    private val grants = LinkedHashMap<String, EphemeralGuestGrant>()
+
+    fun setGuestMode(enabled: Boolean, nowMs: Long = System.currentTimeMillis()): Long = synchronized(lock) {
+        guestModeExpiresAtMs = if (enabled) nowMs + ProtocolConstants.GUEST_MODE_DURATION_MS else 0L
+        if (!enabled) grants.clear()
+        guestModeExpiresAtMs
+    }
+
+    fun expiresAtMs(): Long = synchronized(lock) { guestModeExpiresAtMs }
+
+    fun isGuestModeActive(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        if (guestModeExpiresAtMs <= 0L) return false
+        if (nowMs >= guestModeExpiresAtMs) {
+            guestModeExpiresAtMs = 0L
+            return false
+        }
+        true
+    }
+
+    fun guestExpiresInSec(nowMs: Long = System.currentTimeMillis()): Int = synchronized(lock) {
+        if (!isGuestModeActive(nowMs)) 0 else ((guestModeExpiresAtMs - nowMs) / 1000L).coerceAtLeast(0L).toInt()
+    }
+
+    fun mintSingleUseToken(
+        transferId: String,
+        fromDeviceId: String,
+        fromName: String,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = 5L * 60L * 1000L,
+    ): String = synchronized(lock) {
+        pruneExpiredLocked(nowMs)
+        val bytes = ByteArray(24).also { rng.nextBytes(it) }
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        grants[token] = EphemeralGuestGrant(
+            transferId = transferId,
+            fromDeviceId = fromDeviceId,
+            fromName = fromName,
+            expiresAtMs = nowMs + ttlMs,
+        )
+        token
+    }
+
+    fun validateGuestToken(
+        token: String?,
+        transferId: String?,
+        consume: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ): EphemeralGuestGrant? = synchronized(lock) {
+        pruneExpiredLocked(nowMs)
+        if (token.isNullOrBlank()) return null
+        val tokBytes = token.trim().toByteArray(Charsets.UTF_8)
+        val matchedKey = grants.keys.firstOrNull { k ->
+            MessageDigest.isEqual(k.toByteArray(Charsets.UTF_8), tokBytes)
+        } ?: return null
+        val grant = grants[matchedKey] ?: return null
+        if (!transferId.isNullOrBlank() && grant.transferId != transferId) return null
+        if (consume) {
+            grants.remove(matchedKey)
+        }
+        grant
+    }
+
+    fun consumeToken(token: String?) = synchronized(lock) {
+        if (token.isNullOrBlank()) return@synchronized
+        val tokBytes = token.trim().toByteArray(Charsets.UTF_8)
+        val matchedKey = grants.keys.firstOrNull { k ->
+            MessageDigest.isEqual(k.toByteArray(Charsets.UTF_8), tokBytes)
+        }
+        if (matchedKey != null) grants.remove(matchedKey)
+    }
+
+    fun activeGrantCount(nowMs: Long = System.currentTimeMillis()): Int = synchronized(lock) {
+        pruneExpiredLocked(nowMs)
+        grants.size
+    }
+
+    private fun pruneExpiredLocked(nowMs: Long) {
+        val it = grants.entries.iterator()
+        while (it.hasNext()) {
+            if (nowMs >= it.next().value.expiresAtMs) it.remove()
+        }
+    }
+}
 
 /**
  * Bounded TTL guard (default 64 IDs / 2-minute TTL) preventing aborted transfers from reviving
@@ -220,6 +333,14 @@ class VelaRepository(
 
     private val _pendingPairRequest = MutableStateFlow<PendingPairRequest?>(null)
     val pendingPairRequest: StateFlow<PendingPairRequest?> = _pendingPairRequest.asStateFlow()
+
+    val guestTokenStore = GuestTokenStore()
+
+    private val _guestModeExpiresAtMs = MutableStateFlow(0L)
+    val guestModeExpiresAtMs: StateFlow<Long> = _guestModeExpiresAtMs.asStateFlow()
+
+    private val _pendingGuestRequest = MutableStateFlow<PendingGuestRequest?>(null)
+    val pendingGuestRequest: StateFlow<PendingGuestRequest?> = _pendingGuestRequest.asStateFlow()
 
     private val _activeIncoming = MutableStateFlow<IncomingBeamState?>(null)
     val activeIncoming: StateFlow<IncomingBeamState?> = _activeIncoming.asStateFlow()
@@ -462,6 +583,34 @@ class VelaRepository(
 
     fun setPendingPairRequest(request: PendingPairRequest?) {
         _pendingPairRequest.value = request
+    }
+
+    fun setGuestModeEnabled(enabled: Boolean): Long {
+        val exp = guestTokenStore.setGuestMode(enabled)
+        _guestModeExpiresAtMs.value = exp
+        return exp
+    }
+
+    fun isGuestModeActive(): Boolean {
+        val active = guestTokenStore.isGuestModeActive()
+        if (!active && _guestModeExpiresAtMs.value != 0L) {
+            _guestModeExpiresAtMs.value = 0L
+        }
+        return active
+    }
+
+    fun guestExpiresInSec(): Int = guestTokenStore.guestExpiresInSec()
+
+    fun setPendingGuestRequest(request: PendingGuestRequest?) {
+        _pendingGuestRequest.value = request
+    }
+
+    fun resolvePendingGuestRequest(transferId: String, accepted: Boolean) {
+        val cur = _pendingGuestRequest.value
+        if (cur != null && cur.transferId == transferId) {
+            cur.decision.complete(accepted)
+            _pendingGuestRequest.value = null
+        }
     }
 
     fun resolvePeerSecret(deviceId: String): String? = pairedMap[deviceId]?.sharedSecret
