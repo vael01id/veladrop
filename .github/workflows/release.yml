@@ -54,13 +54,17 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > vela-release.jks
-            cat <<EOF > keystore.properties
+            if printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > vela-release.jks 2>/dev/null && [ -s vela-release.jks ]; then
+              cat <<EOF > keystore.properties
           storeFile=vela-release.jks
           storePassword=$ANDROID_KEYSTORE_PASSWORD
           keyAlias=$ANDROID_KEY_ALIAS
           keyPassword=$ANDROID_KEY_PASSWORD
           EOF
+            else
+              echo "WARNING: ANDROID_KEYSTORE_BASE64 is not valid base64 — building unsigned release APK"
+              rm -f vela-release.jks keystore.properties
+            fi
           else
             echo "ANDROID_KEYSTORE_BASE64 not set — building unsigned release APK"
           fi
@@ -91,7 +95,7 @@ jobs:
       - name: Install GTK4 / libadwaita & Linux packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config rpm libarchive-tools zstd dpkg-dev file
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libdbus-1-dev pkg-config rpm libarchive-tools zstd dpkg-dev file
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
