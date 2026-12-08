@@ -346,8 +346,8 @@ namespace VelaWin32
             cmdThread.Start();
 
             double scale = GetScaleFactor();
-            int topY = Math.Max(18, (int)Math.Round(18.0 * scale));
-            int belowY = topY + Math.Max(14, (int)Math.Round(14.0 * scale));
+            int topY = Math.Max(14, (int)Math.Round(14.0 * scale));
+            int belowY = Math.Max(92, (int)Math.Round(92.0 * scale));
             int leaveY = Math.Max(230, (int)Math.Round(230.0 * scale));
 
             bool inTopArm = false;
@@ -378,9 +378,11 @@ namespace VelaWin32
                 if (GetCursorPos(out pt))
                 {
                     int primaryW = GetSystemMetrics(SM_CXSCREEN);
-                    bool onPrimaryX = pt.X >= 0 && pt.X < primaryW;
+                    int centerMinX = (int)Math.Round(primaryW * 0.20);
+                    int centerMaxX = (int)Math.Round(primaryW * 0.80);
+                    bool inCenterTopBand = pt.X >= centerMinX && pt.X <= centerMaxX;
                     bool lbuttonDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-                    bool atTop = onPrimaryX && pt.Y >= -4 && pt.Y <= topY;
+                    bool atTop = inCenterTopBand && pt.Y >= -4 && pt.Y <= topY;
 
                     if (!inTopArm)
                     {

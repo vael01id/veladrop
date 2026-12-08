@@ -1919,7 +1919,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     const hasFileOrTextDrag = (dt: DataTransfer | null): boolean => {
       if (!dt) return false;
       const types = Array.from(dt.types || []);
-      return types.includes('Files') || types.includes('text/uri-list') || types.includes('text/plain');
+      return types.includes('Files') || types.includes('text/uri-list');
     };
 
     const onDragEnter = (e: DragEvent) => {

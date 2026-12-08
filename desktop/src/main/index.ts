@@ -84,7 +84,7 @@ import {
 } from '../shared/ipc';
 
 const OVERLAY_HEIGHT = 520;
-const PROBE_HEIGHT = 76;
+const PROBE_HEIGHT = 46;
 const POPOVER_WIDTH = 396;
 const POPOVER_HEIGHT = 620;
 
@@ -1071,10 +1071,9 @@ class VelaApp {
     } else {
       this.stopHitTester();
       this.interactiveRects = [];
-      if (this.lastOverlayClickable) {
-        this.overlayWin.setIgnoreMouseEvents(true);
-        this.lastOverlayClickable = false;
-      }
+      // ALWAYS enforce click-through unconditionally so stale cache can NEVER leave an invisible blocker!
+      this.overlayWin.setIgnoreMouseEvents(true);
+      this.lastOverlayClickable = false;
       if (!this.hasVisibleOverlayContent()) {
         this.scheduleOverlayHide(520);
       }
@@ -1308,8 +1307,11 @@ class VelaApp {
     if (this.overlayWin && !this.overlayWin.isDestroyed()) {
       const display = screen.getPrimaryDisplay();
       const { x, y, width } = display.bounds;
+      const probeW = Math.round(width * 0.5);
+      const probeX = x + Math.round((width - probeW) / 2);
       this.cancelOverlayHide();
-      this.overlayWin.setBounds({ x, y, width, height: PROBE_HEIGHT });
+      // Only cover the centered portal lip (never top-left app menus or top-right window controls!)
+      this.overlayWin.setBounds({ x: probeX, y, width: probeW, height: PROBE_HEIGHT });
       this.overlayWin.setIgnoreMouseEvents(false);
       this.lastOverlayClickable = true;
       this.overlayWin.setAlwaysOnTop(true, 'floating');
@@ -1318,7 +1320,7 @@ class VelaApp {
     this.armDisarmTimer = setTimeout(() => {
       this.armDisarmTimer = null;
       this.disarmDragProbe();
-    }, 450);
+    }, 300);
   }
 
   private disarmDragProbe(): void {
@@ -1328,10 +1330,16 @@ class VelaApp {
     }
     if (!this.dragArmed) return;
     this.dragArmed = false;
-    if (this.overlayMode === 'idle' && this.overlayWin && !this.overlayWin.isDestroyed()) {
-      this.repositionOverlay();
+    if (this.overlayMode !== 'portal' && this.overlayWin && !this.overlayWin.isDestroyed()) {
       this.overlayWin.setIgnoreMouseEvents(true);
       this.lastOverlayClickable = false;
+      this.repositionOverlay();
+      if (this.overlayMode === 'idle' && !this.hasVisibleOverlayContent()) {
+        this.cancelOverlayHide();
+        if (this.overlayWin.isVisible()) {
+          this.overlayWin.hide();
+        }
+      }
       this.syncHitTester();
     }
   }
@@ -2012,6 +2020,10 @@ class VelaApp {
     if (!overlay.isDestroyed()) {
       this.repositionOverlay();
       this.showOverlaySafely(overlay);
+      if (!this.needsInteractiveHitTest()) {
+        overlay.setIgnoreMouseEvents(true);
+        this.lastOverlayClickable = false;
+      }
     }
     this.syncHitTester();
     if (this.getDismissableIncomingTarget()) {
@@ -2056,6 +2068,10 @@ class VelaApp {
     if (!overlay.isDestroyed()) {
       this.repositionOverlay();
       this.showOverlaySafely(overlay);
+      if (!this.needsInteractiveHitTest()) {
+        overlay.setIgnoreMouseEvents(true);
+        this.lastOverlayClickable = false;
+      }
     }
     this.broadcastState();
     this.passiveNoticeTimer = setTimeout(() => {
