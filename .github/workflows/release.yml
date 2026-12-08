@@ -46,7 +46,6 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - name: Decode Android release keystore (if configured)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         working-directory: android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -54,13 +53,17 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > vela-release.jks
-          cat <<EOF > keystore.properties
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > vela-release.jks
+            cat <<EOF > keystore.properties
           storeFile=vela-release.jks
           storePassword=$ANDROID_KEYSTORE_PASSWORD
           keyAlias=$ANDROID_KEY_ALIAS
           keyPassword=$ANDROID_KEY_PASSWORD
           EOF
+          else
+            echo "ANDROID_KEYSTORE_BASE64 not set — building unsigned release APK"
+          fi
       - name: Unit tests & Android release APK
         working-directory: android
         run: |
@@ -90,5 +93,5 @@ jobs:
           APK_SRC=$(ls dist-artifacts/android-release/*.apk | head -n 1)
           cp "$APK_SRC" "out/Vela-${VER}-android.apk"
           (cd out && sha256sum Vela-* > SHA256SUMS.txt)
-          gh release create "$TAG" out/* --title "Vela $TAG" --generate-notes || \
-            gh release upload "$TAG" out/* --clobber
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "Vela $TAG" --generate-notes || \
+            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
