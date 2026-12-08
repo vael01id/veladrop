@@ -94,7 +94,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install GTK4 / libadwaita & Linux packaging tools
         run: |
-          sudo apt-get update
+          sudo apt-get update || true
+          if ! apt-cache show libgtk-4-dev >/dev/null 2>&1; then
+            ARCH_DEB=$(dpkg --print-architecture)
+            if [ "$ARCH_DEB" = "arm64" ]; then
+              APT_URL="http://ports.ubuntu.com/ubuntu-ports"
+            else
+              APT_URL="http://archive.ubuntu.com/ubuntu"
+            fi
+            cat <<EOF | sudo tee /etc/apt/sources.list.d/ubuntu-fallback.list
+          deb ${APT_URL} noble main restricted universe multiverse
+          deb ${APT_URL} noble-updates main restricted universe multiverse
+          deb ${APT_URL} noble-security main restricted universe multiverse
+          EOF
+            sudo apt-get update
+          fi
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libdbus-1-dev pkg-config rpm libarchive-tools zstd dpkg-dev file
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
