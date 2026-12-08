@@ -80,7 +80,7 @@
         <activity
             android:name=".QuickBeamSheetActivity"
             android:excludeFromRecents="true"
-            android:exported="true"
+            android:exported="false"
             android:launchMode="singleInstance"
             android:taskAffinity=""
             android:theme="@style/Theme.Vela.Transparent" />
@@ -118,7 +118,7 @@
         <!-- Always-on WS signaling, local HTTP receiver, global drop & incoming aurora overlay -->
         <service
             android:name=".service.VelaService"
-            android:exported="true"
+            android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -164,11 +164,9 @@
 
         <receiver
             android:name=".service.BootReceiver"
-            android:directBootAware="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
