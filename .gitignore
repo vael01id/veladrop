@@ -8,6 +8,7 @@ desktop-tauri/node_modules/
 desktop-tauri/dist/
 desktop-tauri/src-tauri/target/
 desktop-tauri/src-tauri/gen/schemas/
+linux/target/
 android/app/build/
 android/build/
 android/.kotlin/

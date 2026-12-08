@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vela — Linux Package Repositories</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0b101b;
+      color: #e6edf7;
+      max-width: 860px;
+      margin: 48px auto;
+      padding: 0 20px;
+      line-height: 1.6;
+    }
+    h1 { font-size: 2rem; margin-bottom: 0.25rem; }
+    p.lead { color: #9fb0c9; margin-top: 0; }
+    section {
+      background: #121a2b;
+      border: 1px solid #22304d;
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin: 18px 0;
+    }
+    h2 { margin-top: 0; font-size: 1.15rem; color: #93c5fd; }
+    pre {
+      background: #080c15;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-size: 0.9rem;
+    }
+    a { color: #7dd3fc; }
+  </style>
+</head>
+<body>
+  <h1>Vela for Linux</h1>
+  <p class="lead">Native Wayland &amp; X11 P2P file &amp; clipboard bridge — APT, DNF, AUR, AppImage, and Flatpak.</p>
+
+  <section>
+    <h2>Debian / Ubuntu (APT)</h2>
+    <pre>curl -fsSL https://vael01id.github.io/veladrop/apt/veladrop.gpg | sudo tee /usr/share/keyrings/veladrop.gpg &gt;/dev/null
+echo "deb [signed-by=/usr/share/keyrings/veladrop.gpg] https://vael01id.github.io/veladrop/apt stable main" | sudo tee /etc/apt/sources.list.d/veladrop.list
+sudo apt update &amp;&amp; sudo apt install veladrop</pre>
+  </section>
+
+  <section>
+    <h2>Fedora / RHEL (DNF)</h2>
+    <pre>sudo curl -fsSL https://vael01id.github.io/veladrop/rpm/veladrop.repo -o /etc/yum.repos.d/veladrop.repo
+sudo dnf install veladrop</pre>
+  </section>
+
+  <section>
+    <h2>Arch Linux (AUR &amp; .pkg.tar.zst)</h2>
+    <pre>yay -S veladrop-bin
+# or install .pkg.tar.zst directly from GitHub Releases:
+sudo pacman -U veladrop-bin-*-x86_64.pkg.tar.zst</pre>
+  </section>
+
+  <section>
+    <h2>AppImage &amp; Flatpak</h2>
+    <p>Download <code>Vela-*-linux-x86_64.AppImage</code> or <code>Vela-*-linux-arm64.AppImage</code> from <a href="https://github.com/vael01id/veladrop/releases">GitHub Releases</a>, or build/install via Flathub manifest <code>io.github.vael01id.veladrop</code>.</p>
+  </section>
+</body>
+</html>
