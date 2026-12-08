@@ -74,8 +74,59 @@ jobs:
           name: android-release
           path: android/app/build/outputs/apk/release/*.apk
 
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_linux: x86_64
+            deb_arch: amd64
+            runner: ubuntu-24.04
+          - arch_linux: aarch64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK4 / libadwaita & Linux packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config rpm libarchive-tools zstd dpkg-dev file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux
+      - name: Test & build Pure Rust Linux binary (${{ matrix.arch_linux }})
+        working-directory: linux
+        run: |
+          cargo test
+          cargo build --release
+      - name: Package tar.gz, .pkg.tar.zst, .deb, .rpm, and AppImage
+        run: |
+          VER=$(node -p "require('./desktop/package.json').version")
+          BIN="linux/target/release/veladrop"
+          mkdir -p release/linux
+          ./packaging/linux/build-tarball.sh "$VER" "${{ matrix.arch_linux }}" "$BIN" release/linux
+          ./packaging/linux/arch/build-pkg.sh "$VER" "${{ matrix.arch_linux }}" "$BIN" release/linux
+          ./packaging/linux/deb/build-deb.sh "$VER" "${{ matrix.deb_arch }}" "$BIN" release/linux
+          ./packaging/linux/rpm/build-rpm.sh "$VER" "${{ matrix.arch_linux }}" "$BIN" release/linux
+
+          APPIMAGETOOL="/tmp/appimagetool-${{ matrix.arch_linux }}.AppImage"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch_linux }}.AppImage" -o "$APPIMAGETOOL"
+          chmod +x "$APPIMAGETOOL"
+          ./packaging/linux/appimage/build-appimage.sh "$VER" "${{ matrix.arch_linux }}" "$BIN" release/linux "$APPIMAGETOOL"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release-${{ matrix.arch_linux }}
+          path: |
+            release/linux/*.deb
+            release/linux/*.rpm
+            release/linux/*.AppImage
+            release/linux/*.tar.gz
+            release/linux/*.pkg.tar.zst
+
   publish-release:
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-android, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -89,9 +140,107 @@ jobs:
         run: |
           mkdir -p out
           cp dist-artifacts/windows-release/*.exe out/
+          cp dist-artifacts/linux-release-x86_64/* out/
+          cp dist-artifacts/linux-release-aarch64/* out/
           VER="${TAG#v}"
           APK_SRC=$(ls dist-artifacts/android-release/*.apk | head -n 1)
           cp "$APK_SRC" "out/Vela-${VER}-android.apk"
-          (cd out && sha256sum Vela-* > SHA256SUMS.txt)
+          (cd out && sha256sum Vela-* veladrop* > SHA256SUMS.txt)
           gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "Vela $TAG" --generate-notes || \
             gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  publish-linux-repos:
+    needs: [publish-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+      - name: Build & publish APT + DNF repositories to gh-pages
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$GPG_PRIVATE_KEY" ]; then
+            echo "GPG_PRIVATE_KEY secret not configured — skipping APT/DNF repo publish (see packaging/linux/PUBLISHING.md)."
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils createrepo-c rpm expect gnupg
+          mkdir -p /tmp/debs /tmp/rpms /tmp/site
+          cp dist-artifacts/linux-release-x86_64/*.deb dist-artifacts/linux-release-aarch64/*.deb /tmp/debs/
+          cp dist-artifacts/linux-release-x86_64/*.rpm dist-artifacts/linux-release-aarch64/*.rpm /tmp/rpms/
+
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          GPG_KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')
+
+          git fetch origin gh-pages:gh-pages || true
+          if git show-ref --verify --quiet refs/heads/gh-pages; then
+            git worktree add /tmp/site gh-pages
+          else
+            git worktree add --orphan -b gh-pages /tmp/site
+          fi
+
+          REPO_OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO_NAME="${GITHUB_REPOSITORY##*/}"
+          REPO_BASE_URL="https://${REPO_OWNER}.github.io/${REPO_NAME}"
+
+          ./packaging/linux/repo/build-apt-repo.sh /tmp/debs /tmp/site "$GPG_KEY_ID" "$GPG_PASSPHRASE"
+          ./packaging/linux/repo/build-dnf-repo.sh /tmp/rpms /tmp/site "$REPO_BASE_URL" "$GPG_KEY_ID" "$GPG_PASSPHRASE"
+          cp packaging/linux/repo/index.html /tmp/site/index.html
+
+          cd /tmp/site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(repo): publish APT/DNF repositories for ${GITHUB_REF_NAME}"
+            git push origin gh-pages
+          fi
+
+  publish-aur:
+    needs: [publish-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+      - name: Generate PKGBUILD & .SRCINFO
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="${TAG#v}"
+          SHA_X64=$(sha256sum "dist-artifacts/linux-release-x86_64/veladrop-${VER}-linux-x86_64.tar.gz" | awk '{print $1}')
+          SHA_ARM64=$(sha256sum "dist-artifacts/linux-release-aarch64/veladrop-${VER}-linux-aarch64.tar.gz" | awk '{print $1}')
+          ./packaging/linux/arch/generate-aur.sh "$VER" "$SHA_X64" "$SHA_ARM64" /tmp/aur-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aur-pkgbuild
+          path: /tmp/aur-out/*
+      - name: Push to AUR (if AUR_SSH_PRIVATE_KEY configured)
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "AUR_SSH_PRIVATE_KEY not configured — skipping AUR push (PKGBUILD/.SRCINFO uploaded as CI artifact)."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/aur" git clone ssh://aur@aur.archlinux.org/veladrop-bin.git /tmp/aur-repo
+          cp /tmp/aur-out/PKGBUILD /tmp/aur-out/.SRCINFO /tmp/aur-repo/
+          cd /tmp/aur-repo
+          git config user.name "Vela Release Bot"
+          git config user.email "vael01id@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO
+          if ! git diff --cached --quiet; then
+            git commit -m "Update veladrop-bin to ${TAG#v}"
+            GIT_SSH_COMMAND="ssh -i ~/.ssh/aur" git push origin HEAD:master
+          fi

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vela
+GenericName=P2P File Transfer
+Comment=Celestial P2P file & clipboard bridge for Linux and Android
+Exec=veladrop %U
+Icon=io.github.vael01id.veladrop
+Terminal=false
+Categories=Network;Utility;FileTransfer;
+StartupWMClass=veladrop
+StartupNotify=true
+Keywords=share;transfer;airdrop;clipboard;p2p;lan;tailscale;

@@ -1,0 +1,67 @@
+window.vela-window {
+  background-color: @window_bg_color;
+}
+
+.vela-drop-zone {
+  border: 2px dashed alpha(@accent_color, 0.45);
+  border-radius: 16px;
+  padding: 20px 16px;
+  background: linear-gradient(145deg, alpha(@accent_color, 0.09), alpha(@accent_color, 0.03));
+  transition: all 180ms ease;
+}
+
+.vela-drop-zone.is-drag-hover {
+  border-color: @accent_color;
+  background: alpha(@accent_color, 0.16);
+}
+
+.vela-section-title {
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  opacity: 0.68;
+}
+
+.vela-device-card {
+  border-radius: 12px;
+  padding: 10px 12px;
+  background-color: alpha(@card_bg_color, 0.85);
+  border: 1px solid alpha(@borders, 0.7);
+}
+
+.vela-device-card.is-selected {
+  border-color: @accent_color;
+  background-color: alpha(@accent_color, 0.10);
+}
+
+.vela-badge-online {
+  color: #34d399;
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.vela-badge-offline {
+  opacity: 0.55;
+  font-size: 11px;
+}
+
+.vela-pair-banner {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: alpha(@accent_color, 0.14);
+  border: 1px solid alpha(@accent_color, 0.45);
+}
+
+.vela-pair-code {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.vela-notice-pill {
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: alpha(@accent_color, 0.18);
+  font-size: 12px;
+  font-weight: 600;
+}

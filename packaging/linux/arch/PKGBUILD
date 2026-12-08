@@ -1,0 +1,42 @@
+# Maintainer: Vela Contributors <vael01id@users.noreply.github.com>
+pkgname=veladrop-bin
+pkgver=1.0.1
+pkgrel=1
+pkgdesc="Celestial P2P file & clipboard bridge for Linux and Android (Wayland + X11)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/vael01id/veladrop"
+license=('GPL-3.0-or-later')
+depends=(
+  'gtk4'
+  'libadwaita'
+)
+optdepends=(
+  'tailscale: zero-config P2P fallback outside local LAN'
+)
+provides=('veladrop')
+conflicts=('veladrop')
+
+source_x86_64=(
+  "veladrop-${pkgver}-linux-x86_64.tar.gz::https://github.com/vael01id/veladrop/releases/download/v${pkgver}/veladrop-${pkgver}-linux-x86_64.tar.gz"
+)
+source_aarch64=(
+  "veladrop-${pkgver}-linux-aarch64.tar.gz::https://github.com/vael01id/veladrop/releases/download/v${pkgver}/veladrop-${pkgver}-linux-aarch64.tar.gz"
+)
+
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local dir="${srcdir}/veladrop-${pkgver}-linux-${CARCH}"
+  install -Dm755 "${dir}/veladrop" "${pkgdir}/usr/bin/veladrop"
+  install -Dm644 "${dir}/com.veladrop.desktop.desktop" "${pkgdir}/usr/share/applications/com.veladrop.desktop.desktop"
+  install -Dm644 "${dir}/com.veladrop.desktop.metainfo.xml" "${pkgdir}/usr/share/metainfo/com.veladrop.desktop.metainfo.xml"
+  install -Dm644 "${dir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+
+  for sz in 16 24 32 48 64 128 256 512; do
+    if [[ -f "${dir}/icons/vela-icon-${sz}.png" ]]; then
+      install -Dm644 "${dir}/icons/vela-icon-${sz}.png" \
+        "${pkgdir}/usr/share/icons/hicolor/${sz}x${sz}/apps/com.veladrop.desktop.png"
+    fi
+  done
+}

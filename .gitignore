@@ -4,6 +4,7 @@ dist/
 dist-electron/
 release/
 desktop/release/
+linux/target/
 android/app/build/
 android/build/
 android/.kotlin/
