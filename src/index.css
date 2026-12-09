@@ -44,3 +44,36 @@ body {
     transparent 80%
   );
 }
+
+.showcase-wallpaper {
+  background-color: #050507;
+  background-image:
+    radial-gradient(
+      ellipse 52% 45% at 50% 78%,
+      rgba(220, 38, 38, 0.34) 0%,
+      rgba(153, 27, 27, 0.16) 46%,
+      transparent 75%
+    ),
+    repeating-linear-gradient(
+      128deg,
+      rgba(255, 99, 99, 0.11) 0px,
+      rgba(185, 28, 28, 0.05) 32px,
+      rgba(0, 0, 0, 0.55) 68px,
+      transparent 110px
+    );
+}
+
+@keyframes cursor-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-cursor-blink {
+  animation: cursor-blink 1s step-end infinite;
+}
