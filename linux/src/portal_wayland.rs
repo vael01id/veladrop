@@ -34,9 +34,9 @@ use crate::portal_render::{render_to_argb_buffer, PortalVisualState};
 use crate::sender;
 use crate::state::{AppEngine, UiEvent, UiSnapshot};
 
-const SENSOR_W: i32 = 1080;
+const SENSOR_W: i32 = 1200;
 const SENSOR_H: i32 = 8;
-const PORTAL_W: i32 = 600;
+const PORTAL_W: i32 = 1200;
 const PORTAL_H: i32 = 176;
 
 pub enum PortalCommand {
@@ -219,7 +219,15 @@ impl WaylandPortalApp {
 
     fn update_input_region(&self, qh: &QueueHandle<Self>, w: i32, h: i32) {
         let region = self.compositor.create_region(qh, ());
-        region.add(0, 0, w, h);
+        if matches!(self.visual, PortalVisualState::IdleSensor)
+            || (matches!(self.visual, PortalVisualState::DragPortal { .. }) && self.drag_active)
+        {
+            region.add(0, 0, w, h);
+        } else {
+            let box_w = 420.min(w);
+            let box_x = (w - box_w) / 2;
+            region.add(box_x, 0, box_w, h.min(164));
+        }
         self.surface.set_input_region(Some(&region));
         region.destroy();
     }
@@ -261,7 +269,9 @@ impl WaylandPortalApp {
             }
         }
         self.last_snap = Some(snap);
-        self.needs_redraw = true;
+        if !matches!(self.visual, PortalVisualState::IdleSensor) {
+            self.needs_redraw = true;
+        }
     }
 }
 
@@ -276,7 +286,7 @@ fn create_shm_file(size: usize) -> std::io::Result<File> {
     Ok(file)
 }
 
-fn parse_uri_list(raw: &str) -> Vec<PathBuf> {
+fn parse_uri_list_raw(raw: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -284,15 +294,25 @@ fn parse_uri_list(raw: &str) -> Vec<PathBuf> {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("file://") {
-            let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+            let path_part = if rest.starts_with('/') {
+                rest
+            } else {
+                rest.find('/').map(|i| &rest[i..]).unwrap_or(rest)
+            };
             let decoded = percent_decode_str(path_part).decode_utf8_lossy().to_string();
-            let pb = PathBuf::from(decoded);
-            if pb.exists() {
-                out.push(pb);
+            if !decoded.is_empty() {
+                out.push(PathBuf::from(decoded));
             }
         }
     }
     out
+}
+
+fn parse_uri_list(raw: &str) -> Vec<PathBuf> {
+    parse_uri_list_raw(raw)
+        .into_iter()
+        .filter(|pb| pb.exists())
+        .collect()
 }
 
 pub fn spawn_wayland_portal(
@@ -405,6 +425,12 @@ pub fn spawn_wayland_portal(
                 if let Some(deadline) = app.leave_deadline {
                     if Instant::now() >= deadline {
                         app.leave_deadline = None;
+                        if let Some(offer) = app.active_offer.take() {
+                            offer.destroy();
+                        }
+                        app.accepted_mime = None;
+                        app.offers_mimes.clear();
+                        app.offers_action.clear();
                         app.drag_active = false;
                         app.needs_redraw = true;
                     }
@@ -651,6 +677,10 @@ impl Dispatch<WlDataOffer, ()> for WaylandPortalApp {
 }
 
 impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
+    wayland_client::event_created_child!(WaylandPortalApp, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+
     fn event(
         state: &mut Self,
         _proxy: &WlDataDevice,
@@ -663,34 +693,55 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
             wl_data_device::Event::DataOffer { id } => {
                 state.offers_mimes.insert(id.id().protocol_id(), Vec::new());
             }
+            wl_data_device::Event::Selection { id } => {
+                if let Some(offer) = id {
+                    let oid = offer.id().protocol_id();
+                    state.offers_mimes.remove(&oid);
+                    state.offers_action.remove(&oid);
+                    offer.destroy();
+                }
+            }
             wl_data_device::Event::Enter {
                 serial,
                 id: Some(offer),
                 ..
             } => {
                 let oid = offer.id().protocol_id();
-                let best_mime = state.offers_mimes.get(&oid).and_then(|mimes| {
-                    mimes
-                        .iter()
+                if let Some(prev) = state.active_offer.take() {
+                    if prev.id().protocol_id() != oid {
+                        prev.destroy();
+                    }
+                }
+                let mimes = state.offers_mimes.get(&oid);
+                let best_mime = mimes.and_then(|list| {
+                    list.iter()
                         .find(|m| m.as_str() == "text/uri-list")
-                        .or_else(|| mimes.iter().find(|m| m.contains("uri-list")))
-                        .or_else(|| mimes.iter().find(|m| m.contains("gnome-copied-files")))
+                        .or_else(|| list.iter().find(|m| m.contains("uri-list")))
+                        .or_else(|| list.iter().find(|m| m.contains("gnome-copied-files")))
                         .cloned()
                 });
-                let chosen = best_mime.or_else(|| Some("text/uri-list".to_string()));
-                if let Some(mime) = chosen {
-                    offer.accept(serial, Some(mime.clone()));
-                    if offer.version() >= 3 {
-                        offer.set_actions(DndAction::Copy, DndAction::Copy);
-                    }
+                let has_known_non_file =
+                    best_mime.is_none() && mimes.map(|v| !v.is_empty()).unwrap_or(false);
+                if has_known_non_file {
+                    offer.accept(serial, None);
                     let _ = conn.flush();
-                    state.last_enter_serial = serial;
-                    state.accepted_mime = Some(mime);
-                    state.active_offer = Some(offer);
-                    state.leave_deadline = None;
-                    state.drag_active = true;
-                    state.needs_redraw = true;
+                    offer.destroy();
+                    state.offers_mimes.remove(&oid);
+                    state.offers_action.remove(&oid);
+                    return;
                 }
+                let mime = best_mime.unwrap_or_else(|| "text/uri-list".to_string());
+                offer.accept(serial, Some(mime.clone()));
+                if offer.version() >= 3 {
+                    offer.set_actions(DndAction::Copy, DndAction::Copy);
+                }
+                let _ = conn.flush();
+                state.last_enter_serial = serial;
+                state.accepted_mime = Some(mime);
+                state.active_offer = Some(offer);
+                state.leave_deadline = None;
+                state.drag_active = true;
+                state.needs_redraw = true;
             }
             wl_data_device::Event::Motion { .. } => {
                 state.leave_deadline = None;
@@ -757,5 +808,32 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_uri_list_raw;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_standard_and_host_file_uris() {
+        let raw = "# comment\r\nfile:///tmp/a%20b.txt\r\nfile://localhost/tmp/c.txt\r\nfile://Arch-Syid/tmp/d.txt\r\n";
+        let got = parse_uri_list_raw(raw);
+        assert_eq!(
+            got,
+            vec![
+                PathBuf::from("/tmp/a b.txt"),
+                PathBuf::from("/tmp/c.txt"),
+                PathBuf::from("/tmp/d.txt"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_gnome_copied_files_payload() {
+        let raw = "copy\nfile:///tmp/e.txt\n";
+        let got = parse_uri_list_raw(raw);
+        assert_eq!(got, vec![PathBuf::from("/tmp/e.txt")]);
     }
 }
