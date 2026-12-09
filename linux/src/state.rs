@@ -523,6 +523,14 @@ impl AppEngine {
         self.emit_snapshot().await;
     }
 
+    pub async fn set_theme_preference(&self, dark: Option<bool>) {
+        let mut inner = self.inner.write().await;
+        inner.config.stored.dark_theme = dark;
+        save_stored_config(&inner.config.config_path, &inner.config.stored);
+        drop(inner);
+        self.emit_snapshot().await;
+    }
+
     pub async fn find_device(&self, device_id: &str) -> Option<DeviceRecord> {
         let snap = self.build_snapshot().await;
         snap.devices
