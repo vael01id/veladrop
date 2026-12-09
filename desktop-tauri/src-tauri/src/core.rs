@@ -594,7 +594,27 @@ impl VelaCore {
                         }
                     });
                 }
-                #[cfg(not(windows))]
+                #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+                {
+                    let _ = my_arm_gen;
+                    core_probe.open_portal(true);
+                    let handoff = core_probe.clone();
+                    spawn_bg(async move {
+                        for _ in 0..48 {
+                            if handoff.ui_bridge.is_ui_connected() {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        let still_portal =
+                            handoff.state.read().unwrap().overlay_mode == OverlayMode::Portal;
+                        if still_portal {
+                            handoff.hide_native_probe();
+                        }
+                    });
+                }
+                #[cfg(not(any(windows, all(target_os = "linux", feature = "linux-daemon"))))]
                 {
                     let _ = my_arm_gen;
                     core_probe.open_portal(true);
@@ -639,6 +659,7 @@ impl VelaCore {
             NativeProbeEvent::NotFiles => {
                 core_probe.bump_drop_gen();
                 core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                #[cfg(not(target_os = "linux"))]
                 core_probe.hide_native_probe();
                 let mut g = core_probe.state.write().unwrap();
                 g.drag_armed = false;
@@ -647,6 +668,7 @@ impl VelaCore {
             NativeProbeEvent::Leave => {
                 let leave_gen = core_probe.bump_drop_gen();
                 core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                #[cfg(not(target_os = "linux"))]
                 core_probe.hide_native_probe();
                 let portal_by_drag = {
                     let mut g = core_probe.state.write().unwrap();
@@ -659,7 +681,7 @@ impl VelaCore {
                 if portal_by_drag {
                     let core_leave = core_probe.clone();
                     spawn_bg(async move {
-                        run_drag_end_grace_after(core_leave, leave_gen, 120).await;
+                        run_drag_end_grace_after(core_leave, leave_gen, 220).await;
                     });
                 }
             }
@@ -1208,6 +1230,12 @@ impl VelaCore {
         if should_close {
             self.close_portal();
         }
+        #[cfg(target_os = "linux")]
+        if !self.state.read().unwrap().has_visible_overlay_content() {
+            if let Some(ref probe) = *self.native_probe.read().unwrap() {
+                probe.show(0, 0, 0, 0);
+            }
+        }
         true
     }
 
@@ -1476,6 +1504,9 @@ impl VelaCore {
         #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
         {
             let _ = my_arm_gen;
+            if !from_drag {
+                self.hide_native_probe();
+            }
             self.ui_bridge.request_sync_overlay(true, true, true, Vec::new());
         }
         self.broadcast_state();

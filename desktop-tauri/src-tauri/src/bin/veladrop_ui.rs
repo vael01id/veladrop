@@ -33,6 +33,8 @@ struct UiBridgeClient {
     latest_snapshot: RwLock<Option<DesktopStateSnapshot>>,
     popover_open: AtomicBool,
     overlay_visible: AtomicBool,
+    overlay_portal: AtomicBool,
+    overlay_full_interactive: AtomicBool,
     dialog_open: AtomicBool,
     escape_registered: AtomicBool,
 }
@@ -59,6 +61,8 @@ impl UiBridgeClient {
             latest_snapshot: RwLock::new(None),
             popover_open: AtomicBool::new(false),
             overlay_visible: AtomicBool::new(false),
+            overlay_portal: AtomicBool::new(false),
+            overlay_full_interactive: AtomicBool::new(false),
             dialog_open: AtomicBool::new(false),
             escape_registered: AtomicBool::new(false),
         });
@@ -252,6 +256,16 @@ fn ensure_overlay_window(app: &tauri::AppHandle, client: &Arc<UiBridgeClient>) -
     if let Some(ref snap) = *client.latest_snapshot.read().unwrap() {
         let _ = app.emit("vela:state", snap);
     }
+    let app_pulse = app.clone();
+    let client_pulse = client.clone();
+    std::thread::spawn(move || {
+        for delay_ms in [80u64, 240u64] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            if let Some(ref snap) = *client_pulse.latest_snapshot.read().unwrap() {
+                let _ = app_pulse.emit("vela:state", snap);
+            }
+        }
+    });
     Some(win)
 }
 
@@ -264,6 +278,10 @@ fn sync_overlay_from_daemon(
     rects: Vec<InteractiveRect>,
 ) {
     client.overlay_visible.store(visible, Ordering::SeqCst);
+    client.overlay_portal.store(portal, Ordering::SeqCst);
+    client
+        .overlay_full_interactive
+        .store(full_interactive, Ordering::SeqCst);
     if visible {
         if let Some(ov) = ensure_overlay_window(app, client) {
             let _ = ov.set_ignore_cursor_events(!full_interactive && !portal);
@@ -302,8 +320,10 @@ fn vela_overlay_ignore_mouse(
     client: State<'_, Arc<UiBridgeClient>>,
     ignore: bool,
 ) {
-    if let Some(ov) = app.get_webview_window("overlay") {
-        linux_native::apply_linux_overlay_input_rects(&ov, &[], !ignore);
+    if !(ignore && client.overlay_portal.load(Ordering::SeqCst)) {
+        if let Some(ov) = app.get_webview_window("overlay") {
+            linux_native::apply_linux_overlay_input_rects(&ov, &[], !ignore);
+        }
     }
     client.fire_and_forget("vela_overlay_ignore_mouse", serde_json::json!({ "ignore": ignore }));
 }
@@ -314,8 +334,12 @@ fn vela_set_interactive_rects(
     client: State<'_, Arc<UiBridgeClient>>,
     rects: Vec<InteractiveRect>,
 ) {
-    if let Some(ov) = app.get_webview_window("overlay") {
-        linux_native::apply_linux_overlay_input_rects(&ov, &rects, false);
+    if !client.overlay_portal.load(Ordering::SeqCst)
+        && !client.overlay_full_interactive.load(Ordering::SeqCst)
+    {
+        if let Some(ov) = app.get_webview_window("overlay") {
+            linux_native::apply_linux_overlay_input_rects(&ov, &rects, false);
+        }
     }
     client.fire_and_forget("vela_set_interactive_rects", serde_json::json!({ "rects": rects }));
 }

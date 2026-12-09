@@ -90,6 +90,10 @@ impl LinuxUiBridge {
         self.dialog_open.load(Ordering::SeqCst)
     }
 
+    pub fn is_ui_connected(&self) -> bool {
+        self.ui_tx.lock().unwrap().is_some()
+    }
+
     pub fn has_ui_process(&self) -> bool {
         if self.ui_tx.lock().unwrap().is_some() || self.ui_spawning.load(Ordering::SeqCst) {
             return true;
@@ -559,6 +563,7 @@ async fn handle_ipc_client(
                                 }
                             }
                             UiToDaemon::OverlayDragEnter { paths } => {
+                                core.bump_drop_gen();
                                 if !paths.is_empty() {
                                     core.set_cached_drag_paths(paths);
                                     core.hide_native_probe();
@@ -570,6 +575,7 @@ async fn handle_ipc_client(
                                 }
                             }
                             UiToDaemon::OverlayDragDrop { paths } => {
+                                core.bump_drop_gen();
                                 core.set_cached_drag_paths(Vec::new());
                                 core.hide_native_probe();
                                 core.close_portal();
@@ -584,7 +590,16 @@ async fn handle_ipc_client(
                                         && g.portal_opened_by_drag
                                 };
                                 if opened_by_drag {
-                                    core.close_portal();
+                                    let leave_gen = core.bump_drop_gen();
+                                    let core_leave = core.clone();
+                                    tokio::spawn(async move {
+                                        crate::core::run_drag_end_grace_after(
+                                            core_leave,
+                                            leave_gen,
+                                            240,
+                                        )
+                                        .await;
+                                    });
                                 }
                             }
                             UiToDaemon::Rpc { id, cmd, args } => {

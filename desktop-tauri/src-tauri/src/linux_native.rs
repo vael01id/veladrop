@@ -283,10 +283,30 @@ pub fn show_linux_overlay(
     rects: &[InteractiveRect],
     full_interactive: bool,
 ) {
-    apply_linux_overlay_input_rects(win, rects, full_interactive);
+    let owned_rects = rects.to_vec();
     let win_c = win.clone();
     let _ = win.run_on_main_thread(move || {
-        if let Ok(gtk_win) = win_c.gtk_window() {
+        let Ok(gtk_win) = win_c.gtk_window() else {
+            return;
+        };
+        let widget = gtk_win.upcast_ref::<gtk::Widget>();
+        if full_interactive {
+            widget.input_shape_combine_region(None);
+        } else {
+            let region = Region::create();
+            for r in &owned_rects {
+                let pad = 10;
+                let rect = RectangleInt::new(
+                    (r.x.round() as i32 - pad).max(0),
+                    (r.y.round() as i32 - pad).max(0),
+                    (r.width.round() as i32 + pad * 2).max(1),
+                    (r.height.round() as i32 + pad * 2).max(1),
+                );
+                let _ = region.union_rectangle(&rect);
+            }
+            widget.input_shape_combine_region(Some(&region));
+        }
+        if !gtk_win.is_visible() {
             gtk_win.set_keep_above(true);
             gtk_win.show_all();
         }
@@ -728,6 +748,7 @@ struct WaylandSensorApp<F: Fn(NativeProbeEvent) + Send + Sync + 'static> {
     data_device: Option<WlDataDevice>,
     armed: bool,
     configured: bool,
+    disarming_handoff: bool,
     offers_mimes: HashMap<u32, Vec<String>>,
     offers_action: HashMap<u32, DndAction>,
     active_offer: Option<WlDataOffer>,
@@ -966,12 +987,20 @@ impl<F: Fn(NativeProbeEvent) + Send + Sync + 'static> Dispatch<WlDataDevice, ()>
                     offer.set_actions(DndAction::Copy, DndAction::Copy);
                 }
                 let _ = conn.flush();
+                state.disarming_handoff = false;
                 state.last_enter_serial = serial;
                 state.accepted_mime = Some(mime);
                 state.active_offer = Some(offer);
                 (state.on_event)(NativeProbeEvent::FileEnter(Vec::new()));
             }
             wl_data_device::Event::Leave => {
+                if let Some(offer) = state.active_offer.take() {
+                    offer.destroy();
+                }
+                if state.disarming_handoff {
+                    state.disarming_handoff = false;
+                    return;
+                }
                 (state.on_event)(NativeProbeEvent::Leave);
             }
             wl_data_device::Event::Drop => {
@@ -1170,6 +1199,7 @@ where
                 data_device,
                 armed: true,
                 configured: false,
+                disarming_handoff: false,
                 offers_mimes: HashMap::new(),
                 offers_action: HashMap::new(),
                 active_offer: None,
@@ -1189,6 +1219,7 @@ where
                 while let Ok(cmd) = cmd_rx.try_recv() {
                     match cmd {
                         SensorCmd::Arm => {
+                            app.disarming_handoff = false;
                             if !app.armed {
                                 app.armed = true;
                                 app.update_input_region(&qh);
@@ -1196,6 +1227,9 @@ where
                         }
                         SensorCmd::Disarm => {
                             if app.armed {
+                                if app.active_offer.is_some() {
+                                    app.disarming_handoff = true;
+                                }
                                 app.armed = false;
                                 app.update_input_region(&qh);
                             }
