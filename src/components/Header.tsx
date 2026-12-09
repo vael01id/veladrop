@@ -1,39 +1,20 @@
-import { useEffect, useState } from 'react'
 import { Send } from 'lucide-react'
 
 export function Header() {
-  const [scrolled, setScrolled] = useState(false)
-
-  useEffect(() => {
-    const handleScroll = () => {
-      setScrolled(window.scrollY > 24)
-    }
-
-    handleScroll()
-    window.addEventListener('scroll', handleScroll, { passive: true })
-    return () => window.removeEventListener('scroll', handleScroll)
-  }, [])
-
   return (
-    <header
-      className={`fixed inset-x-0 top-0 z-50 border-b transition-colors duration-300 ${
-        scrolled
-          ? 'border-white/10 bg-[#03050f]/80 backdrop-blur-md'
-          : 'border-transparent bg-transparent'
-      }`}
-    >
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
+    <header className="fixed inset-x-0 top-4 z-50 px-4">
+      <div className="mx-auto flex max-w-5xl items-center justify-between rounded-2xl border border-white/[0.08] bg-[#101114]/75 px-4 py-2.5 shadow-[0_8px_32px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl">
         <a
           href="#main"
-          className="flex items-center gap-2.5 text-base font-semibold tracking-tight text-white"
+          className="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-white"
         >
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white backdrop-blur-sm">
-            <Send className="h-4 w-4" />
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-b from-[#FF6363] to-[#D9383A] text-white shadow-sm">
+            <Send className="h-3.5 w-3.5" />
           </span>
           VelaDrop
         </a>
 
-        <nav className="hidden items-center gap-8 text-sm font-medium text-white/80 md:flex">
+        <nav className="hidden items-center gap-7 text-[13px] font-medium text-[#9c9c9d] md:flex">
           <a href="#main" className="transition-colors hover:text-white">
             Main
           </a>
@@ -47,7 +28,7 @@ export function Header() {
 
         <a
           href="#downloads"
-          className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-zinc-950 shadow-sm transition-colors hover:bg-zinc-200"
+          className="rounded-lg bg-[#e6e6e6] px-3.5 py-1.5 text-[13px] font-semibold text-[#07080a] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] transition-colors hover:bg-white"
         >
           Download
         </a>

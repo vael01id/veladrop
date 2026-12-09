@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
-import { Download, Laptop, Monitor, Smartphone, Terminal } from 'lucide-react'
+import { Download, Monitor, Smartphone, Terminal } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 
-type PlatformId = 'windows' | 'macos' | 'linux' | 'mobile'
+type PlatformId = 'windows' | 'linux' | 'mobile'
 
 interface DownloadOption {
   title: string
@@ -57,30 +57,6 @@ const DOWNLOAD_PLATFORMS: DownloadPlatform[] = [
     ],
   },
   {
-    id: 'macos',
-    label: 'macOS',
-    icon: Laptop,
-    version: 'v1.0.0',
-    requirement: 'macOS 13 Ventura atau lebih baru',
-    summary: 'Paket disk image siap pakai untuk Mac Apple Silicon dan Intel.',
-    options: [
-      {
-        title: 'Apple Silicon',
-        format: '.dmg',
-        arch: 'M1 – M4',
-        description: 'Performa native untuk Mac dengan chip Apple Silicon.',
-        size: '~26 MB',
-      },
-      {
-        title: 'Intel Mac',
-        format: '.dmg',
-        arch: 'x64',
-        description: 'Untuk perangkat Mac berbasis prosesor Intel.',
-        size: '~27 MB',
-      },
-    ],
-  },
-  {
     id: 'linux',
     label: 'Linux',
     icon: Terminal,
@@ -128,14 +104,6 @@ const DOWNLOAD_PLATFORMS: DownloadPlatform[] = [
         description: 'Unduh langsung dan pasang di perangkat Android Anda.',
         size: '~16 MB',
       },
-      {
-        title: 'iOS App',
-        format: 'App Store',
-        arch: 'iPhone & iPad',
-        description:
-          'Tersedia untuk iPhone dan iPad dengan sinkronisasi cepat.',
-        size: '~18 MB',
-      },
     ],
   },
 ]
@@ -147,16 +115,25 @@ export function Downloads() {
   const activePlatform =
     DOWNLOAD_PLATFORMS.find((platform) => platform.id === selectedPlatform) ??
     DOWNLOAD_PLATFORMS[0]
-  const ActiveIcon = activePlatform.icon
+
+  const gridClass =
+    activePlatform.options.length === 1
+      ? 'mx-auto grid max-w-md grid-cols-1 gap-6'
+      : activePlatform.options.length === 2
+        ? 'grid grid-cols-1 gap-6 sm:grid-cols-2'
+        : 'grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3'
 
   return (
-    <section id="downloads" className="border-t border-zinc-900 px-6 py-20">
+    <section
+      id="downloads"
+      className="border-t border-white/[0.06] px-6 py-24"
+    >
       <div className="mx-auto max-w-5xl">
         <div className="mx-auto max-w-2xl text-center">
-          <h2 className="text-2xl font-semibold tracking-tight text-zinc-100 sm:text-3xl">
+          <h2 className="text-2xl font-semibold tracking-[-0.025em] text-white sm:text-3xl">
             Downloads
           </h2>
-          <p className="mt-2 text-sm text-zinc-400 sm:text-base">
+          <p className="mt-2.5 text-sm text-[#9c9c9d] sm:text-base">
             Pilih platform terlebih dahulu untuk melihat paket unduhan yang
             tersedia.
           </p>
@@ -166,7 +143,7 @@ export function Downloads() {
           <div
             role="tablist"
             aria-label="Pilihan platform unduhan"
-            className="inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900/80 p-1.5"
+            className="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
           >
             {DOWNLOAD_PLATFORMS.map((platform) => {
               const Icon = platform.icon
@@ -178,7 +155,7 @@ export function Downloads() {
                   role="tab"
                   aria-selected={isActive}
                   onClick={() => setSelectedPlatform(platform.id)}
-                  className="relative inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors cursor-pointer"
+                  className="relative inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors cursor-pointer"
                 >
                   {isActive && (
                     <motion.span
@@ -188,17 +165,19 @@ export function Downloads() {
                         stiffness: 420,
                         damping: 32,
                       }}
-                      className="absolute inset-0 rounded-lg bg-indigo-500 shadow-sm"
+                      className="absolute inset-0 rounded-full border border-white/[0.14] bg-white/[0.1] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
                     />
                   )}
                   <span
                     className={`relative z-10 inline-flex items-center gap-2 ${
                       isActive
                         ? 'text-white'
-                        : 'text-zinc-400 hover:text-zinc-100'
+                        : 'text-[#9c9c9d] hover:text-white'
                     }`}
                   >
-                    <Icon className="h-4 w-4" />
+                    <Icon
+                      className={`h-4 w-4 ${isActive ? 'text-[#FF6363]' : ''}`}
+                    />
                     {platform.label}
                   </span>
                 </button>
@@ -217,55 +196,25 @@ export function Downloads() {
               exit={{ opacity: 0, y: -10 }}
               transition={{ duration: 0.2, ease: 'easeOut' }}
             >
-              <div className="mb-6 flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-3.5">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-400">
-                    <ActiveIcon className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-semibold text-zinc-100">
-                      VelaDrop untuk {activePlatform.label}
-                    </h3>
-                    <p className="text-sm text-zinc-400">
-                      {activePlatform.summary}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-zinc-300">
-                    {activePlatform.requirement}
-                  </span>
-                  <span className="rounded-md bg-indigo-500/15 px-2.5 py-1 font-medium text-indigo-300">
-                    {activePlatform.version}
-                  </span>
-                </div>
-              </div>
-
-              <div
-                className={`grid grid-cols-1 gap-6 sm:grid-cols-2 ${
-                  activePlatform.options.length === 2
-                    ? 'lg:grid-cols-2'
-                    : 'lg:grid-cols-3'
-                }`}
-              >
+              <div className={gridClass}>
                 {activePlatform.options.map((option) => (
                   <div
                     key={option.title}
-                    className="flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6"
+                    className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-white/[0.14]"
                   >
                     <div>
                       <div className="mb-4 flex items-center justify-between gap-2">
-                        <span className="rounded-md bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200">
+                        <span className="rounded-full border border-white/[0.08] bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-medium text-[#e6e6e6]">
                           {option.format}
                         </span>
-                        <span className="text-xs font-medium text-zinc-400">
+                        <span className="font-mono text-xs text-[#8a8b8e]">
                           {option.arch} • {option.size}
                         </span>
                       </div>
-                      <h4 className="text-base font-semibold text-zinc-100">
+                      <h4 className="text-base font-semibold text-white">
                         {option.title}
                       </h4>
-                      <p className="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                      <p className="mt-1.5 text-sm leading-relaxed text-[#9c9c9d]">
                         {option.description}
                       </p>
                     </div>
@@ -274,7 +223,7 @@ export function Downloads() {
                       type="button"
                       whileHover={{ scale: 1.02 }}
                       whileTap={{ scale: 0.98 }}
-                      className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-500 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-400 cursor-pointer"
+                      className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#e6e6e6] px-4 py-2.5 text-sm font-semibold text-[#07080a] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] transition-colors hover:bg-white cursor-pointer"
                     >
                       <Download className="h-4 w-4" />
                       Download {option.title}

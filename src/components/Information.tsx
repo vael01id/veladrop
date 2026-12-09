@@ -31,13 +31,16 @@ const INFO_ITEMS: InfoItem[] = [
 
 export function Information() {
   return (
-    <section id="information" className="border-t border-zinc-900 px-6 py-20">
+    <section
+      id="information"
+      className="border-t border-white/[0.06] px-6 py-24"
+    >
       <div className="mx-auto max-w-5xl">
         <div className="mx-auto max-w-2xl text-center">
-          <h2 className="text-2xl font-semibold tracking-tight text-zinc-100 sm:text-3xl">
+          <h2 className="text-2xl font-semibold tracking-[-0.025em] text-white sm:text-3xl">
             Information
           </h2>
-          <p className="mt-2 text-sm text-zinc-400 sm:text-base">
+          <p className="mt-2.5 text-sm text-[#9c9c9d] sm:text-base">
             Ringkasan keunggulan dan cara kerja VelaDrop.
           </p>
         </div>
@@ -52,15 +55,15 @@ export function Information() {
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true, amount: 0.2 }}
                 transition={{ duration: 0.35, ease: 'easeOut' }}
-                className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6"
+                className="rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-white/[0.14] hover:bg-white/[0.04]"
               >
-                <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-400">
+                <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-lg border border-[#FF6363]/20 bg-[#FF6363]/10 text-[#FF6363]">
                   <Icon className="h-5 w-5" />
                 </div>
-                <h3 className="text-base font-semibold text-zinc-100">
+                <h3 className="text-base font-semibold text-white">
                   {item.title}
                 </h3>
-                <p className="mt-2 text-sm leading-relaxed text-zinc-400">
+                <p className="mt-2 text-sm leading-relaxed text-[#9c9c9d]">
                   {item.description}
                 </p>
               </motion.div>
