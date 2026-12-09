@@ -13,8 +13,12 @@ window.vela-window.vela-light {
 }
 
 .tray-shell {
-  border: 1px solid transparent;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   background-color: transparent;
+}
+
+.vela-light .tray-shell {
+  border: 1px solid rgba(17, 20, 27, 0.12);
 }
 
 window.vela-window.vela-dark.is-drop-active .tray-shell {
@@ -27,8 +31,8 @@ window.vela-window.vela-light.is-drop-active .tray-shell {
 
 /* Header */
 .tray-header {
-  min-height: 48px;
-  padding: 0 12px 0 14px;
+  min-height: 52px;
+  padding: 0 14px 0 16px;
   border-bottom: 1px solid #232836;
   background-color: #14171e;
 }
@@ -56,9 +60,9 @@ entry.tray-search-input {
   box-shadow: none;
   outline: none;
   color: #f5f7fa;
-  font-size: 13.5px;
+  font-size: 14px;
   padding: 0;
-  min-height: 32px;
+  min-height: 34px;
 }
 
 entry.tray-search-input:focus,
@@ -76,10 +80,10 @@ entry.tray-search-input:focus-within {
 
 /* Header & Action Icon Buttons (Transparent until hover) */
 button.tray-icon-btn {
-  min-width: 28px;
-  min-height: 28px;
+  min-width: 32px;
+  min-height: 32px;
   padding: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   border: none;
   background-color: transparent;
   background-image: none;
@@ -145,11 +149,15 @@ button.tray-esc-btn {
 
 /* Section Titles */
 .tray-section-title {
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.06em;
   color: #6e788a;
-  padding: 8px 10px 4px 10px;
+  padding: 14px 12px 6px 12px;
+}
+
+.tray-section-title.is-first {
+  padding-top: 12px;
 }
 
 .vela-light .tray-section-title {
@@ -159,8 +167,8 @@ button.tray-esc-btn {
 /* Borderless Rows (Devices, Nearby, Quick Actions) */
 .tray-row,
 button.tray-row {
-  padding: 6px 10px;
-  border-radius: 9px;
+  padding: 8px 12px;
+  border-radius: 10px;
   border: none;
   background-color: transparent;
   background-image: none;
@@ -170,7 +178,7 @@ button.tray-row {
 
 .tray-row:hover,
 button.tray-row:hover {
-  background-color: rgba(30, 35, 48, 0.72);
+  background-color: rgba(30, 35, 48, 0.78);
 }
 
 .tray-row.is-selected,
@@ -184,7 +192,7 @@ button.tray-row.is-selected {
 
 .vela-light .tray-row:hover,
 .vela-light button.tray-row:hover {
-  background-color: rgba(238, 241, 246, 0.78);
+  background-color: rgba(238, 241, 246, 0.84);
 }
 
 .vela-light .tray-row.is-selected,
@@ -193,45 +201,36 @@ button.tray-row.is-selected {
 }
 
 .tray-device-row {
-  min-height: 44px;
+  min-height: 52px;
 }
 
 .tray-offline-row {
-  min-height: 36px;
+  min-height: 40px;
 }
 
 .tray-quick-row {
-  min-height: 36px;
-}
-
-.tray-row-icon {
-  color: #9aa5b6;
-}
-
-.is-selected .tray-row-icon {
-  color: #f5f7fa;
-}
-
-.vela-light .tray-row-icon {
-  color: #5b6475;
-}
-
-.vela-light .is-selected .tray-row-icon {
-  color: #11141b;
+  min-height: 44px;
 }
 
 .tray-row-title {
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f5f7fa;
+}
+
+.tray-quick-title {
+  font-size: 13.5px;
   font-weight: 500;
   color: #f5f7fa;
 }
 
-.vela-light .tray-row-title {
+.vela-light .tray-row-title,
+.vela-light .tray-quick-title {
   color: #11141b;
 }
 
 .tray-row-meta {
-  font-size: 11.5px;
+  font-size: 12px;
   color: #8b95a5;
 }
 
@@ -240,12 +239,12 @@ button.tray-row.is-selected {
 }
 
 .tray-row-hint {
-  font-size: 11.5px;
-  color: #6e788a;
+  font-size: 12.5px;
+  color: #8b95a5;
 }
 
 .vela-light .tray-row-hint {
-  color: #6c7587;
+  color: #5b6475;
 }
 
 .tray-dot-online {
@@ -263,21 +262,24 @@ button.tray-row.is-selected {
 }
 
 .tray-portal-badge {
-  font-size: 10.5px;
-  font-weight: 500;
-  padding: 2px 7px;
-  border-radius: 6px;
+  min-height: 28px;
+  padding: 0 13px;
+  border-radius: 7px;
   background-color: #242a38;
-  color: #8b95a5;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #f5f7fa;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 .vela-light .tray-portal-badge {
   background-color: #e7ebf3;
-  color: #5b6475;
+  border: 1px solid rgba(17, 20, 27, 0.10);
+  color: #11141b;
 }
 
 .tray-offline-label {
-  font-size: 11px;
+  font-size: 11.5px;
   color: #6e788a;
 }
 
@@ -287,18 +289,18 @@ button.tray-row.is-selected {
   color: #6e788a;
 }
 
-/* Pill Buttons */
+/* Pill Buttons (Pair, Accept, Connect, Open) */
 button.tray-pill-btn {
-  min-height: 25px;
-  padding: 0 10px;
-  border-radius: 6px;
+  min-height: 28px;
+  padding: 0 13px;
+  border-radius: 7px;
   background-color: #242a38;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   background-image: none;
   box-shadow: none;
   color: #f5f7fa;
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
   transition: background-color 110ms ease;
 }
 
@@ -310,7 +312,6 @@ button.tray-pill-btn.is-primary {
   background-color: #f5f7fa;
   color: #14171e;
   border: none;
-  font-weight: 600;
 }
 
 button.tray-pill-btn.is-primary:hover {
@@ -319,7 +320,7 @@ button.tray-pill-btn.is-primary:hover {
 
 .vela-light button.tray-pill-btn {
   background-color: #e7ebf3;
-  border: 1px solid rgba(17, 20, 27, 0.09);
+  border: 1px solid rgba(17, 20, 27, 0.10);
   color: #11141b;
 }
 
@@ -337,9 +338,9 @@ button.tray-pill-btn.is-primary:hover {
   background-color: #232836;
 }
 
-/* Inline Banners (Pairing / Active Transfer) */
+/* Inline Banners (Pairing / Guest Request / Active Transfer) */
 .tray-inline-card {
-  margin: 4px 6px 6px 6px;
+  margin: 6px 6px 4px 6px;
   padding: 10px 12px;
   border-radius: 10px;
   background-color: #1a1e28;
@@ -386,15 +387,15 @@ progressbar.tray-progress progress {
 
 /* Miniature Glass Keycaps */
 .tray-keycap {
-  min-width: 18px;
-  min-height: 18px;
-  padding: 0 5px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 7px;
   border-radius: 5px;
   background-color: #1b202b;
-  border: 1px solid rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   color: #8b95a5;
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .vela-light .tray-keycap {
@@ -405,8 +406,8 @@ progressbar.tray-progress progress {
 
 /* Pinned Footer */
 .tray-footer {
-  min-height: 42px;
-  padding: 0 12px 0 14px;
+  min-height: 46px;
+  padding: 0 14px 0 16px;
   background-color: #101319;
   border-top: 1px solid #232836;
 }
@@ -417,12 +418,21 @@ progressbar.tray-progress progress {
 }
 
 .tray-footer-status {
-  font-size: 12px;
+  font-size: 12.5px;
   color: #8b95a5;
+}
+
+.tray-footer-status.is-active {
+  color: #f5f7fa;
+  font-weight: 500;
 }
 
 .vela-light .tray-footer-status {
   color: #5b6475;
+}
+
+.vela-light .tray-footer-status.is-active {
+  color: #11141b;
 }
 
 .tray-footer-sep {
@@ -436,14 +446,14 @@ progressbar.tray-progress progress {
 }
 
 button.tray-footer-cmd {
-  padding: 3px 6px;
+  padding: 4px 6px;
   border-radius: 6px;
   border: none;
   background-color: transparent;
   background-image: none;
   box-shadow: none;
   color: #8b95a5;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   transition: background-color 110ms ease, color 110ms ease;
 }
@@ -487,7 +497,7 @@ popover.tray-actions-popover > contents {
 }
 
 button.tray-menu-item {
-  min-height: 30px;
+  min-height: 31px;
   padding: 0 9px;
   border-radius: 7px;
   border: none;
@@ -649,8 +659,8 @@ window.vela-window.vela-dark switch {
   background-image: none;
   border: none;
   box-shadow: none;
-  min-width: 36px;
-  min-height: 20px;
+  min-width: 34px;
+  min-height: 19px;
 }
 
 window.vela-window.vela-dark switch:checked {
@@ -662,8 +672,8 @@ window.vela-window.vela-dark switch > slider {
   background-color: #8b95a5;
   background-image: none;
   box-shadow: none;
-  min-width: 16px;
-  min-height: 16px;
+  min-width: 15px;
+  min-height: 15px;
 }
 
 window.vela-window.vela-dark switch:checked > slider {
@@ -676,8 +686,8 @@ window.vela-window.vela-light switch {
   background-image: none;
   border: none;
   box-shadow: none;
-  min-width: 36px;
-  min-height: 20px;
+  min-width: 34px;
+  min-height: 19px;
 }
 
 window.vela-window.vela-light switch:checked {
@@ -689,8 +699,8 @@ window.vela-window.vela-light switch > slider {
   background-color: #ffffff;
   background-image: none;
   box-shadow: none;
-  min-width: 16px;
-  min-height: 16px;
+  min-width: 15px;
+  min-height: 15px;
 }
 
 window.vela-window.vela-light switch:checked > slider {
@@ -784,16 +794,14 @@ entry.tray-manual-input:focus {
 }
 
 .tray-hist-glyph {
-  min-width: 30px;
-  min-height: 30px;
+  min-width: 32px;
+  min-height: 32px;
   border-radius: 8px;
   background-color: #1e2330;
-  color: #9aa5b6;
 }
 
 .vela-light .tray-hist-glyph {
   background-color: #eef1f6;
-  color: #5b6475;
 }
 
 window.vela-fallback-portal {

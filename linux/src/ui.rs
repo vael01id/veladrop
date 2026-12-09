@@ -16,22 +16,28 @@ use crate::portal_render::{render_portal_cairo, PortalAnim, PortalVisualState};
 use crate::portal_wayland::{self, PortalCommand};
 use crate::protocol::{DeviceKind, DeviceRecord, PairDirection, PeerRoute, TransferKind};
 use crate::sender;
-use crate::state::{AppEngine, EnrichedDevice, UiEvent, UiSnapshot};
+use crate::state::{now_ms, AppEngine, EnrichedDevice, UiEvent, UiSnapshot};
 use crate::tray::TrayStatus;
 
 #[derive(Clone)]
 struct UiRefs {
     window: adw::ApplicationWindow,
     stack: gtk4::Stack,
-    footer_label: gtk4::Label,
-    footer_dot: gtk4::Label,
+    footer_guest_label: gtk4::Label,
+    sw_guest: gtk4::Switch,
     toast_label: gtk4::Label,
     pair_box: gtk4::Box,
+    guest_box: gtk4::Box,
     transfer_box: gtk4::Box,
     devices_box: gtk4::Box,
     nearby_hdr: gtk4::Label,
     nearby_box: gtk4::Box,
     qa_target_label: gtk4::Label,
+    qa_send_icon: gtk4::Image,
+    qa_clip_icon: gtk4::Image,
+    qa_folder_icon: gtk4::Image,
+    hdr_qr_icon: gtk4::Image,
+    hdr_settings_icon: gtk4::Image,
     history_box: gtk4::Box,
     settings_device_val: gtk4::Label,
     settings_ip_label: gtk4::Label,
@@ -51,6 +57,7 @@ struct UiRefs {
     syncing_switches: Rc<RefCell<bool>>,
     is_dark: Rc<RefCell<bool>>,
     selected_device_id: Rc<RefCell<Option<String>>>,
+    keyboard_nav_active: Rc<RefCell<bool>>,
     last_snap: Rc<RefCell<Option<UiSnapshot>>>,
     actions_popover: gtk4::Popover,
     actions_box: gtk4::Box,
@@ -58,11 +65,156 @@ struct UiRefs {
     fallback_portal: gtk4::Window,
 }
 
+fn lucide_inner_paths(name: &str) -> &'static str {
+    match name {
+        "qr-code" => concat!(
+            r#"<rect width="5" height="5" x="3" y="3" rx="1"/>"#,
+            r#"<rect width="5" height="5" x="16" y="3" rx="1"/>"#,
+            r#"<rect width="5" height="5" x="3" y="16" rx="1"/>"#,
+            r#"<path d="M21 16h-3a2 2 0 0 0-2 2v3"/>"#,
+            r#"<path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/>"#,
+            r#"<path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/>"#,
+            r#"<path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>"#
+        ),
+        "settings" => concat!(
+            r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>"#,
+            r#"<circle cx="12" cy="12" r="3"/>"#
+        ),
+        "smartphone" => concat!(
+            r#"<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/>"#,
+            r#"<path d="M12 18h.01"/>"#
+        ),
+        "laptop" => concat!(
+            r#"<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>"#
+        ),
+        "server" => concat!(
+            r#"<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/>"#,
+            r#"<rect width="20" height="8" x="2" y="14" rx="2" ry="2"/>"#,
+            r#"<line x1="6" x2="6.01" y1="6" y2="6"/>"#,
+            r#"<line x1="6" x2="6.01" y1="18" y2="18"/>"#
+        ),
+        "upload" => concat!(
+            r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>"#,
+            r#"<polyline points="17 8 12 3 7 8"/>"#,
+            r#"<line x1="12" x2="12" y1="3" y2="15"/>"#
+        ),
+        "clipboard" => concat!(
+            r#"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/>"#,
+            r#"<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#
+        ),
+        "folder" => concat!(
+            r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#
+        ),
+        "folder-open" => concat!(
+            r#"<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>"#
+        ),
+        "arrow-left" => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
+        "x" => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
+        "copy" => concat!(
+            r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>"#,
+            r#"<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
+        ),
+        "chevron-right" => r#"<path d="m9 18 6-6-6-6"/>"#,
+        "refresh-cw" => concat!(
+            r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>"#,
+            r#"<path d="M21 3v5h-5"/>"#,
+            r#"<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>"#,
+            r#"<path d="M8 16H3v5"/>"#
+        ),
+        "link-2" => concat!(
+            r#"<path d="M9 17H7A5 5 0 0 1 7 7h2"/>"#,
+            r#"<path d="M15 7h2a5 5 0 1 1 0 10h-2"/>"#,
+            r#"<line x1="8" x2="16" y1="12" y2="12"/>"#
+        ),
+        "history" => concat!(
+            r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>"#,
+            r#"<path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>"#
+        ),
+        "unlink" => concat!(
+            r#"<path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/>"#,
+            r#"<path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/>"#,
+            r#"<line x1="8" x2="8" y1="2" y2="5"/><line x1="2" x2="5" y1="8" y2="8"/>"#,
+            r#"<line x1="16" x2="16" y1="19" y2="22"/><line x1="19" x2="22" y1="16" y2="16"/>"#
+        ),
+        "target" => concat!(
+            r#"<circle cx="12" cy="12" r="10"/>"#,
+            r#"<circle cx="12" cy="12" r="6"/>"#,
+            r#"<circle cx="12" cy="12" r="2"/>"#
+        ),
+        "arrow-up" => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
+        "eye-off" => concat!(
+            r#"<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>"#,
+            r#"<path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>"#,
+            r#"<path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>"#,
+            r#"<line x1="2" x2="22" y1="2" y2="22"/>"#
+        ),
+        "power" => r#"<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>"#,
+        "image" => concat!(
+            r#"<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>"#,
+            r#"<circle cx="9" cy="9" r="2"/>"#,
+            r#"<path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>"#
+        ),
+        _ => concat!(
+            r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>"#,
+            r#"<path d="M14 2v4a2 2 0 0 0 2 2h4"/>"#
+        ),
+    }
+}
+
+fn render_lucide_texture(name: &str, size: i32, color: &str) -> Option<gdk::Texture> {
+    let inner = lucide_inner_paths(name);
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{inner}</svg>"#
+    );
+    let bytes = glib::Bytes::from_owned(svg.into_bytes());
+    let stream = gio::MemoryInputStream::from_bytes(&bytes);
+    let pb = gdk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+        &stream,
+        size * 2,
+        size * 2,
+        true,
+        gio::Cancellable::NONE,
+    )
+    .ok()?;
+    Some(gdk::Texture::for_pixbuf(&pb))
+}
+
+fn make_lucide_icon(name: &str, size: i32, color: &str) -> gtk4::Image {
+    let img = match render_lucide_texture(name, size, color) {
+        Some(tex) => gtk4::Image::from_paintable(Some(&tex)),
+        None => gtk4::Image::new(),
+    };
+    img.set_pixel_size(size);
+    img.set_valign(gtk4::Align::Center);
+    img
+}
+
+fn update_lucide_image(img: &gtk4::Image, name: &str, size: i32, color: &str) {
+    if let Some(tex) = render_lucide_texture(name, size, color) {
+        img.set_paintable(Some(&tex));
+        img.set_pixel_size(size);
+    }
+}
+
+fn icon_color(dark: bool) -> &'static str {
+    if dark {
+        "#9aa5b6"
+    } else {
+        "#5b6475"
+    }
+}
+
 fn load_brand_pixbuf(size: i32) -> Option<gdk::gdk_pixbuf::Pixbuf> {
     let svg_bytes = include_bytes!("../../assets/vela-icon.svg");
     let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(svg_bytes));
-    gdk::gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, size, size, true, gio::Cancellable::NONE)
-        .ok()
+    gdk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+        &stream,
+        size * 2,
+        size * 2,
+        true,
+        gio::Cancellable::NONE,
+    )
+    .ok()
 }
 
 fn make_brand_image(size: i32) -> Option<gtk4::Image> {
@@ -83,8 +235,16 @@ fn make_keycap(text: &str) -> gtk4::Label {
     lbl
 }
 
-fn make_icon_btn(icon_name: &str, tooltip: &str, xs: bool) -> gtk4::Button {
-    let btn = gtk4::Button::from_icon_name(icon_name);
+fn make_lucide_icon_btn(
+    icon_name: &str,
+    size: i32,
+    tooltip: &str,
+    xs: bool,
+    dark: bool,
+) -> (gtk4::Button, gtk4::Image) {
+    let btn = gtk4::Button::new();
+    let img = make_lucide_icon(icon_name, size, icon_color(dark));
+    btn.set_child(Some(&img));
     btn.set_tooltip_text(Some(tooltip));
     btn.set_valign(gtk4::Align::Center);
     btn.set_vexpand(false);
@@ -92,10 +252,10 @@ fn make_icon_btn(icon_name: &str, tooltip: &str, xs: bool) -> gtk4::Button {
     if xs {
         btn.add_css_class("tray-icon-xs");
     }
-    btn
+    (btn, img)
 }
 
-fn make_sub_header(title_text: &str, stack: &gtk4::Stack) -> gtk4::WindowHandle {
+fn make_sub_header(title_text: &str, stack: &gtk4::Stack, dark: bool) -> gtk4::WindowHandle {
     let handle = gtk4::WindowHandle::new();
     let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     hdr.add_css_class("tray-header");
@@ -104,11 +264,9 @@ fn make_sub_header(title_text: &str, stack: &gtk4::Stack) -> gtk4::WindowHandle 
     btn_back.add_css_class("tray-back-btn");
     btn_back.set_valign(gtk4::Align::Center);
     let back_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let arrow = gtk4::Image::from_icon_name("go-previous-symbolic");
-    arrow.set_pixel_size(15);
+    back_row.append(&make_lucide_icon("arrow-left", 16, icon_color(dark)));
     let lbl = gtk4::Label::new(Some(title_text));
     lbl.add_css_class("tray-sub-title");
-    back_row.append(&arrow);
     back_row.append(&lbl);
     btn_back.set_child(Some(&back_row));
 
@@ -150,8 +308,7 @@ fn make_sub_footer(stack: &gtk4::Stack) -> gtk4::Box {
     btn_back.add_css_class("tray-footer-cmd");
     btn_back.set_valign(gtk4::Align::Center);
     let back_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    let back_lbl = gtk4::Label::new(Some("Back"));
-    back_inner.append(&back_lbl);
+    back_inner.append(&gtk4::Label::new(Some("Back")));
     back_inner.append(&make_keycap("Esc"));
     btn_back.set_child(Some(&back_inner));
     let st_c = stack.clone();
@@ -166,26 +323,25 @@ fn make_quick_action_row(
     icon_name: &str,
     title: &str,
     keycaps: &[&str],
-) -> (gtk4::Button, gtk4::Label) {
+    dark: bool,
+) -> (gtk4::Button, gtk4::Image, gtk4::Label) {
     let btn = gtk4::Button::new();
     btn.add_css_class("tray-row");
     btn.add_css_class("tray-quick-row");
     btn.set_valign(gtk4::Align::Start);
     btn.set_vexpand(false);
 
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
     row.set_valign(gtk4::Align::Center);
 
-    let icon = gtk4::Image::from_icon_name(icon_name);
-    icon.set_pixel_size(16);
-    icon.add_css_class("tray-row-icon");
+    let icon = make_lucide_icon(icon_name, 17, icon_color(dark));
     row.append(&icon);
 
     let lbl = gtk4::Label::new(Some(title));
     lbl.set_halign(gtk4::Align::Start);
     lbl.set_hexpand(true);
     lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    lbl.add_css_class("tray-row-title");
+    lbl.add_css_class("tray-quick-title");
     row.append(&lbl);
 
     let hint_lbl = gtk4::Label::new(None);
@@ -194,7 +350,7 @@ fn make_quick_action_row(
     row.append(&hint_lbl);
 
     if !keycaps.is_empty() {
-        let caps_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
+        let caps_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         caps_box.set_valign(gtk4::Align::Center);
         for kc in keycaps {
             caps_box.append(&make_keycap(kc));
@@ -203,7 +359,7 @@ fn make_quick_action_row(
     }
 
     btn.set_child(Some(&row));
-    (btn, hint_lbl)
+    (btn, icon, hint_lbl)
 }
 
 pub fn build_ui(
@@ -224,11 +380,11 @@ pub fn build_ui(
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Vela")
-        .default_width(396)
-        .default_height(560)
+        .default_width(412)
+        .default_height(596)
         .resizable(false)
         .build();
-    window.set_size_request(396, 560);
+    window.set_size_request(412, 596);
     window.add_css_class("vela-window");
 
     let initial_dark = adw::StyleManager::default().is_dark();
@@ -254,10 +410,10 @@ pub fn build_ui(
     let main_view = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
     let handle = gtk4::WindowHandle::new();
-    let header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let header_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     header_box.add_css_class("tray-header");
 
-    if let Some(img) = make_brand_image(20) {
+    if let Some(img) = make_brand_image(22) {
         header_box.append(&img);
     }
 
@@ -268,18 +424,24 @@ pub fn build_ui(
     search_entry.add_css_class("tray-search-input");
     header_box.append(&search_entry);
 
-    let btn_clear_search = make_icon_btn("window-close-symbolic", "Clear search", true);
+    let hdr_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    hdr_btns.set_valign(gtk4::Align::Center);
+    let (btn_clear_search, _) =
+        make_lucide_icon_btn("x", 15, "Clear search", true, initial_dark);
     btn_clear_search.set_visible(false);
-    header_box.append(&btn_clear_search);
-
-    let btn_connect = make_icon_btn(
-        "network-wireless-symbolic",
+    let (btn_connect, hdr_qr_icon) = make_lucide_icon_btn(
+        "qr-code",
+        18,
         "Connect via IP / Tailscale",
         false,
+        initial_dark,
     );
-    let btn_settings = make_icon_btn("emblem-system-symbolic", "Settings (Ctrl+,)", false);
-    header_box.append(&btn_connect);
-    header_box.append(&btn_settings);
+    let (btn_settings, hdr_settings_icon) =
+        make_lucide_icon_btn("settings", 18, "Settings (Ctrl+,)", false, initial_dark);
+    hdr_btns.append(&btn_clear_search);
+    hdr_btns.append(&btn_connect);
+    hdr_btns.append(&btn_settings);
+    header_box.append(&hdr_btns);
 
     handle.set_child(Some(&header_box));
     main_view.append(&handle);
@@ -293,10 +455,10 @@ pub fn build_ui(
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(2)
-        .margin_top(4)
-        .margin_bottom(10)
-        .margin_start(8)
-        .margin_end(8)
+        .margin_top(2)
+        .margin_bottom(12)
+        .margin_start(10)
+        .margin_end(10)
         .build();
     main_scroll.set_child(Some(&content));
     main_view.append(&main_scroll);
@@ -306,6 +468,11 @@ pub fn build_ui(
     pair_box.set_visible(false);
     content.append(&pair_box);
 
+    let guest_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    guest_box.add_css_class("tray-inline-card");
+    guest_box.set_visible(false);
+    content.append(&guest_box);
+
     let transfer_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     transfer_box.add_css_class("tray-inline-card");
     transfer_box.set_visible(false);
@@ -314,6 +481,7 @@ pub fn build_ui(
     let dev_hdr = gtk4::Label::new(Some("DEVICES"));
     dev_hdr.set_halign(gtk4::Align::Start);
     dev_hdr.add_css_class("tray-section-title");
+    dev_hdr.add_css_class("is-first");
     content.append(&dev_hdr);
 
     let devices_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
@@ -335,12 +503,16 @@ pub fn build_ui(
     content.append(&quick_hdr);
 
     let quick_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-    let (btn_qa_send, qa_target_label) =
-        make_quick_action_row("document-send-symbolic", "Choose Files to Send", &[]);
-    let (btn_qa_clip, _) =
-        make_quick_action_row("edit-paste-symbolic", "Send Clipboard", &["Ctrl", "⇧", "V"]);
-    let (btn_qa_folder, _) =
-        make_quick_action_row("folder-open-symbolic", "Open Downloads", &["Ctrl", "D"]);
+    let (btn_qa_send, qa_send_icon, qa_target_label) =
+        make_quick_action_row("upload", "Choose Files to Send", &[], initial_dark);
+    let (btn_qa_clip, qa_clip_icon, _) = make_quick_action_row(
+        "clipboard",
+        "Send Clipboard",
+        &["Ctrl", "↑", "V"],
+        initial_dark,
+    );
+    let (btn_qa_folder, qa_folder_icon, _) =
+        make_quick_action_row("folder", "Open Downloads", &["Ctrl", "D"], initial_dark);
     quick_box.append(&btn_qa_send);
     quick_box.append(&btn_qa_clip);
     quick_box.append(&btn_qa_folder);
@@ -350,25 +522,27 @@ pub fn build_ui(
     let main_footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     main_footer.add_css_class("tray-footer");
 
-    let footer_left = gtk4::Box::new(gtk4::Orientation::Horizontal, 7);
+    let footer_left = gtk4::Box::new(gtk4::Orientation::Horizontal, 9);
     footer_left.set_hexpand(true);
     footer_left.set_valign(gtk4::Align::Center);
-    let footer_dot = gtk4::Label::new(Some("●"));
-    footer_dot.add_css_class("tray-dot-muted");
-    let footer_label = gtk4::Label::new(Some("Starting…"));
-    footer_label.set_halign(gtk4::Align::Start);
-    footer_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    footer_label.add_css_class("tray-footer-status");
-    footer_left.append(&footer_dot);
-    footer_left.append(&footer_label);
+    let footer_guest_label = gtk4::Label::new(Some("Everyone (10m)"));
+    footer_guest_label.set_halign(gtk4::Align::Start);
+    footer_guest_label.add_css_class("tray-footer-status");
+    let sw_guest = gtk4::Switch::builder()
+        .valign(gtk4::Align::Center)
+        .vexpand(false)
+        .build();
+    sw_guest.set_tooltip_text(Some("Allow anyone nearby to send files for 10 minutes"));
+    footer_left.append(&footer_guest_label);
+    footer_left.append(&sw_guest);
 
-    let footer_right = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let footer_right = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     footer_right.set_valign(gtk4::Align::Center);
 
     let btn_footer_send = gtk4::Button::new();
     btn_footer_send.add_css_class("tray-footer-cmd");
     btn_footer_send.add_css_class("is-primary");
-    let send_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let send_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 7);
     send_inner.append(&gtk4::Label::new(Some("Send")));
     send_inner.append(&make_keycap("↵"));
     btn_footer_send.set_child(Some(&send_inner));
@@ -393,7 +567,7 @@ pub fn build_ui(
     let actions_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(1)
-        .width_request(214)
+        .width_request(218)
         .build();
     actions_popover.set_child(Some(&actions_box));
 
@@ -409,7 +583,7 @@ pub fn build_ui(
     // VIEW 2: SETTINGS SUBVIEW
     // =========================================================
     let settings_view = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    settings_view.append(&make_sub_header("Settings", &stack));
+    settings_view.append(&make_sub_header("Settings", &stack, initial_dark));
 
     let settings_scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -419,16 +593,17 @@ pub fn build_ui(
     let settings_body = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(4)
-        .margin_top(6)
+        .margin_top(4)
         .margin_bottom(12)
-        .margin_start(10)
-        .margin_end(10)
+        .margin_start(12)
+        .margin_end(12)
         .build();
     settings_scroll.set_child(Some(&settings_body));
 
     let pref_hdr = gtk4::Label::new(Some("PREFERENCES"));
     pref_hdr.set_halign(gtk4::Align::Start);
     pref_hdr.add_css_class("tray-section-title");
+    pref_hdr.add_css_class("is-first");
     settings_body.append(&pref_hdr);
 
     let settings_card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -488,7 +663,8 @@ pub fn build_ui(
     let settings_ip_val = gtk4::Label::new(Some("—"));
     settings_ip_val.add_css_class("tray-group-val");
     settings_ip_val.add_css_class("tray-mono");
-    let btn_copy_settings_ip = make_icon_btn("edit-copy-symbolic", "Copy IP", true);
+    let (btn_copy_settings_ip, _) =
+        make_lucide_icon_btn("copy", 14, "Copy IP", true, initial_dark);
     td_row2.append(&settings_ip_label);
     td_row2.append(&settings_ip_val);
     td_row2.append(&btn_copy_settings_ip);
@@ -515,12 +691,9 @@ pub fn build_ui(
     conn_lbl.add_css_class("tray-group-label");
     let conn_val = gtk4::Label::new(Some("IP / Tailscale"));
     conn_val.add_css_class("tray-group-sub");
-    let chev = gtk4::Image::from_icon_name("go-next-symbolic");
-    chev.set_pixel_size(14);
-    chev.add_css_class("tray-row-icon");
     conn_link_row.append(&conn_lbl);
     conn_link_row.append(&conn_val);
-    conn_link_row.append(&chev);
+    conn_link_row.append(&make_lucide_icon("chevron-right", 14, icon_color(initial_dark)));
     btn_settings_connect.set_child(Some(&conn_link_row));
     this_dev_card.append(&btn_settings_connect);
 
@@ -532,7 +705,7 @@ pub fn build_ui(
     // VIEW 3: CONNECT SUBVIEW
     // =========================================================
     let connect_view = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    connect_view.append(&make_sub_header("Connect Device", &stack));
+    connect_view.append(&make_sub_header("Connect Device", &stack, initial_dark));
 
     let connect_scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -542,16 +715,17 @@ pub fn build_ui(
     let connect_body = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(4)
-        .margin_top(6)
+        .margin_top(4)
         .margin_bottom(12)
-        .margin_start(10)
-        .margin_end(10)
+        .margin_start(12)
+        .margin_end(12)
         .build();
     connect_scroll.set_child(Some(&connect_body));
 
     let pair_ip_hdr = gtk4::Label::new(Some("PAIR VIA IP / TAILSCALE"));
     pair_ip_hdr.set_halign(gtk4::Align::Start);
     pair_ip_hdr.add_css_class("tray-section-title");
+    pair_ip_hdr.add_css_class("is-first");
     connect_body.append(&pair_ip_hdr);
 
     let pair_card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -601,11 +775,8 @@ pub fn build_ui(
     scan_lbl.set_halign(gtk4::Align::Start);
     scan_lbl.set_hexpand(true);
     scan_lbl.add_css_class("tray-group-label");
-    let scan_icon = gtk4::Image::from_icon_name("view-refresh-symbolic");
-    scan_icon.set_pixel_size(14);
-    scan_icon.add_css_class("tray-row-icon");
     scan_row.append(&scan_lbl);
-    scan_row.append(&scan_icon);
+    scan_row.append(&make_lucide_icon("refresh-cw", 14, icon_color(initial_dark)));
     btn_scan.set_child(Some(&scan_row));
 
     net_card.append(&cn_row1);
@@ -621,7 +792,7 @@ pub fn build_ui(
     // VIEW 4: RECENT ACTIVITY SUBVIEW
     // =========================================================
     let activity_view = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    activity_view.append(&make_sub_header("Recent Activity", &stack));
+    activity_view.append(&make_sub_header("Recent Activity", &stack, initial_dark));
     let act_scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -632,8 +803,8 @@ pub fn build_ui(
         .spacing(6)
         .margin_top(10)
         .margin_bottom(12)
-        .margin_start(10)
-        .margin_end(10)
+        .margin_start(12)
+        .margin_end(12)
         .build();
     act_scroll.set_child(Some(&history_box));
     activity_view.append(&act_scroll);
@@ -649,7 +820,7 @@ pub fn build_ui(
     toast_label.add_css_class("tray-toast");
     toast_label.set_halign(gtk4::Align::Center);
     toast_label.set_valign(gtk4::Align::End);
-    toast_label.set_margin_bottom(50);
+    toast_label.set_margin_bottom(54);
     toast_label.set_can_target(false);
     toast_label.set_visible(false);
 
@@ -664,20 +835,27 @@ pub fn build_ui(
     let fallback_portal = build_fallback_portal(app, engine.clone(), rt.clone(), is_dark.clone());
     let syncing_switches = Rc::new(RefCell::new(false));
     let selected_device_id = Rc::new(RefCell::new(None));
+    let keyboard_nav_active = Rc::new(RefCell::new(false));
     let last_snap_cell: Rc<RefCell<Option<UiSnapshot>>> = Rc::new(RefCell::new(None));
 
     let refs = UiRefs {
         window: window.clone(),
         stack: stack.clone(),
-        footer_label,
-        footer_dot,
+        footer_guest_label,
+        sw_guest: sw_guest.clone(),
         toast_label,
         pair_box,
+        guest_box,
         transfer_box,
         devices_box,
         nearby_hdr,
         nearby_box,
         qa_target_label,
+        qa_send_icon,
+        qa_clip_icon,
+        qa_folder_icon,
+        hdr_qr_icon,
+        hdr_settings_icon,
         history_box,
         settings_device_val,
         settings_ip_label,
@@ -697,6 +875,7 @@ pub fn build_ui(
         syncing_switches: syncing_switches.clone(),
         is_dark: is_dark.clone(),
         selected_device_id: selected_device_id.clone(),
+        keyboard_nav_active: keyboard_nav_active.clone(),
         last_snap: last_snap_cell.clone(),
         actions_popover: actions_popover.clone(),
         actions_box: actions_box.clone(),
@@ -777,6 +956,34 @@ pub fn build_ui(
                     rt_c.spawn(async move { eng2.flash_notice(&format!("Copied {ip}")).await });
                 }
             }
+        });
+    }
+
+    {
+        let eng = engine.clone();
+        let rt_c = rt.clone();
+        let guard = syncing_switches.clone();
+        refs.sw_guest.connect_state_set(move |_, active| {
+            if *guard.borrow() {
+                return glib::Propagation::Proceed;
+            }
+            let eng2 = eng.clone();
+            rt_c.spawn(async move { eng2.set_guest_mode(active).await });
+            glib::Propagation::Proceed
+        });
+    }
+
+    // 1-second timer to update "Everyone · M:SS" countdown in footer
+    {
+        let refs_c = refs.clone();
+        glib::timeout_add_seconds_local(1, move || {
+            let exp_opt = refs_c
+                .last_snap
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.guest_mode_expires_at);
+            update_guest_footer_label(&refs_c.footer_guest_label, exp_opt);
+            glib::ControlFlow::Continue
         });
     }
 
@@ -866,7 +1073,24 @@ pub fn build_ui(
         });
     }
 
-    // Full-window DropTarget (no dashed dropzone box)
+    // Clear keyboard-only highlight when pointer moves over the main list
+    let motion_ctl = gtk4::EventControllerMotion::new();
+    {
+        let refs_c = refs.clone();
+        let eng = engine.clone();
+        let rt_c = rt.clone();
+        motion_ctl.connect_motion(move |_, _, _| {
+            if *refs_c.keyboard_nav_active.borrow() {
+                *refs_c.keyboard_nav_active.borrow_mut() = false;
+                if let Some(ref snap) = *refs_c.last_snap.borrow() {
+                    render_snapshot(&refs_c, snap, eng.clone(), rt_c.clone());
+                }
+            }
+        });
+    }
+    main_scroll.add_controller(motion_ctl);
+
+    // Full-window DropTarget
     let drop_target = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     {
         let win_c = window.clone();
@@ -924,7 +1148,7 @@ pub fn build_ui(
         });
     }
 
-    // Keyboard Shortcuts (Raycast style)
+    // Keyboard Shortcuts
     let key_ctl = gtk4::EventControllerKey::new();
     key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     {
@@ -1026,9 +1250,7 @@ pub fn build_ui(
                 UiEvent::SetClipboardText(t) => clipboard::set_clipboard_text(&t),
                 UiEvent::SetClipboardImagePng(b) => clipboard::set_clipboard_image_png(&b),
                 UiEvent::SetClipboardFiles(p) => clipboard::set_clipboard_files(&p),
-                UiEvent::TogglePortal => {
-                    toggle_portal(&refs_pump);
-                }
+                UiEvent::TogglePortal => toggle_portal(&refs_pump),
                 UiEvent::BeamTriggered {
                     label,
                     ext,
@@ -1077,6 +1299,31 @@ pub fn build_ui(
     });
 }
 
+fn update_guest_footer_label(label: &gtk4::Label, expires_at: Option<u64>) {
+    if let Some(exp) = expires_at {
+        let now = now_ms();
+        if exp > now {
+            let rem_sec = (exp - now).div_ceil(1000);
+            let mins = rem_sec / 60;
+            let secs = rem_sec % 60;
+            label.set_text(&format!("Everyone · {mins}:{secs:02}"));
+            label.add_css_class("is-active");
+            return;
+        }
+    }
+    label.set_text("Everyone (10m)");
+    label.remove_css_class("is-active");
+}
+
+fn refresh_static_lucide_icons(refs: &UiRefs, dark: bool) {
+    let c = icon_color(dark);
+    update_lucide_image(&refs.hdr_qr_icon, "qr-code", 18, c);
+    update_lucide_image(&refs.hdr_settings_icon, "settings", 18, c);
+    update_lucide_image(&refs.qa_send_icon, "upload", 17, c);
+    update_lucide_image(&refs.qa_clip_icon, "clipboard", 17, c);
+    update_lucide_image(&refs.qa_folder_icon, "folder", 17, c);
+}
+
 fn wire_theme_btn(
     btn: &gtk4::Button,
     pref: Option<bool>,
@@ -1084,16 +1331,13 @@ fn wire_theme_btn(
     engine: Arc<AppEngine>,
     rt: tokio::runtime::Handle,
 ) {
-    let win_c = refs.window.clone();
-    let dark_ref = refs.is_dark.clone();
-    let s_auto = refs.seg_auto.clone();
-    let s_dark = refs.seg_dark.clone();
-    let s_light = refs.seg_light.clone();
+    let refs_c = refs.clone();
     btn.connect_clicked(move |_| {
         let resolved_dark = pref.unwrap_or_else(|| adw::StyleManager::default().is_dark());
-        *dark_ref.borrow_mut() = resolved_dark;
-        apply_theme_class(&win_c, resolved_dark);
-        update_segmented_active(&s_auto, &s_dark, &s_light, pref);
+        *refs_c.is_dark.borrow_mut() = resolved_dark;
+        apply_theme_class(&refs_c.window, resolved_dark);
+        refresh_static_lucide_icons(&refs_c, resolved_dark);
+        update_segmented_active(&refs_c.seg_auto, &refs_c.seg_dark, &refs_c.seg_light, pref);
         let eng = engine.clone();
         rt.spawn(async move { eng.set_theme_preference(pref).await });
     });
@@ -1184,6 +1428,7 @@ fn move_selection(refs: &UiRefs, down: bool, engine: Arc<AppEngine>, rt: tokio::
         None => 0,
     };
     *refs.selected_device_id.borrow_mut() = Some(ordered_ids[next_idx].clone());
+    *refs.keyboard_nav_active.borrow_mut() = true;
     render_snapshot(refs, &snap, engine, rt);
 }
 
@@ -1309,18 +1554,16 @@ fn make_menu_item(
     icon_name: &str,
     label_text: &str,
     badge: Option<&str>,
+    dark: bool,
 ) -> gtk4::Button {
     let btn = gtk4::Button::new();
     btn.add_css_class("tray-menu-item");
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 9);
-    let icon = gtk4::Image::from_icon_name(icon_name);
-    icon.set_pixel_size(14);
-    icon.add_css_class("tray-row-icon");
+    row.append(&make_lucide_icon(icon_name, 14, icon_color(dark)));
     let lbl = gtk4::Label::new(Some(label_text));
     lbl.set_halign(gtk4::Align::Start);
     lbl.set_hexpand(true);
     lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    row.append(&icon);
     row.append(&lbl);
     if let Some(b) = badge {
         let bl = gtk4::Label::new(Some(b));
@@ -1337,13 +1580,14 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
     let Some(snap) = snap_opt else {
         return;
     };
+    let dark = *refs.is_dark.borrow();
     let dev_opt = selected_device(refs, &snap).cloned();
     let mut has_top_items = false;
 
     if let Some(ref dev) = dev_opt {
         if dev.record.paired && dev.record.online {
             has_top_items = true;
-            let b_files = make_menu_item("document-send-symbolic", "Send Files…", None);
+            let b_files = make_menu_item("upload", "Send Files…", None, dark);
             {
                 let pop = refs.actions_popover.clone();
                 let win = refs.window.clone();
@@ -1357,7 +1601,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
             }
             refs.actions_box.append(&b_files);
 
-            let b_folder = make_menu_item("folder-symbolic", "Send Folder…", None);
+            let b_folder = make_menu_item("folder-open", "Send Folder…", None, dark);
             {
                 let pop = refs.actions_popover.clone();
                 let win = refs.window.clone();
@@ -1371,7 +1615,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
             }
             refs.actions_box.append(&b_folder);
 
-            let b_clip = make_menu_item("edit-paste-symbolic", "Send Clipboard", None);
+            let b_clip = make_menu_item("clipboard", "Send Clipboard", None, dark);
             {
                 let pop = refs.actions_popover.clone();
                 let eng = engine.clone();
@@ -1385,7 +1629,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
             refs.actions_box.append(&b_clip);
 
             if snap.active_target_id.as_deref() != Some(&dev.record.device_id) {
-                let b_target = make_menu_item("emblem-default-symbolic", "Set as Portal Target", None);
+                let b_target = make_menu_item("target", "Set as Portal Target", None, dark);
                 let pop = refs.actions_popover.clone();
                 let eng = engine.clone();
                 let rt_c = rt.clone();
@@ -1407,9 +1651,10 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
         } else if !dev.record.paired && dev.record.online {
             has_top_items = true;
             let b_pair = make_menu_item(
-                "network-wireless-symbolic",
+                "link-2",
                 &format!("Pair with {}", dev.record.name),
                 None,
+                dark,
             );
             let pop = refs.actions_popover.clone();
             let eng = engine.clone();
@@ -1436,7 +1681,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
         refs.actions_box.append(&div);
     }
 
-    let b_connect = make_menu_item("network-wireless-symbolic", "Connect Manually", None);
+    let b_connect = make_menu_item("link-2", "Connect Manually", None, dark);
     {
         let pop = refs.actions_popover.clone();
         let st = refs.stack.clone();
@@ -1452,11 +1697,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
     } else {
         Some(snap.history.len().to_string())
     };
-    let b_activity = make_menu_item(
-        "document-open-recent-symbolic",
-        "Recent Activity",
-        act_badge.as_deref(),
-    );
+    let b_activity = make_menu_item("history", "Recent Activity", act_badge.as_deref(), dark);
     {
         let pop = refs.actions_popover.clone();
         let st = refs.stack.clone();
@@ -1467,7 +1708,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
     }
     refs.actions_box.append(&b_activity);
 
-    let b_portal = make_menu_item("go-up-symbolic", "Toggle Top-Edge Portal", None);
+    let b_portal = make_menu_item("arrow-up", "Toggle Top-Edge Portal", None, dark);
     {
         let refs_c = refs.clone();
         b_portal.connect_clicked(move |_| {
@@ -1477,7 +1718,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
     }
     refs.actions_box.append(&b_portal);
 
-    let b_refresh = make_menu_item("view-refresh-symbolic", "Refresh Devices", None);
+    let b_refresh = make_menu_item("refresh-cw", "Refresh Devices", None, dark);
     {
         let pop = refs.actions_popover.clone();
         let eng = engine.clone();
@@ -1490,7 +1731,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
     }
     refs.actions_box.append(&b_refresh);
 
-    let b_settings = make_menu_item("emblem-system-symbolic", "Settings", None);
+    let b_settings = make_menu_item("settings", "Settings", None, dark);
     {
         let pop = refs.actions_popover.clone();
         let st = refs.stack.clone();
@@ -1508,9 +1749,10 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
     if let Some(ref dev) = dev_opt {
         if dev.record.paired {
             let b_unpair = make_menu_item(
-                "user-trash-symbolic",
+                "unlink",
                 &format!("Unpair {}", dev.record.name),
                 None,
+                dark,
             );
             let pop = refs.actions_popover.clone();
             let eng = engine.clone();
@@ -1532,7 +1774,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
         }
     }
 
-    let b_hide = make_menu_item("window-minimize-symbolic", "Hide to Tray", None);
+    let b_hide = make_menu_item("eye-off", "Hide to Tray", None, dark);
     {
         let pop = refs.actions_popover.clone();
         let win = refs.window.clone();
@@ -1543,7 +1785,7 @@ fn open_actions_menu(refs: &UiRefs, engine: Arc<AppEngine>, rt: tokio::runtime::
     }
     refs.actions_box.append(&b_hide);
 
-    let b_quit = make_menu_item("system-shutdown-symbolic", "Quit Vela", None);
+    let b_quit = make_menu_item("power", "Quit Vela", None, dark);
     {
         let pop = refs.actions_popover.clone();
         let ui_tx = engine.ui_sender();
@@ -1680,11 +1922,11 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn device_icon_name(kind: DeviceKind) -> &'static str {
+fn device_lucide_name(kind: DeviceKind) -> &'static str {
     match kind {
-        DeviceKind::Phone => "phone-symbolic",
-        DeviceKind::Server => "network-server-symbolic",
-        DeviceKind::Pc => "computer-symbolic",
+        DeviceKind::Phone => "smartphone",
+        DeviceKind::Server => "server",
+        DeviceKind::Pc => "laptop",
     }
 }
 
@@ -1707,11 +1949,12 @@ fn build_paired_online_row(
     dev: &EnrichedDevice,
     is_selected: bool,
     is_portal_target: bool,
+    dark: bool,
     refs: &UiRefs,
     engine: Arc<AppEngine>,
     rt: tokio::runtime::Handle,
 ) -> gtk4::Box {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
     row.add_css_class("tray-row");
     row.add_css_class("tray-device-row");
     if is_selected {
@@ -1720,10 +1963,7 @@ fn build_paired_online_row(
     row.set_valign(gtk4::Align::Start);
     row.set_vexpand(false);
 
-    let icon = gtk4::Image::from_icon_name(device_icon_name(dev.record.kind));
-    icon.set_pixel_size(17);
-    icon.set_valign(gtk4::Align::Center);
-    icon.add_css_class("tray-row-icon");
+    let icon = make_lucide_icon(device_lucide_name(dev.record.kind), 18, icon_color(dark));
     row.append(&icon);
 
     let copy = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
@@ -1736,7 +1976,7 @@ fn build_paired_online_row(
     name_lbl.add_css_class("tray-row-title");
     copy.append(&name_lbl);
 
-    let meta_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+    let meta_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let dot = gtk4::Label::new(Some("●"));
     dot.add_css_class("tray-dot-online");
     let route_txt = match dev.route {
@@ -1758,7 +1998,6 @@ fn build_paired_online_row(
         row.append(&badge);
     }
 
-    // Left-click: single = select & set active portal target; double = send files
     let click1 = gtk4::GestureClick::new();
     click1.set_button(1);
     {
@@ -1768,6 +2007,7 @@ fn build_paired_online_row(
         let rt_c = rt.clone();
         click1.connect_pressed(move |_, n_press, _, _| {
             *refs_c.selected_device_id.borrow_mut() = Some(id.clone());
+            *refs_c.keyboard_nav_active.borrow_mut() = false;
             if n_press >= 2 {
                 open_send_files_dialog(&refs_c.window, eng.clone(), rt_c.clone(), Some(id.clone()));
             } else {
@@ -1782,7 +2022,6 @@ fn build_paired_online_row(
     }
     row.add_controller(click1);
 
-    // Right-click: select & open Actions popover
     let click3 = gtk4::GestureClick::new();
     click3.set_button(3);
     {
@@ -1806,11 +2045,12 @@ fn build_paired_online_row(
 fn build_paired_offline_row(
     dev: &EnrichedDevice,
     is_selected: bool,
+    dark: bool,
     refs: &UiRefs,
     engine: Arc<AppEngine>,
     rt: tokio::runtime::Handle,
 ) -> gtk4::Box {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
     row.add_css_class("tray-row");
     row.add_css_class("tray-offline-row");
     row.add_css_class("is-offline");
@@ -1820,10 +2060,7 @@ fn build_paired_offline_row(
     row.set_valign(gtk4::Align::Start);
     row.set_vexpand(false);
 
-    let icon = gtk4::Image::from_icon_name(device_icon_name(dev.record.kind));
-    icon.set_pixel_size(16);
-    icon.set_valign(gtk4::Align::Center);
-    icon.add_css_class("tray-row-icon");
+    let icon = make_lucide_icon(device_lucide_name(dev.record.kind), 17, icon_color(dark));
     row.append(&icon);
 
     let name_lbl = gtk4::Label::new(Some(&dev.record.name));
@@ -1847,6 +2084,7 @@ fn build_paired_offline_row(
         let rt_c = rt.clone();
         click1.connect_pressed(move |_, _, _, _| {
             *refs_c.selected_device_id.borrow_mut() = Some(id.clone());
+            *refs_c.keyboard_nav_active.borrow_mut() = false;
             if let Some(ref snap) = *refs_c.last_snap.borrow() {
                 render_snapshot(&refs_c, snap, eng.clone(), rt_c.clone());
             }
@@ -1877,11 +2115,12 @@ fn build_paired_offline_row(
 fn build_nearby_row(
     dev: &EnrichedDevice,
     is_selected: bool,
+    dark: bool,
     refs: &UiRefs,
     engine: Arc<AppEngine>,
     rt: tokio::runtime::Handle,
 ) -> gtk4::Box {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
     row.add_css_class("tray-row");
     row.add_css_class("tray-device-row");
     if is_selected {
@@ -1890,10 +2129,7 @@ fn build_nearby_row(
     row.set_valign(gtk4::Align::Start);
     row.set_vexpand(false);
 
-    let icon = gtk4::Image::from_icon_name(device_icon_name(dev.record.kind));
-    icon.set_pixel_size(17);
-    icon.set_valign(gtk4::Align::Center);
-    icon.add_css_class("tray-row-icon");
+    let icon = make_lucide_icon(device_lucide_name(dev.record.kind), 18, icon_color(dark));
     row.append(&icon);
 
     let copy = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
@@ -1937,6 +2173,7 @@ fn build_nearby_row(
         let rt_c = rt.clone();
         click1.connect_pressed(move |_, _, _, _| {
             *refs_c.selected_device_id.borrow_mut() = Some(id.clone());
+            *refs_c.keyboard_nav_active.borrow_mut() = false;
             if let Some(ref snap) = *refs_c.last_snap.borrow() {
                 render_snapshot(&refs_c, snap, eng.clone(), rt_c.clone());
             }
@@ -1953,27 +2190,11 @@ fn render_snapshot(
     engine: Arc<AppEngine>,
     rt: tokio::runtime::Handle,
 ) {
-    // Footer status
-    if snap.paired_online_count > 0 {
-        refs.footer_dot.remove_css_class("tray-dot-muted");
-        refs.footer_dot.add_css_class("tray-dot-online");
-        refs.footer_label.set_text(&format!(
-            "{} · {} online",
-            snap.self_name, snap.paired_online_count
-        ));
-    } else {
-        refs.footer_dot.remove_css_class("tray-dot-online");
-        refs.footer_dot.add_css_class("tray-dot-muted");
-        let ip_part = if !snap.lan_ip.is_empty() {
-            snap.lan_ip.as_str()
-        } else if !snap.tailscale_ip.is_empty() {
-            snap.tailscale_ip.as_str()
-        } else {
-            "Offline"
-        };
-        refs.footer_label
-            .set_text(&format!("{} · {}", snap.self_name, ip_part));
-    }
+    // Footer Everyone (10m) state
+    update_guest_footer_label(&refs.footer_guest_label, snap.guest_mode_expires_at);
+    let guest_on = snap
+        .guest_mode_expires_at
+        .is_some_and(|exp| exp > now_ms());
 
     // Settings & Connect Device Info
     refs.settings_device_val.set_text(&snap.self_name);
@@ -2000,6 +2221,7 @@ fn render_snapshot(
     if *refs.is_dark.borrow() != resolved_dark {
         *refs.is_dark.borrow_mut() = resolved_dark;
         apply_theme_class(&refs.window, resolved_dark);
+        refresh_static_lucide_icons(refs, resolved_dark);
     }
     update_segmented_active(&refs.seg_auto, &refs.seg_dark, &refs.seg_light, snap.dark_theme);
 
@@ -2008,6 +2230,7 @@ fn render_snapshot(
     refs.sw_auto_open.set_active(snap.auto_open_received);
     refs.sw_sort_cat.set_active(snap.sort_by_category);
     refs.sw_autostart.set_active(snap.start_on_login);
+    refs.sw_guest.set_active(guest_on);
     *refs.syncing_switches.borrow_mut() = false;
 
     // Floating Toast
@@ -2085,6 +2308,56 @@ fn render_snapshot(
         refs.pair_box.set_visible(false);
     }
 
+    // Inline Guest Request Banner
+    clear_children(&refs.guest_box);
+    if let Some(ref pg) = snap.pending_guest {
+        refs.guest_box.set_visible(true);
+        let title = gtk4::Label::new(Some(&format!(
+            "{} wants to send {}",
+            pg.from_name, pg.file_name
+        )));
+        title.add_css_class("tray-row-title");
+        title.set_halign(gtk4::Align::Start);
+        title.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+        let sub = gtk4::Label::new(Some(&format_bytes(pg.file_size)));
+        sub.add_css_class("tray-row-meta");
+        sub.set_halign(gtk4::Align::Start);
+        refs.guest_box.append(&title);
+        refs.guest_box.append(&sub);
+
+        let btns = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .halign(gtk4::Align::End)
+            .build();
+        let btn_dec = gtk4::Button::with_label("Decline");
+        btn_dec.add_css_class("tray-pill-btn");
+        let btn_acc = gtk4::Button::with_label("Accept");
+        btn_acc.add_css_class("tray-pill-btn");
+        btn_acc.add_css_class("is-primary");
+        let rid1 = pg.request_id.clone();
+        let rid2 = pg.request_id.clone();
+        let eng1 = engine.clone();
+        let rt1 = rt.clone();
+        btn_acc.connect_clicked(move |_| {
+            let eng = eng1.clone();
+            let rid = rid1.clone();
+            rt1.spawn(async move { eng.resolve_guest_request(&rid, true).await });
+        });
+        let eng2 = engine.clone();
+        let rt2 = rt.clone();
+        btn_dec.connect_clicked(move |_| {
+            let eng = eng2.clone();
+            let rid = rid2.clone();
+            rt2.spawn(async move { eng.resolve_guest_request(&rid, false).await });
+        });
+        btns.append(&btn_dec);
+        btns.append(&btn_acc);
+        refs.guest_box.append(&btns);
+    } else {
+        refs.guest_box.set_visible(false);
+    }
+
     // Inline Active Transfer Banner
     clear_children(&refs.transfer_box);
     if let Some(ref tr) = snap.active_transfer {
@@ -2139,6 +2412,7 @@ fn render_snapshot(
         *refs.selected_device_id.borrow_mut() = fallback_id;
     }
     let selected_id = refs.selected_device_id.borrow().clone();
+    let kbd_highlight = *refs.keyboard_nav_active.borrow();
 
     // Update Quick Action target label
     let qa_target = selected_device(refs, snap)
@@ -2180,22 +2454,24 @@ fn render_snapshot(
         refs.devices_box.append(&empty);
     } else {
         for dev in paired_online {
-            let is_sel = selected_id.as_deref() == Some(&dev.record.device_id);
+            let is_sel = kbd_highlight && selected_id.as_deref() == Some(&dev.record.device_id);
             let is_portal = snap.active_target_id.as_deref() == Some(&dev.record.device_id);
             refs.devices_box.append(&build_paired_online_row(
                 dev,
                 is_sel,
                 is_portal,
+                resolved_dark,
                 refs,
                 engine.clone(),
                 rt.clone(),
             ));
         }
         for dev in paired_offline {
-            let is_sel = selected_id.as_deref() == Some(&dev.record.device_id);
+            let is_sel = kbd_highlight && selected_id.as_deref() == Some(&dev.record.device_id);
             refs.devices_box.append(&build_paired_offline_row(
                 dev,
                 is_sel,
+                resolved_dark,
                 refs,
                 engine.clone(),
                 rt.clone(),
@@ -2211,10 +2487,11 @@ fn render_snapshot(
         refs.nearby_hdr.set_visible(true);
         refs.nearby_box.set_visible(true);
         for dev in nearby_online {
-            let is_sel = selected_id.as_deref() == Some(&dev.record.device_id);
+            let is_sel = kbd_highlight && selected_id.as_deref() == Some(&dev.record.device_id);
             refs.nearby_box.append(&build_nearby_row(
                 dev,
                 is_sel,
+                resolved_dark,
                 refs,
                 engine.clone(),
                 rt.clone(),
@@ -2246,13 +2523,11 @@ fn render_snapshot(
             glyph.set_valign(gtk4::Align::Center);
             glyph.set_halign(gtk4::Align::Center);
             let icon_name = match item.kind {
-                TransferKind::Clipboard => "edit-paste-symbolic",
-                TransferKind::Image => "image-x-generic-symbolic",
-                _ => "text-x-generic-symbolic",
+                TransferKind::Clipboard => "clipboard",
+                TransferKind::Image => "image",
+                _ => "file",
             };
-            let g_img = gtk4::Image::from_icon_name(icon_name);
-            g_img.set_pixel_size(15);
-            g_img.set_valign(gtk4::Align::Center);
+            let g_img = make_lucide_icon(icon_name, 15, icon_color(resolved_dark));
             g_img.set_halign(gtk4::Align::Center);
             g_img.set_vexpand(true);
             glyph.append(&g_img);
@@ -2301,7 +2576,8 @@ fn render_snapshot(
                 });
                 acts.append(&btn_open);
 
-                let btn_dir = make_icon_btn("folder-symbolic", "Show in Folder", true);
+                let (btn_dir, _) =
+                    make_lucide_icon_btn("folder", 14, "Show in Folder", true, resolved_dark);
                 let sp_c2 = sp.clone();
                 let drop_c = snap.drop_dir.clone();
                 btn_dir.connect_clicked(move |_| {
@@ -2311,7 +2587,8 @@ fn render_snapshot(
             }
             if item.kind == TransferKind::Clipboard {
                 if let Some(ref txt) = item.text_preview {
-                    let btn_cp = make_icon_btn("edit-copy-symbolic", "Copy text", true);
+                    let (btn_cp, _) =
+                        make_lucide_icon_btn("copy", 14, "Copy text", true, resolved_dark);
                     let t = txt.clone();
                     let eng2 = engine.clone();
                     let rt2 = rt.clone();

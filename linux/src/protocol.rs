@@ -15,6 +15,7 @@ pub mod paths {
     pub const PAIR_REQUEST: &str = "/pair/request";
     pub const PAIR_RESPOND: &str = "/pair/respond";
     pub const PAIR_UNPAIR: &str = "/pair/unpair";
+    pub const GUEST_REQUEST: &str = "/guest/request";
 }
 
 pub mod headers {
@@ -129,6 +130,10 @@ pub struct DiscoveryBeacon {
     #[serde(default = "default_accent")]
     pub accent_color: String,
     pub ts: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_expires_in_sec: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +149,10 @@ pub struct HealthResponse {
     pub lan_ip: String,
     #[serde(default)]
     pub tailscale_ip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_expires_in_sec: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,6 +311,45 @@ pub struct BatchCancelPayload {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestRequestPayload {
+    pub transfer_id: String,
+    pub from_device_id: String,
+    #[serde(default)]
+    pub from_name: String,
+    #[serde(default)]
+    pub from_platform: Option<String>,
+    pub file_name: String,
+    pub file_size: u64,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestRequestResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guest_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct PendingGuestRequest {
+    pub request_id: String,
+    pub transfer_id: String,
+    pub from_device_id: String,
+    pub from_name: String,
+    pub file_name: String,
+    pub file_size: u64,
+    pub created_at: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +366,8 @@ mod tests {
             http_port: PORT_DESKTOP,
             accent_color: "#0A59F7".into(),
             ts: 1700000000000,
+            guest_mode: None,
+            guest_expires_in_sec: None,
         };
         let v = serde_json::to_value(&b).unwrap();
         assert_eq!(v["type"], "vela_beacon");

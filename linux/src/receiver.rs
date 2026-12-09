@@ -22,11 +22,11 @@ use crate::config::{
     unique_file_path,
 };
 use crate::protocol::{
-    headers, paths, BatchAnnouncePayload, BatchCancelPayload, HealthResponse,
-    PairRequestPayload, PairRespondPayload, PeerClipboardRequest, PeerClipboardResponse,
-    TransferVia, UploadResponse,
+    headers, paths, BatchAnnouncePayload, BatchCancelPayload, GuestRequestPayload,
+    GuestRequestResponse, HealthResponse, PairRequestPayload, PairRespondPayload,
+    PeerClipboardRequest, PeerClipboardResponse, PendingGuestRequest, TransferVia, UploadResponse,
 };
-use crate::state::AppEngine;
+use crate::state::{now_ms, AppEngine};
 
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 
@@ -36,6 +36,7 @@ pub async fn run_receiver(engine: Arc<AppEngine>, port: u16) {
         .route(paths::PAIR_REQUEST, post(handle_pair_request))
         .route(paths::PAIR_RESPOND, post(handle_pair_respond))
         .route(paths::PAIR_UNPAIR, post(handle_pair_unpair))
+        .route(paths::GUEST_REQUEST, post(handle_guest_request))
         .route(paths::BATCH_ANNOUNCE, post(handle_batch_announce))
         .route(paths::BATCH_CANCEL, post(handle_batch_cancel))
         .route(paths::PEER_UPLOAD, post(handle_upload))
@@ -115,6 +116,9 @@ async fn check_peer_auth(engine: &AppEngine, sender_id: &str, token: &str) -> bo
             }
         }
     }
+    if engine.verify_guest_token(token).await {
+        return true;
+    }
     let cfg_token = engine.config_token().await;
     !cfg_token.is_empty() && safe_compare(token, &cfg_token)
 }
@@ -136,6 +140,7 @@ async fn handle_health(State(engine): State<Arc<AppEngine>>) -> Json<HealthRespo
     } else {
         String::new()
     };
+    let (guest_active, guest_rem) = engine.guest_mode_status().await;
     Json(HealthResponse {
         ok: true,
         service: "vela-desktop".to_string(),
@@ -143,7 +148,88 @@ async fn handle_health(State(engine): State<Arc<AppEngine>>) -> Json<HealthRespo
         name: info.name,
         lan_ip,
         tailscale_ip,
+        guest_mode: if guest_active { Some(true) } else { None },
+        guest_expires_in_sec: guest_rem,
     })
+}
+
+async fn handle_guest_request(
+    State(engine): State<Arc<AppEngine>>,
+    Json(payload): Json<GuestRequestPayload>,
+) -> impl IntoResponse {
+    let (guest_active, _) = engine.guest_mode_status().await;
+    if !guest_active {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(GuestRequestResponse {
+                ok: false,
+                accepted: Some(false),
+                guest_token: None,
+                error: Some("guest_mode_off".to_string()),
+            }),
+        );
+    }
+
+    let transfer_id = payload.transfer_id.trim().to_string();
+    let from_device_id = payload.from_device_id.trim().to_string();
+    let from_name: String = if payload.from_name.trim().is_empty() {
+        from_device_id.clone()
+    } else {
+        payload.from_name.trim().chars().take(48).collect()
+    };
+    let file_name: String = payload.file_name.trim().chars().take(180).collect();
+    if transfer_id.is_empty() || from_device_id.is_empty() || file_name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(GuestRequestResponse {
+                ok: false,
+                accepted: Some(false),
+                guest_token: None,
+                error: Some("Missing guest request fields".to_string()),
+            }),
+        );
+    }
+
+    let request_id = Uuid::new_v4().to_string();
+    let req = PendingGuestRequest {
+        request_id: request_id.clone(),
+        transfer_id,
+        from_device_id,
+        from_name,
+        file_name,
+        file_size: payload.file_size,
+        created_at: now_ms(),
+    };
+    let rx = engine.request_guest_approval(req).await;
+    let accepted = tokio::time::timeout(std::time::Duration::from_secs(60), rx)
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or(false);
+
+    if !accepted {
+        engine.resolve_guest_request(&request_id, false).await;
+        return (
+            StatusCode::OK,
+            Json(GuestRequestResponse {
+                ok: true,
+                accepted: Some(false),
+                guest_token: None,
+                error: None,
+            }),
+        );
+    }
+
+    let token = engine.issue_guest_token().await;
+    (
+        StatusCode::OK,
+        Json(GuestRequestResponse {
+            ok: true,
+            accepted: Some(true),
+            guest_token: Some(token),
+            error: None,
+        }),
+    )
 }
 
 async fn handle_pair_request(

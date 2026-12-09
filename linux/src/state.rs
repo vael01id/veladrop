@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notify_rust::Notification;
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, watch, RwLock};
+use tokio::sync::{mpsc, oneshot, watch, RwLock};
 
 use crate::config::{
     apply_autostart, detect_local_ips, is_genuine_lan_ip, is_tailscale_ip, load_config,
@@ -14,9 +14,11 @@ use crate::config::{
 use crate::protocol::{
     BatchAnnouncePayload, BatchCancelPayload, DeviceKind, DeviceRecord, DiscoveryBeacon,
     HealthResponse, PairDirection, PairRequestPayload, PairRespondPayload, PairedDeviceRecord,
-    PeerRoute, PendingPairRequest, TransferKind, TransferVia,
+    PeerRoute, PendingGuestRequest, PendingPairRequest, TransferKind, TransferVia,
 };
 use crate::sender;
+
+pub const GUEST_MODE_DURATION_MS: u64 = 10 * 60 * 1000;
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -84,6 +86,8 @@ pub struct UiSnapshot {
     pub dark_theme: Option<bool>,
     pub notice: Option<String>,
     pub paired_online_count: usize,
+    pub guest_mode_expires_at: Option<u64>,
+    pub pending_guest: Option<PendingGuestRequest>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +133,11 @@ struct EngineInner {
     last_incoming_clip_at: Option<Instant>,
     recent_image_hashes: HashMap<String, Instant>,
     notice: Option<(String, Instant)>,
+    guest_mode_expires_at: Option<u64>,
+    guest_gen: u64,
+    pending_guest: Option<PendingGuestRequest>,
+    pending_guest_tx: Option<oneshot::Sender<bool>>,
+    guest_tokens: HashMap<String, Instant>,
 }
 
 pub struct AppEngine {
@@ -164,6 +173,11 @@ impl AppEngine {
                 last_incoming_clip_at: None,
                 recent_image_hashes: HashMap::new(),
                 notice: None,
+                guest_mode_expires_at: None,
+                guest_gen: 0,
+                pending_guest: None,
+                pending_guest_tx: None,
+                guest_tokens: HashMap::new(),
             }),
             ui_tx,
             scan_tx: RwLock::new(None),
@@ -263,6 +277,10 @@ impl AppEngine {
         if !ts.is_empty() {
             inner.config.tailscale_ip = ts;
         }
+        let (guest_active, guest_rem) = guest_status_from(inner.guest_mode_expires_at);
+        if !guest_active && inner.guest_mode_expires_at.is_some() {
+            inner.guest_mode_expires_at = None;
+        }
         DiscoveryBeacon {
             msg_type: msg_type.to_string(),
             device_id: inner.config.stored.device_id.clone(),
@@ -273,7 +291,120 @@ impl AppEngine {
             http_port: inner.config.stored.http_port,
             accent_color: inner.config.stored.accent_color.clone(),
             ts: now_ms(),
+            guest_mode: if guest_active { Some(true) } else { None },
+            guest_expires_in_sec: guest_rem,
         }
+    }
+
+    pub async fn set_guest_mode(self: &Arc<Self>, enabled: bool) {
+        let gen = {
+            let mut inner = self.inner.write().await;
+            inner.guest_gen = inner.guest_gen.wrapping_add(1);
+            if enabled {
+                inner.guest_mode_expires_at = Some(now_ms() + GUEST_MODE_DURATION_MS);
+            } else {
+                inner.guest_mode_expires_at = None;
+                inner.pending_guest = None;
+                if let Some(tx) = inner.pending_guest_tx.take() {
+                    let _ = tx.send(false);
+                }
+            }
+            inner.guest_gen
+        };
+        if enabled {
+            let eng = Arc::clone(self);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(GUEST_MODE_DURATION_MS)).await;
+                let should_clear = {
+                    let mut inner = eng.inner.write().await;
+                    if inner.guest_gen == gen && inner.guest_mode_expires_at.is_some() {
+                        inner.guest_mode_expires_at = None;
+                        inner.pending_guest = None;
+                        if let Some(tx) = inner.pending_guest_tx.take() {
+                            let _ = tx.send(false);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_clear {
+                    eng.emit_snapshot().await;
+                }
+            });
+            self.flash_notice("Everyone can send for 10m").await;
+        } else {
+            self.flash_notice("Everyone mode turned off").await;
+        }
+        if let Some(tx) = self.scan_tx.read().await.clone() {
+            let _ = tx.send(()).await;
+        }
+        self.emit_snapshot().await;
+    }
+
+    pub async fn guest_mode_status(&self) -> (bool, Option<u64>) {
+        let mut inner = self.inner.write().await;
+        let (active, rem) = guest_status_from(inner.guest_mode_expires_at);
+        if !active && inner.guest_mode_expires_at.is_some() {
+            inner.guest_mode_expires_at = None;
+        }
+        (active, rem)
+    }
+
+    pub async fn request_guest_approval(
+        &self,
+        req: PendingGuestRequest,
+    ) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel::<bool>();
+        let title = format!("Incoming file from {}", req.from_name);
+        let body = req.file_name.clone();
+        {
+            let mut inner = self.inner.write().await;
+            if let Some(old_tx) = inner.pending_guest_tx.take() {
+                let _ = old_tx.send(false);
+            }
+            inner.pending_guest = Some(req);
+            inner.pending_guest_tx = Some(tx);
+        }
+        self.send_desktop_notification(&title, &body);
+        let _ = self.ui_tx.send(UiEvent::ShowWindow).await;
+        self.emit_snapshot().await;
+        rx
+    }
+
+    pub async fn resolve_guest_request(&self, request_id: &str, accepted: bool) {
+        let mut inner = self.inner.write().await;
+        let matches = inner
+            .pending_guest
+            .as_ref()
+            .is_some_and(|p| p.request_id == request_id);
+        if !matches {
+            return;
+        }
+        inner.pending_guest = None;
+        if let Some(tx) = inner.pending_guest_tx.take() {
+            let _ = tx.send(accepted);
+        }
+        drop(inner);
+        self.emit_snapshot().await;
+    }
+
+    pub async fn issue_guest_token(&self) -> String {
+        let token = uuid::Uuid::new_v4().to_string();
+        let mut inner = self.inner.write().await;
+        inner
+            .guest_tokens
+            .retain(|_, ts| ts.elapsed() < Duration::from_secs(300));
+        inner.guest_tokens.insert(token.clone(), Instant::now());
+        token
+    }
+
+    pub async fn verify_guest_token(&self, token: &str) -> bool {
+        let mut inner = self.inner.write().await;
+        inner
+            .guest_tokens
+            .retain(|_, ts| ts.elapsed() < Duration::from_secs(300));
+        inner.guest_tokens.contains_key(token)
     }
 
     pub async fn known_discovered_ips(&self) -> Vec<String> {
@@ -1078,6 +1209,11 @@ impl AppEngine {
             .filter(|(_, ts)| ts.elapsed() < Duration::from_secs(3))
             .map(|(s, _)| s.clone());
 
+        let (guest_active, _) = guest_status_from(inner.guest_mode_expires_at);
+        if !guest_active && inner.guest_mode_expires_at.is_some() {
+            inner.guest_mode_expires_at = None;
+        }
+
         UiSnapshot {
             self_name: inner.config.stored.name.clone(),
             lan_ip: inner.config.lan_ip.clone(),
@@ -1096,11 +1232,25 @@ impl AppEngine {
             dark_theme: inner.config.stored.dark_theme,
             notice,
             paired_online_count,
+            guest_mode_expires_at: inner.guest_mode_expires_at,
+            pending_guest: inner.pending_guest.clone(),
         }
     }
 
     pub async fn emit_snapshot(&self) {
         let snap = self.build_snapshot().await;
         let _ = self.ui_tx.send(UiEvent::StateUpdated(snap)).await;
+    }
+}
+
+fn guest_status_from(expires_at: Option<u64>) -> (bool, Option<u64>) {
+    let Some(exp) = expires_at else {
+        return (false, None);
+    };
+    let now = now_ms();
+    if exp > now {
+        (true, Some((exp - now).div_ceil(1000)))
+    } else {
+        (false, None)
     }
 }
