@@ -1147,7 +1147,6 @@ impl VelaCore {
         if let Some((ov, _)) = self.ensure_overlay_window() {
             let mon = win32_native::primary_monitor_bounds();
             let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
-            let _ = ov.set_ignore_cursor_events(false);
             if let Some(hwnd) = window_hwnd(&ov) {
                 win32_native::show_overlay_noactivate(
                     hwnd,
@@ -1347,7 +1346,6 @@ impl VelaCore {
             if let Some((ov, _)) = self.ensure_overlay_window() {
                 let mon = win32_native::primary_monitor_bounds();
                 let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
-                let _ = ov.set_ignore_cursor_events(false);
                 if let Some(hwnd) = window_hwnd(&ov) {
                     win32_native::show_overlay_noactivate(
                         hwnd,
@@ -1401,7 +1399,6 @@ impl VelaCore {
             self.state.write().unwrap().last_overlay_clickable = false;
             if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 if let Some(ov) = app.get_webview_window("overlay") {
-                    let _ = ov.set_ignore_cursor_events(true);
                     if let Some(hwnd) = window_hwnd(&ov) {
                         win32_native::hide_overlay_click_through(hwnd);
                     }
@@ -1501,7 +1498,10 @@ impl VelaCore {
                     let live_ct = win32_native::is_overlay_click_through(hwnd);
                     if inside != prev_click || live_ct != !inside {
                         self.state.write().unwrap().last_overlay_clickable = inside;
-                        let _ = ov.set_ignore_cursor_events(!inside);
+                        // Note: Do NOT call ov.set_ignore_cursor_events() on Windows!
+                        // Overlay is shown via Win32 SW_SHOWNOACTIVATE while tao's cached
+                        // WindowFlags::VISIBLE stays false, so tao's apply_diff strips
+                        // WS_VISIBLE and hides the entire overlay window on first hover.
                         win32_native::set_overlay_interactive_hover(hwnd, inside);
                     }
                 }

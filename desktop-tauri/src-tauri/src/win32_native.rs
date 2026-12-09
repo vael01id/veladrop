@@ -1978,8 +1978,8 @@ mod tests {
         use windows::core::w;
         use windows::Win32::Foundation::{HINSTANCE, HWND};
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+            CreateWindowExW, DestroyWindow, GetWindowLongPtrW, IsWindowVisible, GWL_EXSTYLE,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
         };
 
         assert!(is_overlay_click_through(0));
@@ -2004,8 +2004,13 @@ mod tests {
 
             assert!(is_overlay_click_through(raw));
 
-            // Enter interactive hover -> strips BOTH WS_EX_TRANSPARENT and WS_EX_NOACTIVATE
+            // Show overlay without activation -> WS_VISIBLE must be ON and survive hover transitions
+            show_overlay_noactivate(raw, 0, 0, 10, 10, false, true);
+            assert!(IsWindowVisible(hwnd).as_bool());
+
+            // Enter interactive hover -> strips BOTH WS_EX_TRANSPARENT and WS_EX_NOACTIVATE, keeps WS_VISIBLE
             set_overlay_interactive_hover(raw, true);
+            assert!(IsWindowVisible(hwnd).as_bool());
             assert!(!is_overlay_click_through(raw));
             let ex_hover = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             assert_eq!(ex_hover & (WS_EX_TRANSPARENT.0 as isize), 0);
@@ -2013,29 +2018,33 @@ mod tests {
             assert_ne!(ex_hover & (WS_EX_LAYERED.0 as isize), 0);
             assert_ne!(ex_hover & (WS_EX_TOOLWINDOW.0 as isize), 0);
 
-            // Non-portal sync update while already hovered must preserve interactive hover
+            // Non-portal sync update while already hovered must preserve interactive hover + WS_VISIBLE
             show_overlay_noactivate(raw, 0, 0, 10, 10, false, false);
+            assert!(IsWindowVisible(hwnd).as_bool());
             assert!(!is_overlay_click_through(raw));
             let ex_after_sync = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             assert_eq!(ex_after_sync & (WS_EX_TRANSPARENT.0 as isize), 0);
             assert_eq!(ex_after_sync & (WS_EX_NOACTIVATE.0 as isize), 0);
 
-            // Portal drag mode (screen_saver_top = true) must always enforce WS_EX_NOACTIVATE
+            // Portal drag mode (screen_saver_top = true) must always enforce WS_EX_NOACTIVATE + WS_VISIBLE
             show_overlay_noactivate(raw, 0, 0, 10, 10, true, false);
+            assert!(IsWindowVisible(hwnd).as_bool());
             assert!(!is_overlay_click_through(raw));
             let ex_portal = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             assert_ne!(ex_portal & (WS_EX_NOACTIVATE.0 as isize), 0);
 
-            // Leave interactive hover -> restores BOTH WS_EX_TRANSPARENT and WS_EX_NOACTIVATE
+            // Leave interactive hover -> restores BOTH WS_EX_TRANSPARENT and WS_EX_NOACTIVATE, keeps WS_VISIBLE
             set_overlay_interactive_hover(raw, false);
+            assert!(IsWindowVisible(hwnd).as_bool());
             assert!(is_overlay_click_through(raw));
             let ex_leave = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             assert_ne!(ex_leave & (WS_EX_TRANSPARENT.0 as isize), 0);
             assert_ne!(ex_leave & (WS_EX_NOACTIVATE.0 as isize), 0);
 
-            // Hide restores click-through + NOACTIVATE unconditionally
+            // Hide restores click-through + NOACTIVATE and hides window unconditionally
             set_overlay_interactive_hover(raw, true);
             hide_overlay_click_through(raw);
+            assert!(!IsWindowVisible(hwnd).as_bool());
             assert!(is_overlay_click_through(raw));
             let ex_hidden = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             assert_ne!(ex_hidden & (WS_EX_TRANSPARENT.0 as isize), 0);
