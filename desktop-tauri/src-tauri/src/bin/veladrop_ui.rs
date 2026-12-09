@@ -2,6 +2,11 @@
 //! Spawned by the headless `veladrop` daemon only when Popover or Overlay is needed,
 //! and exits automatically after 6s of idle so WebKitGTK/Mesa RAM drops to 0 MB.
 
+#[cfg(all(not(debug_assertions), not(feature = "custom-protocol")))]
+compile_error!(
+    "Release builds of veladrop-ui must enable --features custom-protocol so desktop-tauri/dist assets are embedded"
+);
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;

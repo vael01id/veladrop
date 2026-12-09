@@ -12,6 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = ["tauri-ui"]
+custom-protocol = ["tauri/custom-protocol"]
 tauri-ui = [
   "dep:tauri",
   "dep:tauri-build",

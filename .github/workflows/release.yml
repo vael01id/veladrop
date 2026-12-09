@@ -198,7 +198,7 @@ jobs:
         run: |
           cargo test --no-default-features --features linux-daemon
           cargo build --release --no-default-features --features linux-daemon --bin veladrop
-          cargo build --release --bin veladrop-ui
+          cargo build --release --features custom-protocol --bin veladrop-ui
       - name: Package tar.gz, .pkg.tar.zst, .deb, .rpm, and AppImage
         run: |
           VER=$(grep -m1 '^version = ' desktop-tauri/src-tauri/Cargo.toml | cut -d'"' -f2)
