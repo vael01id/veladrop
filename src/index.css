@@ -14,20 +14,6 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-.hero-ring-arc {
-  border-radius: 9999px;
-  mask: radial-gradient(
-    farthest-side,
-    transparent calc(100% - 2px),
-    black calc(100% - 1px)
-  );
-  -webkit-mask: radial-gradient(
-    farthest-side,
-    transparent calc(100% - 2px),
-    black calc(100% - 1px)
-  );
-}
-
 .hero-cursor-sheen {
   background: radial-gradient(
     460px circle at var(--mx, 50%) var(--my, 50%),
@@ -38,7 +24,7 @@ body {
   mix-blend-mode: screen;
 }
 
-@keyframes ring-spin {
+@keyframes o-ring-orbit {
   from {
     transform: rotate(0deg);
   }
@@ -47,12 +33,24 @@ body {
   }
 }
 
-.animate-ring-spin-slow {
-  animation: ring-spin 28s linear infinite;
+.animate-o-ring-orbit {
+  animation: o-ring-orbit 16s linear infinite;
 }
 
-.animate-ring-spin-reverse {
-  animation: ring-spin 42s linear infinite reverse;
+@keyframes o-ring-breathe {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: scale(0.985);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.02);
+  }
+}
+
+.animate-o-ring-breathe {
+  animation: o-ring-breathe 6s ease-in-out infinite;
 }
 
 .showcase-wallpaper {

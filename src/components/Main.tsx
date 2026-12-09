@@ -8,88 +8,8 @@ interface MainProps {
   screenshotSrc?: string
 }
 
-interface RingSpec {
-  id: string
-  size: number
-  opacity: number
-  layer: 'back' | 'front'
-  borderColor: string
-  background: string
-  shadow: string
-  arcClass?: string
-  arcGradient?: string
-}
-
 const EASE_OUT_EXPO = [0.16, 1, 0.3, 1] as const
-
-const RINGS: RingSpec[] = [
-  {
-    id: 'ring-1',
-    size: 280,
-    opacity: 0.9,
-    layer: 'front',
-    borderColor: 'rgba(125, 211, 252, 0.36)',
-    background:
-      'radial-gradient(circle, rgba(56, 189, 248, 0.14) 0%, rgba(37, 99, 235, 0.06) 60%, transparent 78%)',
-    shadow:
-      '0 0 42px rgba(56, 189, 248, 0.22), inset 0 0 24px rgba(96, 165, 250, 0.14)',
-  },
-  {
-    id: 'ring-2',
-    size: 410,
-    opacity: 0.88,
-    layer: 'back',
-    borderColor: 'rgba(96, 165, 250, 0.3)',
-    background:
-      'radial-gradient(circle, transparent 58%, rgba(59, 130, 246, 0.08) 100%)',
-    shadow:
-      '0 0 54px rgba(59, 130, 246, 0.18), inset 0 0 30px rgba(59, 130, 246, 0.1)',
-    arcClass: 'animate-ring-spin-slow',
-    arcGradient:
-      'conic-gradient(from 0deg, transparent 0deg, rgba(125, 211, 252, 0.92) 48deg, rgba(59, 130, 246, 0.28) 96deg, transparent 155deg)',
-  },
-  {
-    id: 'ring-3',
-    size: 550,
-    opacity: 0.82,
-    layer: 'front',
-    borderColor: 'rgba(59, 130, 246, 0.26)',
-    background:
-      'radial-gradient(circle, transparent 66%, rgba(37, 99, 235, 0.06) 100%)',
-    shadow:
-      '0 0 60px rgba(37, 99, 235, 0.16), inset 0 0 24px rgba(96, 165, 250, 0.08)',
-  },
-  {
-    id: 'ring-4',
-    size: 700,
-    opacity: 0.74,
-    layer: 'back',
-    borderColor: 'rgba(96, 165, 250, 0.2)',
-    background: 'transparent',
-    shadow: '0 0 64px rgba(37, 99, 235, 0.12)',
-    arcClass: 'animate-ring-spin-reverse',
-    arcGradient:
-      'conic-gradient(from 160deg, transparent 0deg, rgba(96, 165, 250, 0.8) 54deg, rgba(56, 189, 248, 0.2) 105deg, transparent 168deg)',
-  },
-  {
-    id: 'ring-5',
-    size: 860,
-    opacity: 0.58,
-    layer: 'front',
-    borderColor: 'rgba(59, 130, 246, 0.15)',
-    background: 'transparent',
-    shadow: '0 0 70px rgba(37, 99, 235, 0.08)',
-  },
-  {
-    id: 'ring-6',
-    size: 1040,
-    opacity: 0.4,
-    layer: 'back',
-    borderColor: 'rgba(56, 189, 248, 0.1)',
-    background: 'transparent',
-    shadow: 'none',
-  },
-]
+const EASE_DAWN_SWEEP = [0.22, 1, 0.36, 1] as const
 
 export function Main({ screenshotSrc }: MainProps) {
   const heroRef = useRef<HTMLDivElement>(null)
@@ -99,10 +19,8 @@ export function Main({ screenshotSrc }: MainProps) {
   const springX = useSpring(rawX, { stiffness: 120, damping: 24 })
   const springY = useSpring(rawY, { stiffness: 120, damping: 24 })
 
-  const frontX = useTransform(springX, [-0.5, 0.5], [-18, 18])
-  const frontY = useTransform(springY, [-0.5, 0.5], [-18, 18])
-  const backX = useTransform(springX, [-0.5, 0.5], [8, -8])
-  const backY = useTransform(springY, [-0.5, 0.5], [8, -8])
+  const ringX = useTransform(springX, [-0.5, 0.5], [-14, 14])
+  const ringY = useTransform(springY, [-0.5, 0.5], [-14, 14])
 
   const handleMouseMove = (event: MouseEvent<HTMLDivElement>) => {
     const el = heroRef.current
@@ -123,7 +41,7 @@ export function Main({ screenshotSrc }: MainProps) {
 
   return (
     <section id="main" className="relative overflow-hidden bg-[#06080f]">
-      {/* Full-viewport hero with concentric glowing blue rings */}
+      {/* Full-viewport hero with luminous blue "O" ring animation */}
       <div
         ref={heroRef}
         onMouseMove={handleMouseMove}
@@ -134,56 +52,216 @@ export function Main({ screenshotSrc }: MainProps) {
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
         >
-          {/* Ambient central electric blue bloom */}
+          {/* Ambient Outer Blue Corona Halo */}
           <motion.div
-            initial={{ opacity: 0, scale: 0.8 }}
+            initial={{ opacity: 0, scale: 0.85 }}
             animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 1.1, delay: 0.4, ease: EASE_OUT_EXPO }}
-            className="absolute h-[520px] w-[520px] rounded-full bg-[radial-gradient(circle,rgba(59,130,246,0.28)_0%,rgba(37,99,235,0.14)_45%,transparent_72%)] blur-2xl sm:h-[680px] sm:w-[680px]"
+            transition={{ duration: 1.2, delay: 0.55, ease: EASE_DAWN_SWEEP }}
+            className="animate-o-ring-breathe absolute h-[460px] w-[460px] rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.32)_0%,rgba(14,165,233,0.14)_46%,transparent_72%)] blur-3xl sm:h-[680px] sm:w-[680px] lg:h-[800px] lg:w-[800px]"
           />
 
-          {/* Concentric glowing blue rings */}
-          {RINGS.map((ring, index) => {
-            const isFront = ring.layer === 'front'
-            return (
-              <motion.div
-                key={ring.id}
-                style={{
-                  x: isFront ? frontX : backX,
-                  y: isFront ? frontY : backY,
-                  width: ring.size,
-                  height: ring.size,
-                }}
-                className="absolute flex items-center justify-center"
-              >
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.68 }}
-                  animate={{ opacity: ring.opacity, scale: 1 }}
-                  transition={{
-                    duration: 0.95,
-                    delay: 0.44 + index * 0.075,
-                    ease: EASE_OUT_EXPO,
-                  }}
-                  style={{
-                    borderColor: ring.borderColor,
-                    background: ring.background,
-                    boxShadow: ring.shadow,
-                  }}
-                  className="relative h-full w-full rounded-full border"
+          {/* Monumental Luminous Blue "O" Ring */}
+          <motion.div
+            style={{ x: ringX, y: ringY }}
+            initial={{ scale: 0.84, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            transition={{ duration: 1.35, ease: EASE_DAWN_SWEEP }}
+            className="relative flex h-[340px] w-[340px] items-center justify-center sm:h-[520px] sm:w-[520px] lg:h-[650px] lg:w-[650px]"
+          >
+            {/* Dawn Ignition Spark at 12 o'clock on the rim */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.2 }}
+              animate={{
+                opacity: [0, 1, 0.55, 0],
+                scale: [0.2, 1.35, 1, 0.7],
+              }}
+              transition={{
+                duration: 1.35,
+                times: [0, 0.22, 0.65, 1],
+                ease: 'easeOut',
+              }}
+              className="absolute top-[13.3%] left-1/2 z-10 h-16 w-16 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,#ffffff_0%,#7dd3fc_36%,rgba(59,130,246,0.4)_65%,transparent_100%)] blur-md"
+            />
+
+            {/* Multi-layered Volumetric SVG "O" Ring */}
+            <svg
+              viewBox="0 0 600 600"
+              overflow="visible"
+              className="h-full w-full -rotate-90 overflow-visible"
+            >
+              <defs>
+                <filter
+                  id="o-blur-wide"
+                  x="-40%"
+                  y="-40%"
+                  width="180%"
+                  height="180%"
                 >
-                  {ring.arcClass && ring.arcGradient && (
-                    <motion.div
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: 0.9, delay: 0.75 }}
-                      style={{ background: ring.arcGradient }}
-                      className={`hero-ring-arc ${ring.arcClass} pointer-events-none absolute inset-[-1px]`}
-                    />
-                  )}
-                </motion.div>
-              </motion.div>
-            )
-          })}
+                  <feGaussianBlur stdDeviation="22" />
+                </filter>
+                <filter
+                  id="o-blur-mid"
+                  x="-30%"
+                  y="-30%"
+                  width="160%"
+                  height="160%"
+                >
+                  <feGaussianBlur stdDeviation="8" />
+                </filter>
+                <filter
+                  id="o-blur-tight"
+                  x="-20%"
+                  y="-20%"
+                  width="140%"
+                  height="140%"
+                >
+                  <feGaussianBlur stdDeviation="2.5" />
+                </filter>
+
+                <linearGradient
+                  id="o-ring-corona"
+                  x1="0%"
+                  y1="0%"
+                  x2="100%"
+                  y2="100%"
+                >
+                  <stop offset="0%" stopColor="#38bdf8" />
+                  <stop offset="35%" stopColor="#2563eb" />
+                  <stop offset="70%" stopColor="#1e3a8a" />
+                  <stop offset="100%" stopColor="#60a5fa" />
+                </linearGradient>
+
+                <linearGradient
+                  id="o-ring-body"
+                  x1="0%"
+                  y1="0%"
+                  x2="100%"
+                  y2="100%"
+                >
+                  <stop offset="0%" stopColor="#bae6fd" />
+                  <stop offset="35%" stopColor="#3b82f6" />
+                  <stop offset="70%" stopColor="#1d4ed8" />
+                  <stop offset="100%" stopColor="#38bdf8" />
+                </linearGradient>
+
+                <linearGradient
+                  id="o-ring-core"
+                  x1="0%"
+                  y1="0%"
+                  x2="100%"
+                  y2="100%"
+                >
+                  <stop offset="0%" stopColor="#ffffff" />
+                  <stop offset="30%" stopColor="#7dd3fc" />
+                  <stop offset="68%" stopColor="#3b82f6" />
+                  <stop offset="100%" stopColor="#93c5fd" />
+                </linearGradient>
+
+                <linearGradient
+                  id="o-ring-flare"
+                  x1="0%"
+                  y1="0%"
+                  x2="100%"
+                  y2="0%"
+                >
+                  <stop offset="0%" stopColor="#ffffff" stopOpacity="1" />
+                  <stop offset="40%" stopColor="#7dd3fc" stopOpacity="0.9" />
+                  <stop offset="75%" stopColor="#3b82f6" stopOpacity="0.35" />
+                  <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
+                </linearGradient>
+              </defs>
+
+              {/* Layer 1: Wide Blue Volumetric Glow */}
+              <motion.circle
+                cx="300"
+                cy="300"
+                r="220"
+                fill="none"
+                stroke="url(#o-ring-corona)"
+                strokeWidth="44"
+                strokeLinecap="round"
+                filter="url(#o-blur-wide)"
+                initial={{ pathLength: 0, opacity: 0 }}
+                animate={{ pathLength: 1, opacity: 0.85 }}
+                transition={{
+                  pathLength: {
+                    duration: 1.35,
+                    delay: 0.18,
+                    ease: EASE_DAWN_SWEEP,
+                  },
+                  opacity: { duration: 0.6, delay: 0.18 },
+                }}
+              />
+
+              {/* Layer 2: Rich Sculptural Blue Body */}
+              <motion.circle
+                cx="300"
+                cy="300"
+                r="220"
+                fill="none"
+                stroke="url(#o-ring-body)"
+                strokeWidth="18"
+                strokeLinecap="round"
+                filter="url(#o-blur-mid)"
+                initial={{ pathLength: 0, opacity: 0 }}
+                animate={{ pathLength: 1, opacity: 0.95 }}
+                transition={{
+                  pathLength: {
+                    duration: 1.25,
+                    delay: 0.12,
+                    ease: EASE_DAWN_SWEEP,
+                  },
+                  opacity: { duration: 0.5, delay: 0.12 },
+                }}
+              />
+
+              {/* Layer 3: Razor-Sharp Luminous Eclipse Rim */}
+              <motion.circle
+                cx="300"
+                cy="300"
+                r="220"
+                fill="none"
+                stroke="url(#o-ring-core)"
+                strokeWidth="4.5"
+                strokeLinecap="round"
+                filter="url(#o-blur-tight)"
+                initial={{ pathLength: 0, opacity: 0 }}
+                animate={{ pathLength: 1, opacity: 1 }}
+                transition={{
+                  pathLength: {
+                    duration: 1.2,
+                    delay: 0.08,
+                    ease: EASE_DAWN_SWEEP,
+                  },
+                  opacity: { duration: 0.4, delay: 0.08 },
+                }}
+              />
+
+              {/* Layer 4: Orbiting White-Cyan Dawn Crescent Highlight */}
+              <g
+                className="animate-o-ring-orbit"
+                style={{ transformOrigin: '300px 300px' }}
+              >
+                <motion.circle
+                  cx="300"
+                  cy="300"
+                  r="220"
+                  fill="none"
+                  stroke="url(#o-ring-flare)"
+                  strokeWidth="8"
+                  strokeLinecap="round"
+                  strokeDasharray="240 1200"
+                  filter="url(#o-blur-tight)"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 0.95 }}
+                  transition={{ duration: 0.9, delay: 0.95 }}
+                />
+              </g>
+            </svg>
+
+            {/* Dark Eclipse Inner Core for crisp text contrast */}
+            <div className="pointer-events-none absolute h-[62%] w-[62%] rounded-full bg-[radial-gradient(circle,rgba(6,8,15,0.9)_0%,rgba(6,8,15,0.6)_65%,transparent_100%)]" />
+          </motion.div>
 
           {/* Cursor-following blue specular spotlight */}
           <motion.div
@@ -201,9 +279,9 @@ export function Main({ screenshotSrc }: MainProps) {
         {/* Centered Hero Typography & Single Crisp CTA */}
         <div className="relative z-10 mx-auto max-w-3xl text-center">
           <motion.h1
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.55, delay: 0.05, ease: EASE_OUT_EXPO }}
+            initial={{ opacity: 0, y: 14, filter: 'blur(8px)' }}
+            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+            transition={{ duration: 0.7, delay: 0.55, ease: EASE_OUT_EXPO }}
             className="text-5xl font-semibold tracking-[-0.035em] text-white sm:text-6xl lg:text-[72px] lg:leading-[1.06]"
           >
             Kirim file instan
@@ -212,9 +290,9 @@ export function Main({ screenshotSrc }: MainProps) {
           </motion.h1>
 
           <motion.p
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.55, delay: 0.2, ease: EASE_OUT_EXPO }}
+            initial={{ opacity: 0, y: 12, filter: 'blur(6px)' }}
+            animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+            transition={{ duration: 0.65, delay: 0.72, ease: EASE_OUT_EXPO }}
             className="mx-auto mt-5 max-w-lg text-base leading-relaxed text-[#b2bfd4] sm:text-[17px]"
           >
             Transfer dan bagikan file antar perangkat dalam hitungan detik.
@@ -224,7 +302,7 @@ export function Main({ screenshotSrc }: MainProps) {
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.34, ease: EASE_OUT_EXPO }}
+            transition={{ duration: 0.55, delay: 0.86, ease: EASE_OUT_EXPO }}
             className="mt-12 sm:mt-16"
           >
             <motion.a
@@ -241,7 +319,7 @@ export function Main({ screenshotSrc }: MainProps) {
           <motion.p
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.42, ease: EASE_OUT_EXPO }}
+            transition={{ duration: 0.5, delay: 0.96, ease: EASE_OUT_EXPO }}
             className="mt-4 font-mono text-[11px] text-[#76859e]"
           >
             v1.0.0 &nbsp;•&nbsp; Windows, Linux &amp; Android
