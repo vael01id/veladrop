@@ -1,91 +1,121 @@
 /* =========================================================
-   VELA — CELESTIAL OBSIDIAN (DARK) & MOONSTONE PEARL (LIGHT)
+   VELA v2.1.0 — RAYCAST COOL SLATE-OBSIDIAN MONOCHROME
    ========================================================= */
 
 window.vela-window.vela-dark {
-  background: linear-gradient(180deg, #111829 0%, #0b101c 56%, #070b14 100%);
-  color: #f4f7fc;
+  background: #14171e;
+  color: #f5f7fa;
 }
 
 window.vela-window.vela-light {
-  background: linear-gradient(180deg, #f9fbff 0%, #f1f6fd 100%);
-  color: #0e1525;
+  background: #f8f9fb;
+  color: #11141b;
 }
 
 .vela-header {
-  padding: 12px 14px 10px 14px;
-  border-bottom: 1px solid rgba(226, 240, 255, 0.10);
+  padding: 10px 12px 9px 12px;
+  border-bottom: 1px solid #232836;
+  background: #14171e;
 }
 
 .vela-light .vela-header {
-  border-bottom: 1px solid rgba(14, 23, 42, 0.08);
+  border-bottom: 1px solid #e4e7ee;
+  background: #f8f9fb;
 }
 
 .vela-brand-mark {
-  border-radius: 10px;
+  border-radius: 9px;
 }
 
 .vela-title {
-  font-size: 14.5px;
+  font-size: 13.5px;
   font-weight: 700;
+  color: #f5f7fa;
+}
+
+.vela-light .vela-title {
+  color: #11141b;
 }
 
 .vela-subtitle {
   font-size: 11px;
-  color: #9bb0ca;
+  color: #8b95a5;
 }
 
 .vela-light .vela-subtitle {
-  color: #52627a;
+  color: #5b6475;
+}
+
+.tray-search-entry {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: #12151c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #f5f7fa;
+  font-size: 12.5px;
+}
+
+.tray-search-entry:focus {
+  border-color: rgba(245, 247, 250, 0.28);
+}
+
+.vela-light .tray-search-entry {
+  background: #f2f4f8;
+  border: 1px solid rgba(17, 20, 27, 0.09);
+  color: #11141b;
 }
 
 .pop-dot-ready {
   color: #34d399;
-  font-size: 10px;
+  font-size: 9px;
+}
+
+.vela-light .pop-dot-ready {
+  color: #10b981;
 }
 
 .pop-dot-live {
-  color: #93c5fd;
-  font-size: 10px;
+  color: #9aa5b6;
+  font-size: 9px;
 }
 
 .pop-icon-btn {
   min-width: 28px;
   min-height: 28px;
   padding: 0;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(226, 240, 255, 0.12);
-  color: #dce8f8;
-  transition: background 180ms ease, border-color 180ms ease, transform 160ms ease;
+  border-radius: 8px;
+  background: #242a38;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #c7d0df;
+  transition: background 150ms ease, border-color 150ms ease, transform 130ms ease;
 }
 
 .pop-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.13);
-  border-color: rgba(226, 240, 255, 0.24);
+  background: #2c3344;
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .vela-light .pop-icon-btn {
-  background: rgba(14, 23, 42, 0.05);
-  border: 1px solid rgba(14, 23, 42, 0.10);
-  color: #1e2b40;
+  background: #e7ebf3;
+  border: 1px solid rgba(17, 20, 27, 0.09);
+  color: #2c3444;
 }
 
 .vela-light .pop-icon-btn:hover {
-  background: rgba(14, 23, 42, 0.11);
+  background: #dde3ee;
 }
 
 .pop-btn-pearl {
-  min-height: 29px;
-  padding: 0 14px;
+  min-height: 28px;
+  padding: 0 13px;
   border-radius: 999px;
   border: none;
-  background: #f4faff;
-  color: #090d16;
+  background: #f5f7fa;
+  color: #14171e;
   font-size: 12px;
   font-weight: 700;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.34);
-  transition: background 180ms ease, box-shadow 180ms ease, transform 150ms ease;
+  transition: background 150ms ease, transform 130ms ease;
 }
 
 .pop-btn-pearl:hover {
@@ -93,154 +123,161 @@ window.vela-window.vela-light {
 }
 
 .vela-light .pop-btn-pearl {
-  background: #0e172a;
-  color: #f4faff;
-  box-shadow: 0 2px 8px rgba(14, 23, 42, 0.18);
+  background: #11141b;
+  color: #ffffff;
 }
 
 .vela-light .pop-btn-pearl:hover {
-  background: #1e293b;
+  background: #232836;
 }
 
 .pop-btn-quiet {
-  min-height: 29px;
-  padding: 0 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(226, 240, 255, 0.13);
-  color: #dce8f8;
-  font-size: 12px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: #242a38;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #c7d0df;
+  font-size: 11.5px;
   font-weight: 600;
-  transition: background 180ms ease, border-color 180ms ease, transform 150ms ease;
+  transition: background 150ms ease, border-color 150ms ease, transform 130ms ease;
 }
 
 .pop-btn-quiet:hover {
-  background: rgba(255, 255, 255, 0.13);
+  background: #2c3344;
 }
 
 .vela-light .pop-btn-quiet {
-  background: rgba(14, 23, 42, 0.05);
-  border: 1px solid rgba(14, 23, 42, 0.10);
-  color: #1e2b40;
+  background: #e7ebf3;
+  border: 1px solid rgba(17, 20, 27, 0.09);
+  color: #2c3444;
+}
+
+.vela-light .pop-btn-quiet:hover {
+  background: #dde3ee;
 }
 
 .pop-section-label {
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: #6b809c;
+  color: #6e788a;
 }
 
 .vela-light .pop-section-label {
-  color: #73839c;
+  color: #6c7587;
 }
 
 .pop-count {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 1px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(226, 240, 255, 0.10);
-  color: #9bb0ca;
+  background: #242a38;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #8b95a5;
 }
 
 .vela-light .pop-count {
-  background: rgba(14, 23, 42, 0.05);
-  border: 1px solid rgba(14, 23, 42, 0.09);
-  color: #52627a;
+  background: #e7ebf3;
+  border: 1px solid rgba(17, 20, 27, 0.09);
+  color: #5b6475;
 }
 
 .pop-notice {
-  padding: 7px 11px;
-  border-radius: 11px;
-  background: rgba(147, 197, 253, 0.12);
-  border: 1px solid rgba(147, 197, 253, 0.28);
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: #202634;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #f5f7fa;
   font-size: 11.5px;
   font-weight: 600;
 }
 
 .vela-light .pop-notice {
-  background: rgba(14, 116, 144, 0.09);
-  border: 1px solid rgba(14, 116, 144, 0.24);
+  background: #eef1f6;
+  border: 1px solid rgba(17, 20, 27, 0.12);
+  color: #11141b;
 }
 
 .pop-pair-banner {
-  padding: 12px;
-  border-radius: 15px;
-  background: linear-gradient(180deg, rgba(24, 34, 56, 0.90) 0%, rgba(16, 24, 42, 0.88) 100%);
-  border: 1px solid rgba(147, 197, 253, 0.34);
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #1a1e28;
+  border: 1px solid rgba(255, 255, 255, 0.11);
 }
 
 .vela-light .pop-pair-banner {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(237, 245, 253, 0.92) 100%);
-  border: 1px solid rgba(14, 116, 144, 0.28);
+  background: #ffffff;
+  border: 1px solid rgba(17, 20, 27, 0.11);
 }
 
 .pop-pair-code {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 800;
   letter-spacing: 0.14em;
-  color: #bae6fd;
+  color: #f5f7fa;
 }
 
 .vela-light .pop-pair-code {
-  color: #0c6e91;
+  color: #11141b;
 }
 
 .pop-device-card {
-  padding: 9px 10px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(226, 240, 255, 0.10);
-  transition: background 180ms ease, border-color 180ms ease;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background 140ms ease, border-color 140ms ease;
 }
 
 .pop-device-card:hover {
-  background: rgba(255, 255, 255, 0.075);
-  border-color: rgba(226, 240, 255, 0.18);
+  background: rgba(30, 35, 48, 0.72);
 }
 
 .pop-device-card.is-selected {
-  background: linear-gradient(180deg, rgba(24, 34, 56, 0.88) 0%, rgba(16, 24, 42, 0.85) 100%);
-  border-color: rgba(147, 197, 253, 0.36);
+  background: #1e2330;
+  border-color: rgba(255, 255, 255, 0.10);
 }
 
-.vela-light .pop-device-card {
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(14, 23, 42, 0.085);
+.pop-device-card.is-offline {
+  opacity: 0.48;
+}
+
+.vela-light .pop-device-card:hover {
+  background: rgba(238, 241, 246, 0.78);
 }
 
 .vela-light .pop-device-card.is-selected {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(237, 245, 253, 0.92) 100%);
-  border-color: rgba(14, 116, 144, 0.36);
+  background: #eef1f6;
+  border-color: rgba(17, 20, 27, 0.10);
 }
 
 .pop-device-well {
-  min-width: 34px;
-  min-height: 34px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid rgba(226, 240, 255, 0.11);
-  color: #d7e6f9;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 9px;
+  background: #1a1e28;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #9aa5b6;
 }
 
 .pop-device-well.is-selected {
-  background: rgba(147, 197, 253, 0.16);
-  border-color: rgba(186, 230, 253, 0.38);
-  color: #e0f2fe;
+  background: #242a38;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f5f7fa;
 }
 
 .vela-light .pop-device-well {
-  background: rgba(14, 23, 42, 0.05);
-  border: 1px solid rgba(14, 23, 42, 0.085);
-  color: #1f2e45;
+  background: #ffffff;
+  border: 1px solid rgba(17, 20, 27, 0.10);
+  color: #5b6475;
 }
 
 .vela-light .pop-device-well.is-selected {
-  background: #0e172a;
-  border-color: #0e172a;
-  color: #f4faff;
+  background: #11141b;
+  border-color: #11141b;
+  color: #ffffff;
 }
 
 .pop-target-tag {
@@ -248,64 +285,64 @@ window.vela-window.vela-light {
   font-weight: 700;
   padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(147, 197, 253, 0.14);
-  border: 1px solid rgba(147, 197, 253, 0.30);
-  color: #bae6fd;
+  background: #242a38;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: #f5f7fa;
 }
 
 .vela-light .pop-target-tag {
-  background: rgba(14, 116, 144, 0.10);
-  border: 1px solid rgba(14, 116, 144, 0.25);
-  color: #0e7490;
+  background: #11141b;
+  border: 1px solid #11141b;
+  color: #ffffff;
 }
 
 .pop-device-name {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
 }
 
 .pop-device-status {
   font-size: 11px;
-  color: #9bb0ca;
+  color: #8b95a5;
 }
 
 .vela-light .pop-device-status {
-  color: #52627a;
+  color: #5b6475;
 }
 
 .pop-dropzone {
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.028);
-  border: 1px dashed rgba(226, 240, 255, 0.20);
-  transition: background 180ms ease, border-color 180ms ease;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: #1a1e28;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  transition: background 150ms ease, border-color 150ms ease;
 }
 
 .pop-dropzone.is-drag-hover {
-  border-color: #93c5fd;
-  background: rgba(147, 197, 253, 0.12);
+  border-color: #f5f7fa;
+  background: #1e2330;
 }
 
 .vela-light .pop-dropzone {
-  background: rgba(14, 23, 42, 0.04);
-  border: 1px dashed rgba(14, 23, 42, 0.18);
+  background: #ffffff;
+  border: 1px dashed rgba(17, 20, 27, 0.18);
 }
 
 .vela-light .pop-dropzone.is-drag-hover {
-  border-color: #0e7490;
-  background: rgba(14, 116, 144, 0.10);
+  border-color: #11141b;
+  background: #eef1f6;
 }
 
 .pop-settings-card {
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(226, 240, 255, 0.09);
+  border-radius: 12px;
+  background: #1a1e28;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   padding: 2px 11px;
 }
 
 .pop-setting-row {
-  padding: 6px 0;
-  border-bottom: 1px solid rgba(226, 240, 255, 0.07);
+  padding: 7px 0;
+  border-bottom: 1px solid #232836;
 }
 
 .pop-setting-row.is-last {
@@ -313,7 +350,7 @@ window.vela-window.vela-light {
 }
 
 .vela-light .pop-setting-row {
-  border-bottom: 1px solid rgba(14, 23, 42, 0.065);
+  border-bottom: 1px solid #e4e7ee;
 }
 
 .vela-light .pop-setting-row.is-last {
@@ -321,8 +358,8 @@ window.vela-window.vela-light {
 }
 
 .vela-light .pop-settings-card {
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(14, 23, 42, 0.085);
+  background: #ffffff;
+  border: 1px solid rgba(17, 20, 27, 0.10);
 }
 
 .pop-setting-title {
@@ -332,24 +369,104 @@ window.vela-window.vela-light {
 
 .pop-setting-sub {
   font-size: 10.5px;
-  color: #6b809c;
+  color: #8b95a5;
 }
 
 .vela-light .pop-setting-sub {
-  color: #73839c;
+  color: #5b6475;
+}
+
+/* Crisp Monochrome Switches */
+.vela-dark switch {
+  background-color: #2b3140;
+  border: none;
+}
+.vela-dark switch:checked {
+  background-color: #f5f7fa;
+}
+.vela-dark switch slider {
+  background-color: #8b95a5;
+}
+.vela-dark switch:checked slider {
+  background-color: #14171e;
+}
+
+.vela-light switch {
+  background-color: #d5dbe6;
+  border: none;
+}
+.vela-light switch:checked {
+  background-color: #11141b;
+}
+.vela-light switch slider {
+  background-color: #ffffff;
+}
+.vela-light switch:checked slider {
+  background-color: #ffffff;
 }
 
 .pop-ip-entry {
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(226, 240, 255, 0.12);
-  color: #f4f7fc;
+  border-radius: 9px;
+  background: #12151c;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: #f5f7fa;
 }
 
 .vela-light .pop-ip-entry {
-  background: rgba(255, 255, 255, 0.90);
-  border: 1px solid rgba(14, 23, 42, 0.12);
-  color: #0e1525;
+  background: #ffffff;
+  border: 1px solid rgba(17, 20, 27, 0.14);
+  color: #11141b;
+}
+
+.tray-quick-row {
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: transparent;
+  border: none;
+  color: #f5f7fa;
+  transition: background 130ms ease;
+}
+
+.tray-quick-row:hover {
+  background: rgba(30, 35, 48, 0.72);
+}
+
+.vela-light .tray-quick-row {
+  color: #11141b;
+}
+
+.vela-light .tray-quick-row:hover {
+  background: rgba(238, 241, 246, 0.78);
+}
+
+.tray-keycap {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #1b202b;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: #8b95a5;
+}
+
+.vela-light .tray-keycap {
+  background: #ffffff;
+  border: 1px solid rgba(17, 20, 27, 0.12);
+  color: #5b6475;
+}
+
+.tray-footer {
+  padding: 7px 12px;
+  background: #101319;
+  border-top: 1px solid #232836;
+  font-size: 11px;
+  color: #8b95a5;
+}
+
+.vela-light .tray-footer {
+  background: #f1f3f7;
+  border-top: 1px solid #e4e7ee;
+  color: #5b6475;
 }
 
 window.vela-fallback-portal {

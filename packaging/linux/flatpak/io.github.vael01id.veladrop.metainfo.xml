@@ -25,6 +25,11 @@
   <url type="bugtracker">https://github.com/vael01id/veladrop/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="2.1.0" date="2026-12-09">
+      <description>
+        <p>Raycast Cool Slate-Obsidian Monochrome tray UI, native Wayland EGL/GLES 3.0 Celestial Portal shaders, and recursive folder drag transfer.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-09">
       <description>
         <p>Pure Rust GTK4/libadwaita Linux release with native Wayland + X11 support, system tray, and two-way clipboard sync.</p>

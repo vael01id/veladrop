@@ -351,29 +351,93 @@ pub async fn send_unpair(engine: &Arc<AppEngine>, device_id: &str) {
     }
 }
 
+async fn collect_files_recursive(paths: Vec<PathBuf>) -> Vec<(PathBuf, String, Option<String>)> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, Option<String>)> = Vec::new();
+
+    for p in paths {
+        let Ok(meta) = tokio::fs::symlink_metadata(&p).await else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_file() {
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file.bin")
+                .to_string();
+            out.push((p, name, None));
+        } else if meta.is_dir() {
+            let root_name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Folder")
+                .to_string();
+            stack.push((p, Some(root_name)));
+        }
+    }
+
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        let mut children = Vec::new();
+        while let Ok(Some(ent)) = rd.next_entry().await {
+            children.push(ent.path());
+        }
+        children.sort();
+        for child in children {
+            let Ok(meta) = tokio::fs::symlink_metadata(&child).await else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let Some(name) = child.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+                continue;
+            };
+            let rel = match prefix {
+                Some(ref pre) => format!("{pre}/{name}"),
+                None => name.clone(),
+            };
+            if meta.is_file() {
+                out.push((child, name, Some(rel)));
+            } else if meta.is_dir() {
+                stack.push((child, Some(rel)));
+            }
+        }
+    }
+    out
+}
+
 pub async fn send_files(
     engine: Arc<AppEngine>,
     target: DeviceRecord,
     file_paths: Vec<PathBuf>,
     cancel_rx: watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let mut valid_files: Vec<(PathBuf, String, String, u64, String)> = Vec::new();
-    for path in file_paths {
+    let expanded = collect_files_recursive(file_paths).await;
+    let mut valid_files: Vec<(PathBuf, String, String, u64, String, Option<String>)> = Vec::new();
+    for (path, filename, rel_path) in expanded {
         let Ok(meta) = tokio::fs::metadata(&path).await else {
             continue;
         };
         if !meta.is_file() {
             continue;
         }
-        let filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("file.bin")
-            .to_string();
         let mime = mime_guess::from_path(&path)
             .first_or_octet_stream()
             .to_string();
-        valid_files.push((path, filename, mime, meta.len(), Uuid::new_v4().to_string()));
+        valid_files.push((
+            path,
+            filename,
+            mime,
+            meta.len(),
+            Uuid::new_v4().to_string(),
+            rel_path,
+        ));
     }
 
     if valid_files.is_empty() {
@@ -402,7 +466,7 @@ pub async fn send_files(
         let items: Vec<BatchAnnounceItem> = valid_files
             .iter()
             .enumerate()
-            .map(|(idx, (_, name, mime, size, tid))| BatchAnnounceItem {
+            .map(|(idx, (_, name, mime, size, tid, _))| BatchAnnounceItem {
                 index: idx,
                 transfer_id: tid.clone(),
                 filename: name.clone(),
@@ -442,7 +506,8 @@ pub async fn send_files(
 
     let mut sent_cumulative: u64 = 0;
 
-    for (idx, (path, filename, mime, size_bytes, transfer_id)) in valid_files.into_iter().enumerate()
+    for (idx, (path, filename, mime, size_bytes, transfer_id, rel_path)) in
+        valid_files.into_iter().enumerate()
     {
         if *cancel_rx.borrow() {
             if let Some(ref bid) = batch_id {
@@ -522,6 +587,11 @@ pub async fn send_files(
                 .header(headers::MIME, &mime)
                 .header(reqwest::header::CONTENT_LENGTH, size_bytes)
                 .body(reqwest::Body::wrap_stream(tracked_stream));
+
+            if let Some(ref rel) = rel_path {
+                let encoded_rel = utf8_percent_encode(rel, NON_ALPHANUMERIC).to_string();
+                req = req.header(headers::REL_PATH, encoded_rel);
+            }
 
             if let Some(ref bid) = batch_id {
                 req = req

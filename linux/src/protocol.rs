@@ -21,6 +21,7 @@ pub mod headers {
     pub const TOKEN: &str = "x-vela-token";
     pub const TRANSFER_ID: &str = "x-vela-transfer-id";
     pub const FILENAME: &str = "x-vela-filename";
+    pub const REL_PATH: &str = "x-vela-rel-path";
     pub const SENDER_ID: &str = "x-vela-sender";
     pub const SENDER_ID_ALT: &str = "x-vela-sender-id";
     pub const TARGET_ID: &str = "x-vela-target";

@@ -415,13 +415,19 @@ async fn handle_upload(
         );
     }
 
+    let raw_rel_path = get_header(&headers, headers::REL_PATH);
     let (drop_dir, sort_by_cat) = engine.storage_prefs().await;
     let base_label = PathBuf::from(&drop_dir)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("Vela")
         .to_string();
-    let (target_dir, saved_folder) = if sort_by_cat {
+    let (target_dir, saved_folder) = if let Some(sub) = sanitize_rel_subdir(&raw_rel_path) {
+        let full = PathBuf::from(&drop_dir).join(&sub);
+        let _ = tokio::fs::create_dir_all(&full).await;
+        let label = format!("{}/{}", base_label, sub.to_string_lossy());
+        (full, label)
+    } else if sort_by_cat {
         let cat = classify_file_category(&raw_filename, &mime);
         (
             PathBuf::from(&drop_dir).join(cat),
@@ -719,4 +725,52 @@ async fn handle_clipboard_image(
         .await;
 
     (StatusCode::OK, Json(json!({ "ok": true, "hash": computed_hash })))
+}
+
+fn sanitize_rel_subdir(raw: &str) -> Option<PathBuf> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let decoded = percent_decode_str(raw).decode_utf8_lossy().to_string();
+    let parts: Vec<&str> = decoded
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() <= 1 {
+        return None;
+    }
+    let mut sub = PathBuf::new();
+    for seg in &parts[..parts.len() - 1] {
+        let clean = seg.trim();
+        if clean.is_empty() || clean == "." || clean == ".." || clean.contains(':') {
+            return None;
+        }
+        sub.push(clean);
+    }
+    if sub.as_os_str().is_empty() {
+        None
+    } else {
+        Some(sub)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_rel_subdir;
+    use std::path::PathBuf;
+
+    #[test]
+    fn sanitizes_valid_and_malicious_rel_paths() {
+        assert_eq!(
+            sanitize_rel_subdir("Photos%202026/Trip/img.png"),
+            Some(PathBuf::from("Photos 2026").join("Trip"))
+        );
+        assert_eq!(
+            sanitize_rel_subdir("Docs\\Work\\report.pdf"),
+            Some(PathBuf::from("Docs").join("Work"))
+        );
+        assert_eq!(sanitize_rel_subdir("single.txt"), None);
+        assert_eq!(sanitize_rel_subdir("../../etc/passwd"), None);
+        assert_eq!(sanitize_rel_subdir("C:\\Windows\\system.ini"), None);
+    }
 }
