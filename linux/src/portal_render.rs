@@ -213,7 +213,12 @@ pub fn render_portal_cairo(
     cr.set_operator(cairo::Operator::Over);
 
     match state {
-        PortalVisualState::IdleSensor => {}
+        PortalVisualState::IdleSensor => {
+            // 1/255 alpha ensures compositors keep the top-edge DnD input region active
+            cr.set_operator(cairo::Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0 / 255.0);
+            let _ = cr.paint();
+        }
         PortalVisualState::DragPortal {
             target_name,
             armed,

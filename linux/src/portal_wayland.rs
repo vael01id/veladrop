@@ -17,6 +17,7 @@ use wayland_client::protocol::{
     wl_data_offer::{self, WlDataOffer},
     wl_keyboard::{self, KeyState, WlKeyboard},
     wl_pointer::{self, ButtonState, WlPointer},
+    wl_region::WlRegion,
     wl_registry::WlRegistry,
     wl_seat::{self, Capability, WlSeat},
     wl_shm::{self, WlShm},
@@ -33,19 +34,21 @@ use crate::portal_render::{render_to_argb_buffer, PortalVisualState};
 use crate::sender;
 use crate::state::{AppEngine, UiEvent, UiSnapshot};
 
-const SENSOR_W: i32 = 480;
-const SENSOR_H: i32 = 6;
+const SENSOR_W: i32 = 1080;
+const SENSOR_H: i32 = 8;
 const PORTAL_W: i32 = 600;
 const PORTAL_H: i32 = 176;
 
 pub enum PortalCommand {
     UpdateSnapshot(UiSnapshot),
     ToggleManualPortal,
-    ClosePortal,
+    FinishDrop(u32),
     Shutdown,
 }
 
+#[allow(dead_code)]
 struct WaylandPortalApp {
+    compositor: WlCompositor,
     shm: WlShm,
     surface: WlSurface,
     layer_surface: ZwlrLayerSurfaceV1,
@@ -56,6 +59,9 @@ struct WaylandPortalApp {
     keyboard: Option<WlKeyboard>,
 
     configured: bool,
+    pending_resize: bool,
+    target_w: i32,
+    target_h: i32,
     current_w: i32,
     current_h: i32,
     visual: PortalVisualState,
@@ -67,12 +73,17 @@ struct WaylandPortalApp {
     last_snap: Option<UiSnapshot>,
 
     offers_mimes: HashMap<u32, Vec<String>>,
+    offers_action: HashMap<u32, DndAction>,
     active_offer: Option<WlDataOffer>,
+    pending_drop_offers: HashMap<u32, WlDataOffer>,
+    last_enter_serial: u32,
+    accepted_mime: Option<String>,
     pointer_xy: (f64, f64),
 
     engine: Arc<AppEngine>,
     rt: tokio::runtime::Handle,
     ui_tx: async_channel::Sender<UiEvent>,
+    cmd_tx: mpsc::Sender<PortalCommand>,
     needs_redraw: bool,
 }
 
@@ -179,25 +190,38 @@ impl WaylandPortalApp {
         }
 
         let (next_visual, next_w, next_h, kb_mode) = self.desired_state();
-        let size_changed = next_w != self.current_w || next_h != self.current_h;
+        let size_changed = next_w != self.target_w || next_h != self.target_h;
         let visual_changed = next_visual != self.visual;
 
-        if !size_changed && !visual_changed && !self.needs_redraw {
+        if size_changed {
+            self.target_w = next_w;
+            self.target_h = next_h;
+            self.visual = next_visual;
+            self.pending_resize = true;
+            self.needs_redraw = true;
+            self.layer_surface.set_size(next_w as u32, next_h as u32);
+            self.layer_surface.set_keyboard_interactivity(kb_mode);
+            // Commit size change WITHOUT attaching a mismatched buffer; Configure will draw!
+            self.surface.commit();
             return;
         }
 
-        self.visual = next_visual;
-        if size_changed {
-            self.current_w = next_w;
-            self.current_h = next_h;
-            self.layer_surface.set_size(next_w as u32, next_h as u32);
-            self.layer_surface.set_keyboard_interactivity(kb_mode);
+        if visual_changed {
+            self.visual = next_visual;
+            self.needs_redraw = true;
         }
 
-        if self.configured {
+        if self.configured && !self.pending_resize && self.needs_redraw {
             self.draw_and_commit(qh);
             self.needs_redraw = false;
         }
+    }
+
+    fn update_input_region(&self, qh: &QueueHandle<Self>, w: i32, h: i32) {
+        let region = self.compositor.create_region(qh, ());
+        region.add(0, 0, w, h);
+        self.surface.set_input_region(Some(&region));
+        region.destroy();
     }
 
     fn draw_and_commit(&self, qh: &QueueHandle<Self>) {
@@ -206,30 +230,20 @@ impl WaylandPortalApp {
         let pixels = render_to_argb_buffer(w, h, &self.visual);
         let byte_len = pixels.len();
 
-        let Ok(memfd) = create_shm_file(byte_len) else {
+        let Ok(mut memfd) = create_shm_file(byte_len) else {
             return;
         };
-        {
-            use std::io::Write;
-            let mut f = memfd;
-            if f.write_all(&pixels).is_err() {
-                return;
-            }
-            let pool = self.shm.create_pool(f.as_fd(), byte_len as i32, qh, ());
-            let buffer = pool.create_buffer(
-                0,
-                w,
-                h,
-                w * 4,
-                wl_shm::Format::Argb8888,
-                qh,
-                (),
-            );
-            self.surface.attach(Some(&buffer), 0, 0);
-            self.surface.damage_buffer(0, 0, w, h);
-            self.surface.commit();
-            pool.destroy();
+        use std::io::Write;
+        if memfd.write_all(&pixels).is_err() {
+            return;
         }
+        let pool = self.shm.create_pool(memfd.as_fd(), byte_len as i32, qh, ());
+        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
+        self.update_input_region(qh, w, h);
+        self.surface.attach(Some(&buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, w, h);
+        self.surface.commit();
+        pool.destroy();
     }
 
     fn handle_snapshot(&mut self, snap: UiSnapshot) {
@@ -319,6 +333,7 @@ pub fn spawn_wayland_portal(
     let (cmd_tx, cmd_rx) = mpsc::channel::<PortalCommand>();
 
     let mut app = WaylandPortalApp {
+        compositor,
         shm,
         surface,
         layer_surface,
@@ -328,6 +343,9 @@ pub fn spawn_wayland_portal(
         pointer: None,
         keyboard: None,
         configured: false,
+        pending_resize: false,
+        target_w: SENSOR_W,
+        target_h: SENSOR_H,
         current_w: SENSOR_W,
         current_h: SENSOR_H,
         visual: PortalVisualState::IdleSensor,
@@ -338,18 +356,26 @@ pub fn spawn_wayland_portal(
         last_history_id: None,
         last_snap: None,
         offers_mimes: HashMap::new(),
+        offers_action: HashMap::new(),
         active_offer: None,
+        pending_drop_offers: HashMap::new(),
+        last_enter_serial: 0,
+        accepted_mime: None,
         pointer_xy: (0.0, 0.0),
         engine,
         rt,
         ui_tx,
+        cmd_tx: cmd_tx.clone(),
         needs_redraw: true,
     };
 
     std::thread::Builder::new()
         .name("vela-wayland-portal".into())
         .spawn(move || {
-            let _ = event_queue.roundtrip(&mut app);
+            if let Err(e) = event_queue.roundtrip(&mut app) {
+                eprintln!("[Vela] Wayland portal initial roundtrip error: {e}");
+                return;
+            }
             let wl_fd = conn.as_fd().as_raw_fd();
 
             loop {
@@ -360,10 +386,17 @@ pub fn spawn_wayland_portal(
                             app.manual_open = !app.manual_open;
                             app.needs_redraw = true;
                         }
-                        PortalCommand::ClosePortal => {
-                            app.manual_open = false;
-                            app.drag_active = false;
-                            app.needs_redraw = true;
+                        PortalCommand::FinishDrop(id) => {
+                            if let Some(offer) = app.pending_drop_offers.remove(&id) {
+                                let act = app
+                                    .offers_action
+                                    .remove(&id)
+                                    .unwrap_or(DndAction::Copy);
+                                if offer.version() >= 3 && act != DndAction::None {
+                                    offer.finish();
+                                }
+                                offer.destroy();
+                            }
                         }
                         PortalCommand::Shutdown => return,
                     }
@@ -378,7 +411,10 @@ pub fn spawn_wayland_portal(
                 }
 
                 app.sync_state_and_draw(&qh);
-                let _ = conn.flush();
+                if let Err(e) = conn.flush() {
+                    eprintln!("[Vela] Wayland portal flush error: {e}");
+                    return;
+                }
 
                 if let Some(guard) = event_queue.prepare_read() {
                     let mut pfd = libc::pollfd {
@@ -386,14 +422,25 @@ pub fn spawn_wayland_portal(
                         events: libc::POLLIN,
                         revents: 0,
                     };
-                    let ready = unsafe { libc::poll(&mut pfd, 1, 50) };
+                    let ready = unsafe { libc::poll(&mut pfd, 1, 40) };
                     if ready > 0 {
-                        let _ = guard.read();
+                        match guard.read() {
+                            Ok(_) => {}
+                            Err(wayland_client::backend::WaylandError::Io(ref io_err))
+                                if io_err.kind() == std::io::ErrorKind::WouldBlock => {}
+                            Err(e) => {
+                                eprintln!("[Vela] Wayland portal read error: {e}");
+                                return;
+                            }
+                        }
                     } else {
                         drop(guard);
                     }
                 }
-                let _ = event_queue.dispatch_pending(&mut app);
+                if let Err(e) = event_queue.dispatch_pending(&mut app) {
+                    eprintln!("[Vela] Wayland portal dispatch error: {e}");
+                    return;
+                }
             }
         })
         .ok()?;
@@ -416,6 +463,7 @@ impl Dispatch<WlRegistry, GlobalListContents> for WaylandPortalApp {
 delegate_noop!(WaylandPortalApp: ignore WlCompositor);
 delegate_noop!(WaylandPortalApp: ignore WlShm);
 delegate_noop!(WaylandPortalApp: ignore WlShmPool);
+delegate_noop!(WaylandPortalApp: ignore WlRegion);
 delegate_noop!(WaylandPortalApp: ignore WlSurface);
 delegate_noop!(WaylandPortalApp: ignore WlDataDeviceManager);
 delegate_noop!(WaylandPortalApp: ignore ZwlrLayerShellV1);
@@ -445,10 +493,22 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for WaylandPortalApp {
         qh: &QueueHandle<Self>,
     ) {
         match event {
-            zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
                 layer_surface.ack_configure(serial);
                 state.configured = true;
+                state.pending_resize = false;
+                if width > 0 {
+                    state.current_w = width as i32;
+                }
+                if height > 0 {
+                    state.current_h = height as i32;
+                }
                 state.draw_and_commit(qh);
+                state.needs_redraw = false;
             }
             zwlr_layer_surface_v1::Event::Closed => {
                 state.manual_open = false;
@@ -509,7 +569,6 @@ impl Dispatch<WlPointer, ()> for WaylandPortalApp {
                 button,
                 ..
             } => {
-                // BTN_RIGHT (273) closes manual portal; BTN_LEFT (272) interacts
                 if button == 273 {
                     state.manual_open = false;
                     state.needs_redraw = true;
@@ -529,12 +588,11 @@ impl Dispatch<WlPointer, ()> for WaylandPortalApp {
                         PortalVisualState::DragPortal { .. } if state.manual_open => {
                             if state.pointer_xy.1 < 50.0 {
                                 state.manual_open = false;
-                                state.needs_redraw = true;
                             } else {
                                 let _ = state.ui_tx.send_blocking(UiEvent::ShowWindow);
                                 state.manual_open = false;
-                                state.needs_redraw = true;
                             }
+                            state.needs_redraw = true;
                         }
                         _ => {}
                     }
@@ -560,7 +618,6 @@ impl Dispatch<WlKeyboard, ()> for WaylandPortalApp {
             ..
         } = event
         {
-            // evdev KEY_ESC = 1
             if key == 1 && state.manual_open {
                 state.manual_open = false;
                 state.needs_redraw = true;
@@ -578,12 +635,17 @@ impl Dispatch<WlDataOffer, ()> for WaylandPortalApp {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let wl_data_offer::Event::Offer { mime_type } = event {
-            state
-                .offers_mimes
-                .entry(offer.id().protocol_id())
-                .or_default()
-                .push(mime_type);
+        let id = offer.id().protocol_id();
+        match event {
+            wl_data_offer::Event::Offer { mime_type } => {
+                state.offers_mimes.entry(id).or_default().push(mime_type);
+            }
+            wl_data_offer::Event::Action {
+                dnd_action: wayland_client::WEnum::Value(act),
+            } => {
+                state.offers_action.insert(id, act);
+            }
+            _ => {}
         }
     }
 }
@@ -606,14 +668,24 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
                 id: Some(offer),
                 ..
             } => {
-                let has_uri = state
-                    .offers_mimes
-                    .get(&offer.id().protocol_id())
-                    .map(|m| m.iter().any(|t| t == "text/uri-list"))
-                    .unwrap_or(true);
-                if has_uri {
-                    offer.accept(serial, Some("text/uri-list".to_string()));
-                    offer.set_actions(DndAction::Copy, DndAction::Copy);
+                let oid = offer.id().protocol_id();
+                let best_mime = state.offers_mimes.get(&oid).and_then(|mimes| {
+                    mimes
+                        .iter()
+                        .find(|m| m.as_str() == "text/uri-list")
+                        .or_else(|| mimes.iter().find(|m| m.contains("uri-list")))
+                        .or_else(|| mimes.iter().find(|m| m.contains("gnome-copied-files")))
+                        .cloned()
+                });
+                let chosen = best_mime.or_else(|| Some("text/uri-list".to_string()));
+                if let Some(mime) = chosen {
+                    offer.accept(serial, Some(mime.clone()));
+                    if offer.version() >= 3 {
+                        offer.set_actions(DndAction::Copy, DndAction::Copy);
+                    }
+                    let _ = conn.flush();
+                    state.last_enter_serial = serial;
+                    state.accepted_mime = Some(mime);
                     state.active_offer = Some(offer);
                     state.leave_deadline = None;
                     state.drag_active = true;
@@ -622,6 +694,10 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
             }
             wl_data_device::Event::Motion { .. } => {
                 state.leave_deadline = None;
+                if let (Some(ref offer), Some(ref mime)) = (&state.active_offer, &state.accepted_mime)
+                {
+                    offer.accept(state.last_enter_serial, Some(mime.clone()));
+                }
             }
             wl_data_device::Event::Leave => {
                 state.leave_deadline = Some(Instant::now() + Duration::from_millis(240));
@@ -633,22 +709,30 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
                 state.needs_redraw = true;
 
                 if let Some(offer) = state.active_offer.take() {
+                    let oid = offer.id().protocol_id();
+                    let mime = state
+                        .accepted_mime
+                        .take()
+                        .unwrap_or_else(|| "text/uri-list".to_string());
                     let mut fds = [0i32; 2];
                     if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
                         let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
                         let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
-                        offer.receive("text/uri-list".to_string(), unsafe {
+                        offer.receive(mime, unsafe {
                             BorrowedFd::borrow_raw(write_fd.as_raw_fd())
                         });
                         let _ = conn.flush();
                         drop(write_fd);
 
+                        state.pending_drop_offers.insert(oid, offer);
                         let eng = state.engine.clone();
                         let rt = state.rt.clone();
+                        let cmd_tx = state.cmd_tx.clone();
                         std::thread::spawn(move || {
                             let mut file = File::from(read_fd);
                             let mut buf = String::new();
                             let _ = file.read_to_string(&mut buf);
+                            let _ = cmd_tx.send(PortalCommand::FinishDrop(oid));
                             let paths = parse_uri_list(&buf);
                             if !paths.is_empty() {
                                 rt.spawn(async move {
@@ -665,9 +749,9 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
                                 });
                             }
                         });
-                        offer.finish();
+                    } else {
+                        offer.destroy();
                     }
-                    offer.destroy();
                 }
                 state.offers_mimes.clear();
             }

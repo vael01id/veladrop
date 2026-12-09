@@ -79,9 +79,10 @@ pub fn build_ui(
         .application(app)
         .title("Vela")
         .default_width(396)
-        .default_height(660)
-        .resizable(true)
+        .default_height(640)
+        .resizable(false)
         .build();
+    window.set_size_request(396, 640);
     window.add_css_class("vela-window");
 
     let initial_dark = adw::StyleManager::default().is_dark();
@@ -197,13 +198,19 @@ pub fn build_ui(
         .build();
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(12)
+        .spacing(10)
+        .margin_top(10)
         .margin_bottom(14)
-        .margin_start(14)
-        .margin_end(14)
+        .margin_start(12)
+        .margin_end(12)
+        .valign(gtk4::Align::Start)
         .build();
-    scrolled.set_child(Some(&content));
+    let clamp = adw::Clamp::builder()
+        .maximum_size(404)
+        .tightening_threshold(396)
+        .child(&content)
+        .build();
+    scrolled.set_child(Some(&clamp));
     root_box.append(&scrolled);
 
     let notice_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -253,8 +260,10 @@ pub fn build_ui(
     drop_copy.append(&drop_sub);
 
     let btn_pick_files = gtk4::Button::with_label("Pick Files");
+    btn_pick_files.set_valign(gtk4::Align::Center);
     btn_pick_files.add_css_class("pop-btn-pearl");
     let btn_send_clip = gtk4::Button::with_label("Clip");
+    btn_send_clip.set_valign(gtk4::Align::Center);
     btn_send_clip.set_tooltip_text(Some("Send clipboard text to active target"));
     btn_send_clip.add_css_class("pop-btn-quiet");
 
@@ -270,6 +279,7 @@ pub fn build_ui(
         .build();
     ip_entry.add_css_class("pop-ip-entry");
     let btn_pair_ip = gtk4::Button::with_label("Pair");
+    btn_pair_ip.set_valign(gtk4::Align::Center);
     btn_pair_ip.add_css_class("pop-btn-pearl");
     {
         let eng = engine.clone();
@@ -306,11 +316,11 @@ pub fn build_ui(
     let settings_card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     settings_card.add_css_class("pop-settings-card");
 
-    let (r1, sw_clipboard) = build_setting_row("Auto Clipboard Sync", "2-way text & image sync");
+    let (r1, sw_clipboard) = build_setting_row("Auto Clipboard Sync", "2-way text & image sync", false);
     let (r2, sw_auto_open) =
-        build_setting_row("Auto-Open Saved Folder", "Reveal received files automatically");
+        build_setting_row("Auto-Open Saved Folder", "Reveal received files automatically", false);
     let (r3, sw_sort_cat) =
-        build_setting_row("Auto-Sort by Category", "Images, Videos, Audio, Docs, Archives");
+        build_setting_row("Auto-Sort by Category", "Images, Videos, Audio, Docs, Archives", false);
     let (r4, sw_autostart) = build_setting_row(
         "Start on Login",
         if has_layer_shell {
@@ -318,6 +328,7 @@ pub fn build_ui(
         } else {
             "Launch quietly in system tray"
         },
+        true,
     );
 
     settings_card.append(&r1);
@@ -669,6 +680,8 @@ fn apply_theme_class(window: &adw::ApplicationWindow, dark: bool) {
 fn make_header_icon_btn(icon_name: &str, tooltip: &str) -> gtk4::Button {
     let btn = gtk4::Button::from_icon_name(icon_name);
     btn.set_tooltip_text(Some(tooltip));
+    btn.set_valign(gtk4::Align::Center);
+    btn.set_vexpand(false);
     btn.add_css_class("pop-icon-btn");
     btn
 }
@@ -685,13 +698,16 @@ fn load_css() {
     }
 }
 
-fn build_setting_row(title: &str, subtitle: &str) -> (gtk4::Box, gtk4::Switch) {
+fn build_setting_row(title: &str, subtitle: &str, is_last: bool) -> (gtk4::Box, gtk4::Switch) {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    row.set_margin_top(6);
-    row.set_margin_bottom(6);
+    row.add_css_class("pop-setting-row");
+    if is_last {
+        row.add_css_class("is-last");
+    }
 
     let copy = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
     copy.set_hexpand(true);
+    copy.set_valign(gtk4::Align::Center);
     let t = gtk4::Label::new(Some(title));
     t.set_halign(gtk4::Align::Start);
     t.add_css_class("pop-setting-title");
@@ -909,6 +925,8 @@ fn render_snapshot(
     } else {
         for dev in &snap.devices {
             let card = gtk4::Box::new(gtk4::Orientation::Horizontal, 9);
+            card.set_valign(gtk4::Align::Start);
+            card.set_vexpand(false);
             card.add_css_class("pop-device-card");
             let is_selected = snap.active_target_id.as_deref() == Some(&dev.record.device_id);
             if is_selected {
@@ -916,7 +934,10 @@ fn render_snapshot(
             }
 
             let well = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            well.set_size_request(34, 34);
             well.set_valign(gtk4::Align::Center);
+            well.set_halign(gtk4::Align::Center);
+            well.set_vexpand(false);
             well.add_css_class("pop-device-well");
             if is_selected {
                 well.add_css_class("is-selected");
@@ -930,12 +951,12 @@ fn render_snapshot(
             icon.set_pixel_size(18);
             icon.set_valign(gtk4::Align::Center);
             icon.set_halign(gtk4::Align::Center);
-            icon.set_vexpand(true);
             well.append(&icon);
             card.append(&well);
 
             let info_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
             info_col.set_hexpand(true);
+            info_col.set_valign(gtk4::Align::Center);
             let name_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
             let name_lbl = gtk4::Label::new(Some(&dev.record.name));
             name_lbl.set_halign(gtk4::Align::Start);
@@ -967,18 +988,31 @@ fn render_snapshot(
                 ),
                 PeerRoute::Offline => "Offline".to_string(),
             };
+            let status_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+            let dot = gtk4::Label::new(Some("●"));
+            dot.add_css_class(if dev.record.online {
+                "pop-dot-ready"
+            } else {
+                "pop-dot-live"
+            });
             let sub_lbl = gtk4::Label::new(Some(&route_str));
             sub_lbl.set_halign(gtk4::Align::Start);
+            sub_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             sub_lbl.add_css_class("pop-device-status");
+            status_row.append(&dot);
+            status_row.append(&sub_lbl);
 
             info_col.append(&name_row);
-            info_col.append(&sub_lbl);
+            info_col.append(&status_row);
             card.append(&info_col);
 
             let btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+            btns.set_valign(gtk4::Align::Center);
+            btns.set_vexpand(false);
             if dev.record.paired {
                 if !is_selected {
                     let btn_sel = gtk4::Button::with_label("Use");
+                    btn_sel.set_valign(gtk4::Align::Center);
                     btn_sel.add_css_class("pop-btn-quiet");
                     let id = dev.record.device_id.clone();
                     let eng = engine.clone();
@@ -1026,6 +1060,33 @@ fn render_snapshot(
                 }
                 btns.append(&btn_send);
 
+                let btn_clip_dev =
+                    make_header_icon_btn("edit-paste-symbolic", "Send clipboard to device");
+                {
+                    let eng = engine.clone();
+                    let rt = rt.clone();
+                    let peer_rec = dev.record.clone();
+                    btn_clip_dev.connect_clicked(move |_| {
+                        if let Some(display) = gdk::Display::default() {
+                            let eng2 = eng.clone();
+                            let rt2 = rt.clone();
+                            let peer2 = peer_rec.clone();
+                            display.clipboard().read_text_async(gio::Cancellable::NONE, move |res| {
+                                if let Ok(Some(gstr)) = res {
+                                    let text = gstr.to_string();
+                                    rt2.spawn(async move {
+                                        match sender::send_clipboard_text(&eng2, &peer2, &text, false).await {
+                                            Ok(()) => eng2.flash_notice(&format!("Clipboard sent to {}", peer2.name)).await,
+                                            Err(e) => eng2.flash_notice(&e).await,
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+                btns.append(&btn_clip_dev);
+
                 let btn_unpair = make_header_icon_btn("user-trash-symbolic", "Unpair device");
                 {
                     let eng = engine.clone();
@@ -1043,6 +1104,7 @@ fn render_snapshot(
                 btns.append(&btn_unpair);
             } else {
                 let btn_pair = gtk4::Button::with_label("Pair");
+                btn_pair.set_valign(gtk4::Align::Center);
                 btn_pair.add_css_class("pop-btn-pearl");
                 let peer_rec = dev.record.clone();
                 let eng = engine.clone();

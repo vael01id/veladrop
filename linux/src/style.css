@@ -295,7 +295,24 @@ window.vela-window.vela-light {
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(226, 240, 255, 0.09);
-  padding: 4px 10px;
+  padding: 2px 11px;
+}
+
+.pop-setting-row {
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(226, 240, 255, 0.07);
+}
+
+.pop-setting-row.is-last {
+  border-bottom: none;
+}
+
+.vela-light .pop-setting-row {
+  border-bottom: 1px solid rgba(14, 23, 42, 0.065);
+}
+
+.vela-light .pop-setting-row.is-last {
+  border-bottom: none;
 }
 
 .vela-light .pop-settings-card {
