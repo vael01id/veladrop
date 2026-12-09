@@ -86,7 +86,15 @@ fn web_drop_offline_html_zero_external_urls_qr_and_pin_auth() {
     assert!(!html_on.contains("http://"), "Web Drop HTML must have 0 external http:// URLs");
     assert!(!html_on.contains("https://"), "Web Drop HTML must have 0 external https:// URLs");
     assert!(html_on.contains("Vela Web Drop"));
+    assert!(html_on.contains("M 86.4 31.0") && html_on.contains("M 13.6 31.0"));
     assert!(html_off.contains("Web Drop is currently inactive"));
+
+    // Tray glyph renders non-empty V-Wing pixels with transparent corners
+    let tray = crate::mime::render_tray_rgba(32, true, true);
+    assert_eq!(tray.len(), 32 * 32 * 4);
+    assert_eq!(tray[3], 0, "top-left corner must stay transparent");
+    let lit = tray.chunks_exact(4).filter(|px| px[3] > 200).count();
+    assert!(lit > 100 && lit < 700, "unexpected tray V-wing fill count: {lit}");
 
     let mgr = WebDropManager::new(|| {});
     assert_eq!(mgr.verify_pin("123456", "127.0.0.1"), Err(PinVerifyError::Inactive));

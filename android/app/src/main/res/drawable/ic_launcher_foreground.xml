@@ -5,55 +5,39 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Centered inside 66dp Adaptive Icon safe zone matching master squircle proportions -->
+    <!-- Obsidian Pearl 2D Swoop Beam V-Wing centered optically inside 66dp Adaptive Icon safe zone -->
     <group
-        android:scaleX="0.72"
-        android:scaleY="0.72"
-        android:translateX="18"
-        android:translateY="19.5">
-        <!-- Left slender curved foresail -->
-        <path android:pathData="M53.3,31.3 C50.6,41.8 44.5,51.6 34.5,59.0 Q25.6,60.2 18.5,64.0 C24.4,54.8 39.2,43.0 53.3,31.3 Z">
+        android:scaleX="0.68"
+        android:scaleY="0.68"
+        android:translateX="20.0"
+        android:translateY="16.7">
+        <!-- Right Recessed Wing (Warm Champagne-Titanium Silver) -->
+        <path android:pathData="M86.4,31.0 C81.4,40.4 75.6,50.0 69.2,56.6 C63.6,61.6 56.8,61.2 51.4,54.4 C56.8,43.4 65.4,31.4 79.0,31.0 Z">
             <aapt:attr name="android:fillColor">
                 <gradient
-                    android:endX="22"
-                    android:endY="62"
-                    android:startX="50"
-                    android:startY="34"
+                    android:endX="54"
+                    android:endY="60"
+                    android:startX="85"
+                    android:startY="31"
                     android:type="linear">
-                    <item android:color="#FFC7E3FF" android:offset="0.0" />
-                    <item android:color="#FF9AC9FD" android:offset="0.48" />
-                    <item android:color="#FF7EB9FB" android:offset="1.0" />
+                    <item android:color="#FFCFC9BF" android:offset="0.0" />
+                    <item android:color="#FFA69F95" android:offset="0.52" />
+                    <item android:color="#FF7C766E" android:offset="1.0" />
                 </gradient>
             </aapt:attr>
         </path>
-        <!-- Right bold billowing main sail -->
-        <path android:pathData="M58.2,20.6 C70.5,27.5 78.8,41.8 76.5,56.5 Q75.8,60.0 74.4,62.3 Q58.8,57.4 41.5,58.9 C51.8,50.8 58.6,37.8 58.2,20.6 Z">
+        <!-- Left Foreground Wing (Pure Lunar Pearl-White) -->
+        <path android:pathData="M13.6,31.0 C27.6,30.8 36.2,35.0 44.2,48.2 C49.6,57.0 55.2,65.0 65.8,63.4 C67.6,63.1 69.2,62.4 70.6,61.4 C65.0,70.6 58.6,78.6 49.8,78.8 C41.6,79.0 36.8,73.4 31.2,63.4 C25.0,52.2 19.2,41.2 13.6,31.0 Z">
             <aapt:attr name="android:fillColor">
                 <gradient
-                    android:endX="62"
-                    android:endY="62"
-                    android:startX="58"
-                    android:startY="21"
+                    android:endX="58"
+                    android:endY="78"
+                    android:startX="18"
+                    android:startY="30"
                     android:type="linear">
                     <item android:color="#FFFFFFFF" android:offset="0.0" />
-                    <item android:color="#FFF6F9FE" android:offset="0.68" />
-                    <item android:color="#FFEAF2FE" android:offset="1.0" />
-                </gradient>
-            </aapt:attr>
-        </path>
-        <!-- Sleek tapered horizon arc -->
-        <path android:pathData="M11.8,73.2 Q50.0,51.4 88.2,73.2 Q50.0,58.9 11.8,73.2 Z">
-            <aapt:attr name="android:fillColor">
-                <gradient
-                    android:endX="88.2"
-                    android:endY="68"
-                    android:startX="11.8"
-                    android:startY="68"
-                    android:type="linear">
-                    <item android:color="#FFFFFFFF" android:offset="0.0" />
-                    <item android:color="#FFF1F7FF" android:offset="0.46" />
-                    <item android:color="#FFB9DCFE" android:offset="0.76" />
-                    <item android:color="#FF93C5FD" android:offset="1.0" />
+                    <item android:color="#FFFAFBFD" android:offset="0.72" />
+                    <item android:color="#FFE9EDF4" android:offset="1.0" />
                 </gradient>
             </aapt:attr>
         </path>
