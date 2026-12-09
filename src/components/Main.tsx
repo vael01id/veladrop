@@ -68,7 +68,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
         ref={heroRef}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
-        className="relative flex min-h-[100svh] flex-col items-center justify-center overflow-hidden px-5 pt-24 pb-16 sm:px-6 sm:pt-28 sm:pb-20 lg:min-h-[min(94svh,860px)]"
+        className="relative flex min-h-[100svh] flex-col items-center justify-start overflow-hidden px-5 pt-[clamp(11rem,22svh,13.5rem)] pb-16 sm:px-6 min-[720px]:justify-center min-[720px]:pt-22 min-[720px]:pb-16 lg:min-h-[clamp(800px,98svh,940px)]"
       >
         {/* Dual-Pass WebGL2 Celestial Eclipse + Sparkle Shards */}
         <div
@@ -76,16 +76,20 @@ export function Main({ release, detectedPlatform }: MainProps) {
           className="pointer-events-none absolute inset-0 overflow-hidden select-none"
         >
           <SparkleRingCanvas motionRef={eclipseMotionRef} />
-          <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#0b0d12] via-[#0b0d12]/65 to-transparent sm:h-32" />
+          <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#0b0d12] via-[#0b0d12]/65 to-transparent sm:h-24" />
         </div>
 
         {/* Centered Hero Typography */}
-        <div className="relative z-10 mx-auto w-full max-w-xl text-center sm:translate-y-1.5">
+        <div className="relative z-10 mx-auto w-full max-w-xl text-center">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-x-10 -inset-y-8 -z-10 bg-[radial-gradient(closest-side,rgba(11,13,18,0.55),transparent)]"
+          />
           <motion.h1
             initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, delay: 0.08, ease: EASE_OUT_EXPO }}
-            className="bg-gradient-to-b from-white via-[#f5f7fa] to-[#c2cddf] bg-clip-text text-[clamp(2.05rem,7.2vw,3.9rem)] leading-[1.06] font-semibold tracking-[-0.035em] text-transparent"
+            className="bg-gradient-to-b from-white via-[#f5f7fa] to-[#c2cddf] bg-clip-text text-[clamp(1.85rem,4.3vw,3.35rem)] leading-[1.06] font-semibold tracking-[-0.035em] text-transparent"
           >
             Send files straight
             <br />
@@ -96,7 +100,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
             initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, delay: 0.16, ease: EASE_OUT_EXPO }}
-            className="mx-auto mt-4 max-w-[30rem] text-[14.5px] leading-relaxed text-[#8b95a5] sm:mt-5 sm:text-[16.5px]"
+            className="mx-auto mt-4 max-w-[21.5rem] px-1 text-[14px] leading-relaxed text-[#8b95a5] sm:mt-5 sm:max-w-[26.5rem] sm:px-0 sm:text-[15.5px]"
           >
             Drop photos, folders, or clipboard items from your phone to your
             desk over Wi-Fi or Tailscale, with no accounts and no size limits.
@@ -106,7 +110,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
             initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.42, delay: 0.22, ease: EASE_OUT_EXPO }}
-            className="mx-auto mt-7 flex w-full max-w-[270px] flex-col items-stretch justify-center gap-2.5 sm:mt-8 sm:w-auto sm:max-w-none sm:flex-row sm:flex-wrap sm:items-center sm:gap-3"
+            className="mx-auto mt-7 flex w-full max-w-[260px] flex-col items-stretch justify-center gap-2.5 sm:mt-7 sm:w-auto sm:max-w-none sm:flex-row sm:flex-wrap sm:items-center sm:gap-3"
           >
             <a
               href="#downloads"

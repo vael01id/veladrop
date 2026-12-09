@@ -1,0 +1,1381 @@
+/* ============================================================================
+ * VELA REAL APP REPLICAS (Scoped strictly under .vela-replica)
+ * 1:1 ported tokens and layout rules from Vela v2.1 Desktop (Overlay + Tray)
+ * ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+ * 1. CELESTIAL LIQUID ISLAND OVERLAY TOKENS & CAPSULES
+ * ---------------------------------------------------------------------------- */
+.vela-replica.overlay-root {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: radial-gradient(
+    ellipse 76% 88% at 50% 0%,
+    #141f35 0%,
+    #090d16 56%,
+    #05080f 100%
+  );
+  font-family:
+    'Segoe UI Variable Display', 'Segoe UI', Inter, system-ui, -apple-system,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+
+  /* Dark Smoked Obsidian Glass tokens */
+  --island-bg: linear-gradient(
+    180deg,
+    rgba(16, 22, 36, 0.84) 0%,
+    rgba(11, 15, 24, 0.8) 100%
+  );
+  --island-unfurl-bg: linear-gradient(
+    180deg,
+    rgba(20, 28, 46, 0.94) 0%,
+    rgba(12, 17, 28, 0.92) 100%
+  );
+  --island-blur: blur(28px) saturate(1.45);
+  --island-shadow:
+    0 20px 52px rgba(0, 0, 0, 0.52),
+    0 4px 16px rgba(0, 0, 0, 0.3);
+  --island-rim-grad: radial-gradient(
+    76% 120% at 50% 0%,
+    rgba(236, 246, 255, 0.78) 0%,
+    rgba(196, 226, 255, 0.3) 50%,
+    rgba(175, 205, 240, 0.14) 100%
+  );
+  --island-inner-bloom: radial-gradient(
+    68% 54% at 50% 0%,
+    rgba(215, 236, 255, 0.16) 0%,
+    rgba(195, 226, 255, 0.04) 55%,
+    transparent 100%
+  );
+  --island-text: #f4f8ff;
+  --island-text-muted: #9cb0ca;
+  --island-thumb-bg: rgba(255, 255, 255, 0.07);
+  --island-thumb-border: rgba(226, 240, 255, 0.14);
+  --island-thumb-glyph: #d8e7fa;
+  --island-btn-bg: rgba(255, 255, 255, 0.08);
+  --island-btn-hover: rgba(255, 255, 255, 0.15);
+  --island-btn-border: rgba(226, 240, 255, 0.12);
+  --island-btn-ink: #dce7f7;
+  --island-pearl-bg: rgba(242, 247, 255, 0.92);
+  --island-pearl-hover: #ffffff;
+  --island-pearl-ink: #0b1120;
+  --island-track-bg: rgba(226, 240, 255, 0.1);
+  --island-ring-track: rgba(226, 240, 255, 0.14);
+}
+
+.vela-replica .celestial-island {
+  position: relative;
+  background: var(--island-bg);
+  backdrop-filter: var(--island-blur);
+  -webkit-backdrop-filter: var(--island-blur);
+  box-shadow: var(--island-shadow);
+  color: var(--island-text);
+  border: none;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.vela-replica .celestial-island::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--island-rim-grad);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.vela-replica .celestial-island::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--island-inner-bloom);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.vela-replica .hmos-incoming-card {
+  position: absolute;
+  top: 86px;
+  z-index: 30;
+  width: 344px;
+  max-width: calc(100% - 24px);
+  min-height: 66px;
+  border-radius: 22px;
+  transform-origin: top center;
+  will-change: transform, opacity;
+}
+
+.vela-replica .island-capsule {
+  height: 66px;
+  padding: 0 12px;
+  border-radius: 22px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vela-replica .island-single-capsule {
+  position: absolute;
+  top: 86px;
+  width: 344px;
+  max-width: calc(100% - 24px);
+  height: 66px;
+  min-height: 66px;
+  padding: 0 12px;
+}
+
+.vela-replica .island-thumb-ring-wrap {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+}
+
+.vela-replica .island-squircle-ring {
+  position: absolute;
+  inset: 0;
+  width: 46px;
+  height: 46px;
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px rgba(186, 230, 253, 0.55));
+}
+
+.vela-replica .island-ring-track {
+  fill: none;
+  stroke: var(--island-ring-track);
+  stroke-width: 2.2;
+}
+
+.vela-replica .island-ring-arc {
+  fill: none;
+  stroke: url(#vela-island-ring-grad);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 120ms linear;
+}
+
+.vela-replica .island-squircle-thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--island-thumb-bg);
+  border: 1px solid var(--island-thumb-border);
+  color: var(--island-thumb-glyph);
+  position: relative;
+  z-index: 2;
+}
+
+.vela-replica .island-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: relative;
+  z-index: 2;
+  text-align: left;
+}
+
+.vela-replica .island-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.012em;
+  color: var(--island-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .island-meta {
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--island-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .island-meta.is-copied {
+  color: #6ee7b7;
+  font-weight: 560;
+}
+
+.vela-replica .island-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+}
+
+.vela-replica .island-pearl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: none;
+  background: var(--island-pearl-bg);
+  color: var(--island-pearl-ink);
+  font-size: 12px;
+  font-weight: 640;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  transition: background 140ms ease, transform 120ms ease;
+}
+
+.vela-replica .island-pearl-btn:hover {
+  background: var(--island-pearl-hover);
+  transform: translateY(-0.5px);
+}
+
+.vela-replica .island-circle-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--island-btn-border);
+  background: var(--island-btn-bg);
+  color: var(--island-btn-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  transition: background 140ms ease, transform 120ms ease;
+}
+
+.vela-replica .island-circle-btn:hover {
+  background: var(--island-btn-hover);
+  transform: scale(1.04);
+}
+
+.vela-replica .island-circle-btn.is-copied {
+  background: rgba(52, 211, 153, 0.22);
+  border-color: rgba(110, 231, 183, 0.52);
+  color: #6ee7b7;
+  transform: scale(1.05);
+}
+
+.vela-replica .island-circle-btn.is-skip {
+  width: 26px;
+  height: 26px;
+}
+
+.vela-replica .island-filament-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--island-track-bg);
+  pointer-events: none;
+  z-index: 5;
+  overflow: hidden;
+}
+
+.vela-replica .island-filament-fill {
+  position: relative;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    rgba(242, 250, 255, 0.72) 0%,
+    #bae6fd 62%,
+    #7dd3fc 100%
+  );
+  box-shadow: 0 0 10px rgba(186, 230, 253, 0.78);
+  transition: width 110ms linear;
+}
+
+.vela-replica .island-filament-fill::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: -2px;
+  bottom: -2px;
+  width: 14px;
+  background: radial-gradient(
+    circle at 100% 50%,
+    #ffffff 0%,
+    rgba(186, 230, 253, 0.75) 55%,
+    transparent 100%
+  );
+}
+
+.vela-replica .hmos-autohide-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #f2faff 0%, #bae6fd 52%, #7dd3fc 100%);
+  box-shadow: 0 0 10px rgba(186, 230, 253, 0.72);
+  transform-origin: left center;
+  animation: velaAutohide 5500ms linear forwards;
+  pointer-events: none;
+  z-index: 5;
+}
+
+@keyframes velaAutohide {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.vela-replica .island-outgoing-pill {
+  position: absolute;
+  top: 28px;
+  z-index: 30;
+  width: 284px;
+  max-width: calc(100% - 24px);
+  height: 52px;
+  padding: 0 10px 0 13px;
+  border-radius: 26px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  transition: top 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vela-replica .island-outgoing-pill.is-below-portal {
+  top: 86px;
+}
+
+.vela-replica .island-sent-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--island-pearl-bg);
+  color: var(--island-pearl-ink);
+  box-shadow: 0 0 12px rgba(186, 230, 253, 0.45);
+  position: relative;
+  z-index: 2;
+}
+
+.vela-replica .island-pulse-orb {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: radial-gradient(circle, #ffffff 0%, #bae6fd 58%, #7dd3fc 100%);
+  box-shadow: 0 0 10px rgba(186, 230, 253, 0.82);
+  position: relative;
+  z-index: 2;
+  animation: velaOrbPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes velaOrbPulse {
+  0%,
+  100% {
+    transform: scale(0.92);
+    box-shadow: 0 0 8px rgba(186, 230, 253, 0.65);
+  }
+  50% {
+    transform: scale(1.18);
+    box-shadow: 0 0 14px rgba(242, 250, 255, 0.98);
+  }
+}
+
+.vela-replica .island-outgoing-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  color: var(--island-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .island-outgoing-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.22;
+  color: var(--island-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.vela-replica .island-outgoing-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.vela-replica .island-outgoing-speed {
+  flex-shrink: 0;
+}
+
+/* ----------------------------------------------------------------------------
+ * 2. VELA v2.1 COOL SLATE-OBSIDIAN MONOCHROME DESKTOP TRAY
+ * ---------------------------------------------------------------------------- */
+.vela-replica .tray-shell {
+  --tray-bg: #14171e;
+  --tray-border: rgba(255, 255, 255, 0.09);
+  --tray-card: #1a1e28;
+  --tray-divider: #232836;
+  --tray-row-active: #1e2330;
+  --tray-row-hover: rgba(30, 35, 48, 0.72);
+  --tray-footer: #101319;
+  --tray-pill-bg: #242a38;
+  --tray-pill-hover: #2c3344;
+  --tray-pill-border: rgba(255, 255, 255, 0.08);
+  --tray-pill-text: #c7d0df;
+  --tray-primary-bg: #f5f7fa;
+  --tray-primary-ink: #14171e;
+  --tray-keycap-bg: #1b202b;
+  --tray-keycap-border: rgba(255, 255, 255, 0.1);
+  --tray-keycap-text: #8b95a5;
+  --tray-text: #f5f7fa;
+  --tray-text-sec: #8b95a5;
+  --tray-text-muted: #555e70;
+  --tray-section: #6e788a;
+  --tray-icon: #9aa5b6;
+  --tray-online: #34d399;
+  --tray-toggle-on-bg: #f5f7fa;
+  --tray-toggle-on-knob: #14171e;
+  --tray-toggle-off-bg: #2b3140;
+  --tray-toggle-off-knob: #8b95a5;
+  --tray-seg-bg: #12151c;
+  --tray-seg-active: #282f3e;
+  --tray-menu-bg: #181c26;
+  --tray-menu-border: rgba(255, 255, 255, 0.11);
+  --tray-menu-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
+  --tray-toast-bg: #202634;
+
+  position: relative;
+  width: 100%;
+  height: 512px;
+  display: flex;
+  flex-direction: column;
+  background: var(--tray-bg);
+  color: var(--tray-text);
+  border: 1px solid var(--tray-border);
+  border-radius: 14px;
+  overflow: hidden;
+  font-family:
+    'Segoe UI Variable Text', 'Segoe UI', Inter, system-ui, -apple-system,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  box-sizing: border-box;
+  box-shadow:
+    0 24px 64px -16px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  text-align: left;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.vela-replica .tray-shell[data-theme='light'] {
+  --tray-bg: #f8f9fb;
+  --tray-border: rgba(17, 20, 27, 0.14);
+  --tray-card: #ffffff;
+  --tray-divider: #e4e7ee;
+  --tray-row-active: #eef1f6;
+  --tray-row-hover: rgba(238, 241, 246, 0.78);
+  --tray-footer: #f1f3f7;
+  --tray-pill-bg: #e7ebf3;
+  --tray-pill-hover: #dde3ee;
+  --tray-pill-border: rgba(17, 20, 27, 0.09);
+  --tray-pill-text: #2c3444;
+  --tray-primary-bg: #11141b;
+  --tray-primary-ink: #ffffff;
+  --tray-keycap-bg: #ffffff;
+  --tray-keycap-border: rgba(17, 20, 27, 0.12);
+  --tray-keycap-text: #5b6475;
+  --tray-text: #11141b;
+  --tray-text-sec: #5b6475;
+  --tray-text-muted: #98a1b2;
+  --tray-section: #6c7587;
+  --tray-icon: #5b6475;
+  --tray-online: #10b981;
+  --tray-toggle-on-bg: #11141b;
+  --tray-toggle-on-knob: #ffffff;
+  --tray-toggle-off-bg: #d5dbe6;
+  --tray-toggle-off-knob: #ffffff;
+  --tray-seg-bg: #eef1f6;
+  --tray-seg-active: #ffffff;
+  --tray-menu-bg: #ffffff;
+  --tray-menu-border: rgba(17, 20, 27, 0.12);
+  --tray-menu-shadow: 0 12px 30px rgba(17, 20, 27, 0.14);
+  --tray-toast-bg: #181c26;
+}
+
+.vela-replica .tray-header {
+  height: 48px;
+  min-height: 48px;
+  padding: 0 12px 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--tray-divider);
+  background: var(--tray-bg);
+}
+
+.vela-replica .tray-sub-header {
+  justify-content: space-between;
+}
+
+.vela-replica .tray-brand-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tray-text);
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-sail-svg {
+  display: block;
+}
+
+.vela-replica .tray-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--tray-text);
+  font-size: 13.5px;
+  font-weight: 450;
+  letter-spacing: -0.01em;
+}
+
+.vela-replica .tray-search-input::placeholder {
+  color: var(--tray-section);
+}
+
+.vela-replica .tray-header-icons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--tray-icon);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-icon-btn:hover {
+  background: var(--tray-row-active);
+  color: var(--tray-text);
+}
+
+.vela-replica .tray-icon-btn.is-copied {
+  color: var(--tray-online);
+}
+
+.vela-replica .tray-icon-xs {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.vela-replica .tray-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: var(--tray-text);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  cursor: pointer;
+  padding: 4px 6px 4px 2px;
+  border-radius: 7px;
+  transition: background 120ms ease;
+}
+
+.vela-replica .tray-back-btn:hover {
+  background: var(--tray-row-active);
+}
+
+.vela-replica .tray-esc-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.vela-replica .tray-shell kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--tray-keycap-bg);
+  border: 1px solid var(--tray-keycap-border);
+  color: var(--tray-keycap-text);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+.vela-replica .tray-keycaps {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.vela-replica .tray-kbd-sm {
+  min-width: 19px;
+}
+
+.vela-replica .tray-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tray-divider) transparent;
+}
+
+.vela-replica .tray-settings-body {
+  padding: 12px 14px;
+  gap: 0;
+}
+
+.vela-replica .tray-body::-webkit-scrollbar {
+  width: 4px;
+}
+
+.vela-replica .tray-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.vela-replica .tray-body::-webkit-scrollbar-thumb {
+  background: var(--tray-divider);
+  border-radius: 999px;
+}
+
+.vela-replica .tray-section {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vela-replica .tray-section-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.065em;
+  text-transform: uppercase;
+  color: var(--tray-section);
+  padding: 2px 10px 4px;
+}
+
+.vela-replica .tray-settings-sec-title {
+  padding: 14px 2px 7px;
+}
+
+.vela-replica .tray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vela-replica .tray-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--tray-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease;
+  outline: none;
+}
+
+.vela-replica .tray-row:hover {
+  background: var(--tray-row-hover);
+}
+
+.vela-replica .tray-row.is-selected {
+  background: var(--tray-row-active);
+}
+
+.vela-replica .tray-device-row {
+  min-height: 44px;
+}
+
+.vela-replica .tray-device-row.is-offline {
+  min-height: 36px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  opacity: 0.48;
+}
+
+.vela-replica .tray-device-row.is-offline:hover {
+  background: transparent;
+}
+
+.vela-replica .tray-row-icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tray-icon);
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-row.is-selected .tray-row-icon {
+  color: var(--tray-text);
+}
+
+.vela-replica .tray-row-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vela-replica .tray-row-name {
+  font-size: 13.5px;
+  font-weight: 520;
+  letter-spacing: -0.012em;
+  color: var(--tray-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .tray-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--tray-text-sec);
+  line-height: 1.15;
+}
+
+.vela-replica .tray-online-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tray-online);
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-portal-badge {
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--tray-pill-bg);
+  border: 1px solid var(--tray-pill-border);
+  color: var(--tray-pill-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-offline-label {
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--tray-text-muted);
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-nearby-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-pill-btn {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  background: var(--tray-pill-bg);
+  border: 1px solid var(--tray-pill-border);
+  color: var(--tray-pill-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-pill-btn:hover {
+  background: var(--tray-pill-hover);
+  color: var(--tray-text);
+}
+
+.vela-replica .tray-quick-row {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+}
+
+.vela-replica .tray-quick-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 470;
+  color: var(--tray-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .tray-quick-right {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-quick-target {
+  max-width: 138px;
+  font-size: 12px;
+  color: var(--tray-text-sec);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .tray-empty-row {
+  padding: 12px 10px;
+  font-size: 12.5px;
+  color: var(--tray-text-sec);
+}
+
+.vela-replica .tray-footer {
+  height: 42px;
+  min-height: 42px;
+  padding: 0 14px;
+  background: var(--tray-footer);
+  border-top: 1px solid var(--tray-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vela-replica .tray-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vela-replica .tray-footer-guest-label {
+  font-size: 12px;
+  font-weight: 470;
+  color: var(--tray-text-sec);
+  white-space: nowrap;
+}
+
+.vela-replica .tray-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-footer-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--tray-divider);
+}
+
+.vela-replica .tray-footer-cmd {
+  border: none;
+  background: transparent;
+  color: var(--tray-text-sec);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.vela-replica .tray-footer-cmd:hover,
+.vela-replica .tray-footer-cmd.is-open {
+  background: var(--tray-row-active);
+  color: var(--tray-text);
+}
+
+.vela-replica .tray-footer-cmd-primary {
+  color: var(--tray-text);
+  font-weight: 560;
+}
+
+.vela-replica .tray-footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tray-text-sec);
+}
+
+.vela-replica .tray-switch {
+  position: relative;
+  border: none;
+  border-radius: 999px;
+  background: var(--tray-toggle-off-bg);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  transition: background 150ms ease;
+}
+
+.vela-replica .tray-switch-md {
+  width: 34px;
+  height: 19px;
+}
+
+.vela-replica .tray-switch-sm {
+  width: 30px;
+  height: 17px;
+}
+
+.vela-replica .tray-switch.is-on {
+  background: var(--tray-toggle-on-bg);
+}
+
+.vela-replica .tray-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  border-radius: 50%;
+  background: var(--tray-toggle-off-knob);
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 150ms ease;
+}
+
+.vela-replica .tray-switch-md .tray-switch-knob {
+  width: 15px;
+  height: 15px;
+}
+
+.vela-replica .tray-switch-sm .tray-switch-knob {
+  width: 13px;
+  height: 13px;
+}
+
+.vela-replica .tray-switch-md.is-on .tray-switch-knob {
+  transform: translateX(15px);
+  background: var(--tray-toggle-on-knob);
+}
+
+.vela-replica .tray-switch-sm.is-on .tray-switch-knob {
+  transform: translateX(13px);
+  background: var(--tray-toggle-on-knob);
+}
+
+.vela-replica .tray-menu-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+}
+
+.vela-replica .tray-actions-menu {
+  position: absolute;
+  right: 10px;
+  bottom: 48px;
+  width: 224px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--tray-menu-bg);
+  border: 1px solid var(--tray-menu-border);
+  box-shadow: var(--tray-menu-shadow);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.vela-replica .tray-menu-item {
+  width: 100%;
+  height: 31px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tray-text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 460;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 90ms ease;
+}
+
+.vela-replica .tray-menu-item.is-selected,
+.vela-replica .tray-menu-item:hover {
+  background: var(--tray-row-active);
+}
+
+.vela-replica .tray-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--tray-icon);
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-menu-item.is-selected .tray-menu-icon {
+  color: var(--tray-text);
+}
+
+.vela-replica .tray-menu-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .tray-menu-badge {
+  font-size: 10.5px;
+  color: var(--tray-text-sec);
+  background: var(--tray-pill-bg);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.vela-replica .tray-menu-divider {
+  height: 1px;
+  background: var(--tray-divider);
+  margin: 4px;
+}
+
+.vela-replica .tray-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 50px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 28px);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--tray-toast-bg);
+  border: 1px solid var(--tray-menu-border);
+  color: #f5f7fa;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.vela-replica .tray-group-card {
+  border-radius: 10px;
+  background: var(--tray-card);
+  border: 1px solid var(--tray-divider);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.vela-replica .tray-group-row {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: none;
+  background: transparent;
+  color: var(--tray-text);
+  font-family: inherit;
+  text-align: left;
+  box-sizing: border-box;
+}
+
+.vela-replica .tray-group-row + .tray-group-row,
+.vela-replica .tray-hist-row + .tray-hist-row {
+  border-top: 1px solid var(--tray-divider);
+}
+
+.vela-replica .tray-group-row.is-clickable {
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.vela-replica .tray-group-row.is-clickable:hover {
+  background: var(--tray-row-active);
+}
+
+.vela-replica .tray-group-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vela-replica .tray-group-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--tray-text);
+  letter-spacing: -0.01em;
+}
+
+.vela-replica .tray-group-sub {
+  font-size: 11.5px;
+  color: var(--tray-text-sec);
+  line-height: 1.25;
+}
+
+.vela-replica .tray-group-val {
+  font-size: 12.5px;
+  color: var(--tray-text-sec);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .tray-ip-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vela-replica .tray-ip-val {
+  font-size: 12.5px;
+  color: var(--tray-text);
+  opacity: 0.88;
+}
+
+.vela-replica .tray-group-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--tray-text-sec);
+}
+
+.vela-replica .tray-mono {
+  font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace;
+}
+
+.vela-replica .tray-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--tray-seg-bg);
+  border: 1px solid var(--tray-divider);
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-seg-btn {
+  border: none;
+  border-radius: 5px;
+  padding: 3px 9px;
+  background: transparent;
+  color: var(--tray-text-sec);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.vela-replica .tray-seg-btn:hover {
+  color: var(--tray-text);
+}
+
+.vela-replica .tray-seg-btn.is-active {
+  background: var(--tray-seg-active);
+  color: var(--tray-text);
+}
+
+.vela-replica .tray-hist-row {
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vela-replica .tray-hist-glyph {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--tray-row-active);
+  color: var(--tray-icon);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.vela-replica .tray-hist-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vela-replica .tray-hist-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tray-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .tray-hist-meta {
+  font-size: 11px;
+  color: var(--tray-text-sec);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-replica .tray-hist-meta.is-copied {
+  color: var(--tray-online);
+  font-weight: 550;
+}
+
+.vela-replica .tray-hist-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Narrow phone (< 640px) hygiene: hide desktop keycaps inside tray so 360px breathes */
+@media (max-width: 639px) {
+  .vela-replica .tray-shell {
+    height: 492px;
+  }
+
+  .vela-replica .tray-keycaps,
+  .vela-replica .tray-kbd-sm,
+  .vela-replica .tray-esc-btn {
+    display: none;
+  }
+
+  .vela-replica .tray-footer {
+    padding: 0 11px;
+    gap: 6px;
+  }
+
+  .vela-replica .tray-group-row {
+    padding: 8px 11px;
+    gap: 8px;
+  }
+
+  .vela-replica .tray-seg-btn {
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 420px) {
+  .vela-replica .island-single-capsule {
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .vela-replica .island-pearl-btn {
+    padding: 0 10px;
+    height: 26px;
+    font-size: 11.5px;
+  }
+
+  .vela-replica .island-circle-btn {
+    width: 26px;
+    height: 26px;
+  }
+
+  .vela-replica .island-circle-btn.is-mobile-optional {
+    display: none;
+  }
+}

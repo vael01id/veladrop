@@ -11,6 +11,7 @@ export interface EclipseMotionState {
 interface EclipseLayout {
   centerYNorm: number
   baseRNorm: number
+  isMobileArch: boolean
 }
 
 function computeEclipseLayout(width: number, height: number): EclipseLayout {
@@ -19,31 +20,46 @@ function computeEclipseLayout(width: number, height: number): EclipseLayout {
   const minDim = Math.min(safeW, safeH)
   const aspect = safeW / safeH
 
-  // Smoothly scale from portrait/tablet fit to expansive ~800px desktop eclipse
+  // Portrait / mobile (< 720px): sweeping celestial horizon crown above hero text
+  if (safeW < 720) {
+    const rPx = Math.max(safeW * 0.82, 295)
+    const topArchY = Math.max(96, safeH * 0.14)
+    const targetCenterFromTop = topArchY + rPx
+    const centerYNorm = Math.max(
+      -0.25,
+      Math.min(0.56, 1 - targetCenterFromTop / safeH),
+    )
+    return {
+      centerYNorm,
+      baseRNorm: rPx / minDim,
+      isMobileArch: true,
+    }
+  }
+
+  // Tablet & desktop (>= 720px): full 360-degree optical eclipse framing centered text
   const tAspect = Math.max(0, Math.min(1, (aspect - 0.6) / 0.65))
   const smoothAspect = tAspect * tAspect * (3 - 2 * tAspect)
-  const desiredR = 0.415 + (0.455 - 0.415) * smoothAspect
+  const desiredR = 0.455 + (0.482 - 0.455) * smoothAspect
 
-  // Keep clean clearance below the 56px navbar on short laptops (1280x720) and phones
-  const topClearPx = safeH < 740 ? 70 : 64
-  const bottomClearPx = safeH < 740 ? 30 : 24
+  const topClearPx = safeH < 740 ? 48 : 50
+  const bottomClearPx = safeH < 740 ? 16 : 18
   const maxVertR = Math.max(
     0.3,
     (safeH - topClearPx - bottomClearPx) / (2 * minDim),
   )
-  const maxHorizR = (safeW * 0.43) / minDim
+  const maxHorizR = (safeW * 0.475) / minDim
   const baseRNorm = Math.min(desiredR, maxVertR, maxHorizR)
 
   const targetCenterFromTop =
     aspect < 1
-      ? safeH * 0.51
-      : Math.max(topClearPx + baseRNorm * minDim, safeH * 0.518)
+      ? safeH * 0.505
+      : Math.max(topClearPx + baseRNorm * minDim, safeH * 0.515)
   const centerYNorm = Math.max(
     0.42,
     Math.min(0.54, 1 - targetCenterFromTop / safeH),
   )
 
-  return { centerYNorm, baseRNorm }
+  return { centerYNorm, baseRNorm, isMobileArch: false }
 }
 
 interface SparkleRingCanvasProps {
@@ -67,7 +83,7 @@ const RING_FRAGMENT_SRC = `#version 300 es
 precision highp float;
 
 uniform vec2 uResolution;
-uniform vec2 uRingLayout;
+uniform vec3 uRingLayout;
 uniform float uTime;
 uniform float uMouseAngle;
 uniform float uHoverBoost;
@@ -150,9 +166,10 @@ void main() {
   float angle = atan(p.y, p.x);
   vec2 ringDir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
 
-  // Adaptive eclipse radius framing headline and buttons across every viewport
+  // Adaptive optical circle radius framing headline and buttons cleanly
   float baseR = uRingLayout.y;
-  float breathe = 1.0 + 0.006 * sin(uTime * 0.95);
+  float isMobileArch = uRingLayout.z;
+  float breathe = 1.0 + 0.005 * sin(uTime * 0.95);
   float R = baseR * breathe * (1.0 - 0.015 * uHoverBoost);
 
   // Ring materializes as scattered sparkle shards converge (1.0s -> 2.75s)
@@ -170,66 +187,71 @@ void main() {
 
   // Asymmetric crescent falloff continuously revolving or tracking cursor
   float facing = 0.5 + 0.5 * cos(angDiff);
-  float crescent = pow(facing, 1.7);
-  float glint = pow(facing, 8.2);
-  float backRim = pow(1.0 - facing, 4.8) * 0.16;
+  float crescent = pow(facing, 1.75);
+  float glint = pow(facing, 8.5);
+  float backRim = pow(1.0 - facing, 4.8) * mix(0.16, 0.04, isMobileArch);
 
-  // Living plasma ripple flowing continuously around the rim
-  float nMain = fbm(ringDir * 2.4 + vec2(uTime * 0.26, -uTime * 0.2));
-  float nFine = snoise(ringDir * 5.8 - vec2(uTime * 0.42, uTime * 0.31));
-  float organicR =
-    R + (nMain * 0.0048 + nFine * 0.0017) * (0.42 + 0.58 * crescent);
-  float d = r - organicR;
+  // Mathematically pure optical circle core with zero radial wobble
+  float d = r - R;
 
   // Precision thin core (2px-4px) with fusion bloom when shards lock in
   float coreHalfW =
-    mix(1.15, 2.35, crescent) * px * (1.0 + 0.14 * uHoverBoost + 0.35 * fusionFlash);
+    mix(1.05, 2.25, crescent) * px * (1.0 + 0.14 * uHoverBoost + 0.3 * fusionFlash);
   float core = exp(-(d * d) / max(coreHalfW * coreHalfW, 1e-8));
   float coreWeight =
-    (0.18 + 0.82 * crescent + backRim) * (1.0 + 0.25 * uHoverBoost + 0.32 * fusionFlash);
+    (mix(0.18, 0.08, isMobileArch) + 0.84 * crescent + backRim) *
+    (1.0 + 0.25 * uHoverBoost + 0.3 * fusionFlash);
 
-  // Primary traveling orbital comet arc gliding along the main rim
+  // Primary traveling orbital comet arc gliding cleanly along the pure circle
+  float pulseWeight = mix(1.0, 0.28 + 0.72 * facing, isMobileArch);
   float pulseA = mod(angle - uTime * 0.78 + PI, TAU) - PI;
   float pulseTail = exp(-max(0.0, -pulseA) * 2.1) * smoothstep(0.28, -0.02, pulseA);
   float pulseHead = exp(-(pulseA * pulseA) / 0.032);
   float rimPulse =
     (pulseHead * 0.9 + pulseTail * 0.45) *
-    exp(-(d * d) / max((3.4 * px) * (3.4 * px), 1e-8)) *
-    formEase;
+    exp(-(d * d) / max((3.2 * px) * (3.2 * px), 1e-8)) *
+    formEase *
+    pulseWeight;
 
   // Secondary subtle harmonic pulse on opposite side
   float pulse2A = mod(angle + uTime * 0.46 + 1.4 + PI, TAU) - PI;
   float pulse2 =
     exp(-(pulse2A * pulse2A) / 0.045) *
-    exp(-(d * d) / max((2.5 * px) * (2.5 * px), 1e-8)) *
-    0.48 *
-    formEase;
+    exp(-(d * d) / max((2.4 * px) * (2.4 * px), 1e-8)) *
+    0.46 *
+    formEase *
+    pulseWeight;
 
-  // Inner lunar glow and breathing atmospheric corona
+  // Inner lunar glow and diffuse outer atmospheric corona with silky fBM plasma
   float innerGlowW = (d > 0.0 ? 0.017 : 0.0085) * (0.76 + 0.48 * crescent);
   float innerGlow =
-    exp(-abs(d) / innerGlowW) * (0.18 + 0.54 * crescent + 0.32 * glint);
+    exp(-abs(d) / innerGlowW) * (0.16 + 0.54 * crescent + 0.32 * glint);
 
   float coronaW =
-    (d > 0.0 ? 0.082 : 0.028) * (1.0 + 0.3 * crescent + 0.24 * uHoverBoost);
-  float plasma =
-    0.7 + 0.4 * fbm(ringDir * 3.1 + vec2(-uTime * 0.28, uTime * 0.22) + d * 5.0);
+    (d > 0.0 ? 0.082 : 0.024) * (1.0 + 0.3 * crescent + 0.24 * uHoverBoost);
+  float outerOnly = smoothstep(-0.002, 0.02, d);
+  float plasma = mix(
+    1.0,
+    0.72 + 0.38 * fbm(ringDir * 3.0 + vec2(-uTime * 0.26, uTime * 0.2) + d * 4.8),
+    outerOnly
+  );
   float outerCorona =
     exp(-(d * d) / (coronaW * coronaW)) *
     plasma *
-    (0.1 + 0.48 * crescent) *
-    (1.0 + 0.38 * uHoverBoost + 0.28 * fusionFlash);
+    (0.09 + 0.48 * crescent) *
+    (1.0 + 0.38 * uHoverBoost + 0.26 * fusionFlash);
 
   // Outer concentric 1px ghost orbit with counter-rotating silver spark
-  float dGhost = r - R * 1.09;
-  float ghostW = 0.88 * px;
+  float dGhost = r - R * mix(1.09, 1.065, isMobileArch);
+  float ghostW = 0.85 * px;
   float ghostLine = exp(-(dGhost * dGhost) / max(ghostW * ghostW, 1e-8));
   float ghostArc = 0.16 + 0.84 * pow(facing, 1.3);
   float ghostSparkA = mod(angle + uTime * 0.52 + PI, TAU) - PI;
   float ghostSpark =
     exp(-(ghostSparkA * ghostSparkA) / 0.05) *
-    exp(-(dGhost * dGhost) / max((2.6 * px) * (2.6 * px), 1e-8)) *
-    0.72;
+    exp(-(dGhost * dGhost) / max((2.5 * px) * (2.5 * px), 1e-8)) *
+    0.72 *
+    pulseWeight;
   float ghostReveal = smoothstep(0.25, 1.0, formEase) * ringReveal;
 
   vec3 col = vec3(0.0);
@@ -242,10 +264,12 @@ void main() {
 
   float uvX = gl_FragCoord.x / res.x;
   float uvY = gl_FragCoord.y / res.y;
-  float horizFade = smoothstep(0.0, 0.045, uvX) * smoothstep(1.0, 0.955, uvX);
-  float topFade = smoothstep(0.998, 0.915, uvY);
-  float bottomFade = smoothstep(0.0, 0.12, uvY);
-  float edgeFade = smoothstep(0.92, 0.62, length(p * vec2(0.74, 0.92)));
+  float horizFade = smoothstep(0.0, 0.015, uvX) * smoothstep(1.0, 0.985, uvX);
+  float topFade = smoothstep(1.0, 0.955, uvY);
+  float bottomFade = smoothstep(0.0, 0.065, uvY);
+  float edgeOut = mix(1.04, 1.62, isMobileArch);
+  float edgeIn = mix(0.72, 1.08, isMobileArch);
+  float edgeFade = smoothstep(edgeOut, edgeIn, length(p * vec2(0.72, 0.88)));
   col *= horizFade * topFade * bottomFade * edgeFade;
 
   col = clamp(col / (1.0 + col * 0.16), 0.0, 1.0);
@@ -263,7 +287,7 @@ layout(location = 0) in vec4 aSeed;
 layout(location = 1) in vec4 aMeta;
 
 uniform vec2 uResolution;
-uniform vec2 uRingLayout;
+uniform vec3 uRingLayout;
 uniform float uTime;
 uniform float uHoverBoost;
 
@@ -279,7 +303,8 @@ void main() {
   vec2 center = vec2(res.x * 0.5, res.y * uRingLayout.x);
 
   float baseR = uRingLayout.y;
-  float breathe = 1.0 + 0.006 * sin(uTime * 0.95);
+  float isMobileArch = uRingLayout.z;
+  float breathe = 1.0 + 0.005 * sin(uTime * 0.95);
   float R = baseR * breathe * (1.0 - 0.015 * uHoverBoost);
 
   float delay = aSeed.w;
@@ -295,14 +320,15 @@ void main() {
 
   // Radial band around the ring once converged
   float isKeeper = step(0.5, aMeta.w);
-  float radialJitter = (fract(aMeta.z * 7.13) - 0.45) * mix(0.012, 0.055, isKeeper);
-  float radialWave = sin(uTime * (1.15 + abs(aMeta.y) * 2.5) + aMeta.z * TAU) * 0.01 * isKeeper;
+  float radialJitter = (fract(aMeta.z * 7.13) - 0.45) * mix(0.012, 0.048, isKeeper);
+  float radialWave = sin(uTime * (1.15 + abs(aMeta.y) * 2.5) + aMeta.z * TAU) * 0.009 * isKeeper;
   float finalR = R * (1.0 + radialJitter + radialWave);
 
   vec2 targetPos = vec2(cos(curA), sin(curA)) * finalR;
 
-  // Scattered initial shard position across the viewport
-  vec2 startPos = aSeed.xy;
+  // Scattered initial shard position scaled proportionally to ring span
+  float scatterScale = mix(1.0, R / 0.46, isMobileArch);
+  vec2 startPos = aSeed.xy * scatterScale;
   // Add subtle ambient float while waiting to launch
   startPos += vec2(sin(uTime * 0.9 + aMeta.z * TAU), cos(uTime * 0.8 + aSeed.z)) * 0.012 * (1.0 - ease);
 
@@ -322,7 +348,7 @@ void main() {
   float twinkle = 0.55 + 0.45 * sin(uTime * (3.1 + fract(aMeta.z * 5.3) * 3.4) + aMeta.z * TAU);
 
   float uvY = posPx.y / res.y;
-  float frameMask = smoothstep(0.995, 0.92, uvY) * smoothstep(0.0, 0.1, uvY);
+  float frameMask = smoothstep(1.0, 0.955, uvY) * smoothstep(0.0, 0.065, uvY);
 
   vAlpha = appear * fadeAfterFuse * twinkle * (0.78 + 0.55 * fusionBurst + 0.25 * uHoverBoost) * frameMask;
   vTint = fract(aMeta.z * 11.7);
@@ -574,6 +600,7 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
     let bufH = 0
     let centerYNorm = 0.48
     let baseRNorm = 0.44
+    let isMobileArch = false
     let isVisible = true
     let isPageVisible = !document.hidden
     let isContextLost = false
@@ -591,6 +618,12 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       const layout = computeEclipseLayout(rect.width, rect.height)
       centerYNorm = layout.centerYNorm
       baseRNorm = layout.baseRNorm
+      if (layout.isMobileArch !== isMobileArch) {
+        isMobileArch = layout.isMobileArch
+        if (isMobileArch) {
+          currentAngle = Math.PI * 0.5
+        }
+      }
       if (motionRef?.current) {
         motionRef.current.centerYNorm = layout.centerYNorm
       }
@@ -622,8 +655,10 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       const elapsed = (now - startTime) / 1000
 
       const motion = motionRef?.current
-      // Continuous smooth orbital revolution when idle; tracks pointer specular angle on hover
-      const idleAngle = DEFAULT_ANGLE - elapsed * 0.42
+      // Smooth 360-degree revolution on desktop; graceful crowning horizon arc on mobile
+      const idleAngle = isMobileArch
+        ? Math.PI * 0.5 + Math.sin(elapsed * 0.45) * 0.55
+        : DEFAULT_ANGLE - elapsed * 0.42
       const targetAngle = motion?.pointerActive ? motion.targetAngle : idleAngle
       let angleDelta = targetAngle - currentAngle
       while (angleDelta > Math.PI) angleDelta -= Math.PI * 2
@@ -635,12 +670,14 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
 
       gl.clear(gl.COLOR_BUFFER_BIT)
 
+      const archFlag = isMobileArch ? 1 : 0
+
       // Pass 1: Living Celestial Eclipse Ring
       gl.disable(gl.BLEND)
       gl.useProgram(ringProgram)
       gl.bindVertexArray(quadVao)
       gl.uniform2f(rRes, bufW, bufH)
-      gl.uniform2f(rLayout, centerYNorm, baseRNorm)
+      gl.uniform3f(rLayout, centerYNorm, baseRNorm, archFlag)
       gl.uniform1f(rTime, elapsed)
       gl.uniform1f(rMouse, currentAngle)
       gl.uniform1f(rHover, currentHover)
@@ -652,7 +689,7 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       gl.useProgram(sparkleProgram)
       gl.bindVertexArray(sparkleVao)
       gl.uniform2f(sRes, bufW, bufH)
-      gl.uniform2f(sLayout, centerYNorm, baseRNorm)
+      gl.uniform3f(sLayout, centerYNorm, baseRNorm, archFlag)
       gl.uniform1f(sTime, elapsed)
       gl.uniform1f(sHover, currentHover)
       gl.drawArrays(gl.POINTS, 0, SPARKLE_COUNT)
@@ -751,10 +788,10 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
     return (
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
+        className="pointer-events-none absolute inset-0 flex items-start justify-center overflow-hidden select-none min-[720px]:items-center"
       >
-        <div className="relative translate-y-[1.5%] h-[min(82vw,320px)] w-[min(82vw,320px)] sm:h-[min(80vw,580px)] sm:w-[min(80vw,580px)] lg:h-[min(78vh,740px)] lg:w-[min(78vh,740px)] xl:h-[min(80vh,780px)] xl:w-[min(80vh,780px)]">
-          <div className="eclipse-fallback-ghost absolute -inset-[9.2%]" />
+        <div className="relative mt-[max(96px,14svh)] h-[max(590px,164vw)] w-[max(590px,164vw)] shrink-0 min-[720px]:mt-0 min-[720px]:translate-y-[1.5%] min-[720px]:h-[min(86vw,680px)] min-[720px]:w-[min(86vw,680px)] lg:h-[min(88vh,820px)] lg:w-[min(88vh,820px)] xl:h-[min(90vh,860px)] xl:w-[min(90vh,860px)]">
+          <div className="eclipse-fallback-ghost absolute -inset-[8.5%]" />
           <div className="eclipse-fallback-ring absolute inset-0" />
           <div className="eclipse-fallback-crescent absolute inset-0 opacity-90" />
         </div>
