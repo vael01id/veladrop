@@ -72,6 +72,7 @@ pub fn run() {
             vela_open_portal,
             vela_begin_incoming_close,
             vela_dismiss_capsule,
+            vela_get_cached_drag_paths,
             vela_portal_drop,
             vela_send_files,
             vela_pick_and_send_files,

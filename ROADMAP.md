@@ -57,3 +57,8 @@
   - Render klip **Animated WebP** (24-bit full color, auto-play loop tanpa banding warna GIF) + **60 FPS MP4** via `ffmpeg`.
   - Host via GitHub `user-attachments` agar repo git tetap ringan.
   - Hero demo *side-by-side* (HP drag masuk Celestial Portal -> detik itu juga kartu meluncur keluar di PC) + grid 3 mini-demo (BLE/Tailscale Pair, Drag-Out Card, Smart Category Folders).
+
+---
+
+## Milestone 5 — v2.1 Zero-Router Public Offline Guest Auto-Connect (Planned)
+- [ ] **Zero-Router Public Offline Guest Auto-Connect**: Instant peer-to-peer Wi-Fi Direct / local hotspot handoff tanpa router publik menggunakan Android `WifiManager.startLocalOnlyHotspot()` dan Windows Rust `WiFiDirectAdvertisementPublisher` SoftAP dengan pertukaran SSID & password otomatis melalui NFC HCE dan Wi-Fi QR offline.

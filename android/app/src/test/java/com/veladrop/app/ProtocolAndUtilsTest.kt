@@ -2,11 +2,13 @@ package com.veladrop.app
 
 import com.veladrop.app.data.AbortedTransferGuard
 import com.veladrop.app.data.AutoMinimizeGate
+import com.veladrop.app.data.CacheHygiene
 import com.veladrop.app.data.GuestTokenStore
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.BleBeaconCodec
+import com.veladrop.app.net.BleBeaconSeenThrottle
 import com.veladrop.app.net.BleProximityStateMachine
 import com.veladrop.app.net.LocalHttpReceiver
 import com.veladrop.app.net.NetworkUtils
@@ -781,11 +783,11 @@ class ProtocolAndUtilsTest {
         )!!
         val sm = BleProximityStateMachine(ownHash)
 
-        // 1. Static desk phone sitting right beside laptop at -45 dBm NEVER false-triggers
+        // 1. Static desk phone sitting across a desk at moderate -68 dBm NEVER false-triggers
         var t = 1_000L
-        val staticRssis = listOf(-45, -44, -46, -45, -44, -45, -46, -45, -44, -45)
+        val staticRssis = listOf(-68, -67, -69, -68, -67, -68, -69, -68, -67, -68)
         for (rssi in staticRssis) {
-            assertNull("Static desk must never trigger lock", sm.onSample(peerBeacon, rssi, t))
+            assertNull("Static moderate-distance device must never trigger lock", sm.onSample(peerBeacon, rssi, t))
             t += 200L
         }
         assertEquals(ProximityPeerPhase.DETECTED, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
@@ -794,22 +796,21 @@ class ProtocolAndUtilsTest {
         t += 6_500L
         assertEquals(ProximityPeerPhase.IDLE, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
 
-        // 3. Real approach: -72 dBm -> rises >= +8 dBm within 1.5s & >= -62 dBm -> holds >= -48 dBm for >= 450ms -> LOCK
+        // 3. Real approach: -72 dBm -> rises >= +8 dBm within 2.0s & >= -62 dBm -> holds >= -58 dBm for >= 450ms -> LOCK
         assertNull(sm.onSample(peerBeacon, -72, t))
         assertEquals(ProximityPeerPhase.DETECTED, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
-        t += 250L; assertNull(sm.onSample(peerBeacon, -66, t))
+        t += 250L; assertNull(sm.onSample(peerBeacon, -64, t))
         t += 250L; assertNull(sm.onSample(peerBeacon, -56, t))
-        t += 250L; assertNull(sm.onSample(peerBeacon, -49, t))
+        t += 250L; assertNull(sm.onSample(peerBeacon, -54, t)) // ema=-60.88, delta=11.12 -> APPROACHING
         assertEquals(ProximityPeerPhase.APPROACHING, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
 
-        // Hold >= -48 dBm: climb EMA above -48 dBm, then verify <450ms does not lock yet and >=450ms locks!
-        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -52.6
-        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -48.2
-        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -45.3 -> starts 450ms hold timer
-        t += 250L; assertNull(sm.onSample(peerBeacon, -42, t)) // 250ms < 450ms -> still APPROACHING
+        // Hold >= -58 dBm (staying below -56 dBm): climb EMA >= -58, then verify <450ms doesn't lock & >=450ms locks!
+        t += 200L; assertNull(sm.onSample(peerBeacon, -55, t)) // ema=-58.82
+        t += 200L; assertNull(sm.onSample(peerBeacon, -55, t)) // ema=-57.48 -> starts 450ms hold timer
+        t += 250L; assertNull(sm.onSample(peerBeacon, -57, t)) // 250ms < 450ms -> still APPROACHING
         t += 250L
-        val lockEvent = sm.onSample(peerBeacon, -42, t) // 500ms >= 450ms -> PROXIMITY_LOCKED!
-        assertTrue("Expected PROXIMITY_LOCKED after continuous >=450ms hold >= -48 dBm", lockEvent != null)
+        val lockEvent = sm.onSample(peerBeacon, -57, t) // 500ms >= 450ms -> PROXIMITY_LOCKED!
+        assertTrue("Expected PROXIMITY_LOCKED after continuous >=450ms hold >= -58 dBm", lockEvent != null)
         assertEquals(peerBeacon.deviceIdHashHex, lockEvent!!.beacon.deviceIdHashHex)
         assertEquals(ProximityPeerPhase.COOLDOWN, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
 
@@ -1732,5 +1733,132 @@ class ProtocolAndUtilsTest {
 
         // Small-file seamless outgoing portal threshold is strictly 8 MB
         assertEquals(8L * 1024L * 1024L, SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES)
+    }
+
+    @Test
+    fun cacheHygieneCleansStagedDropFilesAndPrunesStartupCaches() {
+        val root = java.nio.file.Files.createTempDirectory("vela-cache-hygiene").toFile()
+        try {
+            // 1. Immediate drop_stage cleanup deletes staged file & timestamp parent dir, NEVER touches external files
+            val stageParent = java.io.File(root, "drop_stage/1700000000").apply { mkdirs() }
+            val stagedFile = java.io.File(stageParent, "big_clip.mp4").apply { writeBytes(ByteArray(1024)) }
+            val externalFile = java.io.File(root, "keep_outside.txt").apply { writeText("keep") }
+
+            val removed = CacheHygiene.cleanupStagedDropFiles(root, listOf(stagedFile, externalFile))
+            assertEquals(1, removed)
+            assertFalse("Staged drop file must be deleted immediately", stagedFile.exists())
+            assertFalse("Empty drop_stage timestamp parent dir must be deleted", stageParent.exists())
+            assertTrue("External non-staged file must NEVER be deleted", externalFile.exists())
+
+            // 2. Startup prune: drop_stage > 5m, vela-partial > 24h, clip_sync keep max 10 newest
+            val nowMs = 1_750_000_000_000L
+            val freshStage = java.io.File(root, "drop_stage/fresh").apply {
+                mkdirs()
+                java.io.File(this, "a.bin").writeText("fresh")
+                setLastModified(nowMs - 60_000L)
+            }
+            val staleStage = java.io.File(root, "drop_stage/stale").apply {
+                mkdirs()
+                java.io.File(this, "b.bin").writeText("stale")
+                setLastModified(nowMs - CacheHygiene.DROP_STAGE_MAX_AGE_MS - 1_000L)
+            }
+            val freshPartial = java.io.File(root, "vela-partial/tx_fresh.part").apply {
+                parentFile?.mkdirs()
+                writeText("ok")
+                setLastModified(nowMs - 2L * 3_600_000L)
+            }
+            val stalePartial = java.io.File(root, "vela-partial/tx_stale.part").apply {
+                parentFile?.mkdirs()
+                writeText("old")
+                setLastModified(nowMs - CacheHygiene.PARTIAL_MAX_AGE_MS - 1_000L)
+            }
+            val clipDir = java.io.File(root, "clip_sync").apply { mkdirs() }
+            val clipFiles = (1..14).map { idx ->
+                java.io.File(clipDir, "clip_$idx.png").apply {
+                    writeText("img-$idx")
+                    setLastModified(nowMs - (15 - idx) * 1_000L)
+                }
+            }
+
+            val stats = CacheHygiene.pruneStartupCache(root, nowMs)
+            assertEquals(1, stats.dropStageDeleted)
+            assertEquals(1, stats.partialDeleted)
+            assertEquals(4, stats.clipSyncDeleted)
+            assertTrue(freshStage.exists())
+            assertFalse(staleStage.exists())
+            assertTrue(freshPartial.exists())
+            assertFalse(stalePartial.exists())
+            assertEquals(10, clipDir.listFiles()?.size ?: 0)
+            // Newest 10 (indices 5..14) must survive, oldest 4 (1..4) must be pruned
+            assertFalse(clipFiles[0].exists())
+            assertFalse(clipFiles[3].exists())
+            assertTrue(clipFiles[4].exists())
+            assertTrue(clipFiles[13].exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bleDirectUltraCloseSustainedLockApproach58DbmAndBeaconSeenRateLimit() {
+        val ownHash = BleBeaconCodec.hashDeviceIdHex("android-self-v201")
+        val peerBeacon = BleBeaconCodec.decode(
+            BleBeaconCodec.encode(
+                deviceId = "pc-desk-v201",
+                isPc = true,
+                hasPairedPeers = false,
+                lanIp = "192.168.0.103",
+                httpPort = 3102,
+                nonce = 77,
+            ),
+        )!!
+        val sm = BleProximityStateMachine(ownHash)
+
+        // 1. Direct sustained ultra-close (-54 dBm, delta == 0) locks at >= 800ms and enters COOLDOWN
+        var t = 5_000L
+        assertNull(sm.onSample(peerBeacon, -54, t)) // 0ms
+        t += 200L; assertNull(sm.onSample(peerBeacon, -54, t)) // 200ms
+        t += 200L; assertNull(sm.onSample(peerBeacon, -54, t)) // 400ms
+        t += 200L; assertNull(sm.onSample(peerBeacon, -54, t)) // 600ms (< 800ms)
+        t += 200L
+        val directLock = sm.onSample(peerBeacon, -54, t) // 800ms >= 800ms -> LOCK!
+        assertTrue("Direct sustained -54 dBm (>=800ms) must trigger proximity lock", directLock != null)
+        assertEquals(ProximityPeerPhase.COOLDOWN, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+        // Follow-up sample during cooldown must NOT re-trigger
+        assertNull(sm.onSample(peerBeacon, -50, t + 1_000L))
+
+        // 2. After cooldown, approach gesture settling at ~-57.2 dBm (strictly between -58 and -56) locks at >= 450ms
+        t += BleProximityStateMachine.COOLDOWN_MS + 100L
+        assertNull(sm.onSample(peerBeacon, -72, t))
+        t += 200L; assertNull(sm.onSample(peerBeacon, -64, t))
+        t += 200L; assertNull(sm.onSample(peerBeacon, -56, t))
+        t += 200L; assertNull(sm.onSample(peerBeacon, -54, t)) // ema=-60.88 -> APPROACHING
+        t += 200L; assertNull(sm.onSample(peerBeacon, -55, t)) // ema=-58.82
+        t += 200L; assertNull(sm.onSample(peerBeacon, -55, t)) // ema=-57.48 >= -58 -> starts 450ms hold
+        t += 250L; assertNull(sm.onSample(peerBeacon, -57, t)) // 250ms < 450ms
+        t += 250L
+        val approachLock = sm.onSample(peerBeacon, -57, t) // 500ms >= 450ms -> LOCK!
+        assertTrue("Approach holding >= -58 dBm for >= 450ms must trigger lock", approachLock != null)
+        assertEquals(ProximityPeerPhase.COOLDOWN, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+
+        // 3. 8-second per-deviceIdHash rate limit on onBeaconSeen
+        val throttle = BleBeaconSeenThrottle()
+        val h1 = peerBeacon.deviceIdHashHex
+        val h2 = BleBeaconCodec.hashDeviceIdHex("phone-guest-v201")
+        assertTrue(throttle.shouldEmit(h1, 10_000L))
+        assertFalse(throttle.shouldEmit(h1, 14_000L))
+        assertFalse(throttle.shouldEmit(h1, 17_999L))
+        assertTrue("Different peer hash must not be blocked", throttle.shouldEmit(h2, 10_100L))
+        assertTrue("Same peer hash must emit again at >= 8000ms", throttle.shouldEmit(h1, 18_000L))
+    }
+
+    @Test
+    fun nfcHceRecentTouchDefaultPauseWindowIs2500Ms() {
+        val t0 = 50_000L
+        VelaNfcHceService.markRecentHceTouch(t0)
+        assertEquals(t0, VelaNfcHceService.lastTouchedAtMs)
+        assertTrue(VelaNfcHceService.wasTouchedRecently(nowMs = t0 + 1_200L))
+        assertTrue(VelaNfcHceService.wasTouchedRecently(nowMs = t0 + 2_500L))
+        assertFalse(VelaNfcHceService.wasTouchedRecently(nowMs = t0 + 2_501L))
     }
 }

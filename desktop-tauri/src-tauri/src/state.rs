@@ -58,6 +58,8 @@ pub struct AppRuntimeState {
     pub last_observed_clip_img_hash: String,
     pub last_incoming_clip_img_hash: String,
     pub last_incoming_clip_img_at: u64,
+    pub cached_drag_paths: Vec<String>,
+    pub last_drop_dedupe: Option<(u64, Vec<String>)>,
 }
 
 impl AppRuntimeState {

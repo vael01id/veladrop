@@ -20,8 +20,10 @@ const WINDOW_MS: u64 = 1800;
 const SILENCE_TIMEOUT_MS: u64 = 6000;
 const APPROACH_DELTA_DBM: f64 = 8.0;
 const APPROACH_MIN_RSSI_DBM: f64 = -62.0;
-const LOCK_RSSI_DBM: f64 = -48.0;
+const LOCK_RSSI_DBM: f64 = -58.0;
 const LOCK_HOLD_MS: u64 = 450;
+const DIRECT_CLOSE_RSSI_DBM: f64 = -56.0;
+const DIRECT_CLOSE_HOLD_MS: u64 = 800;
 const COOLDOWN_MS: u64 = 60_000;
 
 #[derive(Debug, Clone)]
@@ -204,6 +206,7 @@ struct PeerTrack {
     samples: VecDeque<RssiSample>,
     last_seen_ms: u64,
     lock_hold_start_ms: Option<u64>,
+    close_hold_start_ms: Option<u64>,
     cooldown_until_ms: u64,
 }
 
@@ -215,6 +218,7 @@ impl PeerTrack {
             samples: VecDeque::new(),
             last_seen_ms: now,
             lock_hold_start_ms: None,
+            close_hold_start_ms: None,
             cooldown_until_ms: 0,
         }
     }
@@ -277,6 +281,7 @@ impl BleProximityEngine {
             track.ema_rssi = None;
             track.samples.clear();
             track.lock_hold_start_ms = None;
+            track.close_hold_start_ms = None;
             track.cooldown_until_ms = 0;
         } else if track.state != ProximityState::Idle
             && now.saturating_sub(track.last_seen_ms) > SILENCE_TIMEOUT_MS
@@ -285,6 +290,7 @@ impl BleProximityEngine {
             track.ema_rssi = None;
             track.samples.clear();
             track.lock_hold_start_ms = None;
+            track.close_hold_start_ms = None;
         }
 
         let ema = match track.ema_rssi {
@@ -293,6 +299,12 @@ impl BleProximityEngine {
         };
         track.ema_rssi = Some(ema);
         track.last_seen_ms = now;
+
+        if ema >= DIRECT_CLOSE_RSSI_DBM {
+            track.close_hold_start_ms.get_or_insert(now);
+        } else {
+            track.close_hold_start_ms = None;
+        }
 
         track.samples.push_back(RssiSample { ts: now, ema });
         let min_ts = now.saturating_sub(WINDOW_MS);
@@ -320,6 +332,27 @@ impl BleProximityEngine {
                 device_id_hash: key,
                 state: ProximityState::Detected,
                 triggered: false,
+                ema_rssi: ema,
+                window_min_ema,
+                delta_dbm,
+                beacon,
+            });
+        }
+
+        let direct_close_ready = track
+            .close_hold_start_ms
+            .is_some_and(|start| now.saturating_sub(start) >= DIRECT_CLOSE_HOLD_MS);
+
+        if direct_close_ready {
+            track.state = ProximityState::Cooldown;
+            track.cooldown_until_ms = now.saturating_add(COOLDOWN_MS);
+            track.lock_hold_start_ms = None;
+            track.close_hold_start_ms = None;
+            track.samples.clear();
+            return Some(ProximityIngestResult {
+                device_id_hash: key,
+                state: ProximityState::ProximityLocked,
+                triggered: true,
                 ema_rssi: ema,
                 window_min_ema,
                 delta_dbm,
@@ -357,6 +390,7 @@ impl BleProximityEngine {
                     track.state = ProximityState::Cooldown;
                     track.cooldown_until_ms = now.saturating_add(COOLDOWN_MS);
                     track.lock_hold_start_ms = None;
+                    track.close_hold_start_ms = None;
                     track.samples.clear();
                     return Some(ProximityIngestResult {
                         device_id_hash: key,
@@ -393,6 +427,7 @@ impl BleProximityEngine {
         track.state = ProximityState::Cooldown;
         track.cooldown_until_ms = now.saturating_add(COOLDOWN_MS);
         track.lock_hold_start_ms = None;
+        track.close_hold_start_ms = None;
         track.samples.clear();
         track.last_seen_ms = now;
     }
@@ -898,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn fsm_reaches_proximity_locked_and_enters_cooldown() {
+    fn fsm_approach_locks_at_minus58_and_enters_cooldown() {
         let mut eng = BleProximityEngine::new(Some("self-pc".to_string()));
         let phone = decode_ble_beacon(&encode_ble_beacon(&EncodeBleBeaconOptions {
             device_id: "garnet-phone".to_string(),
@@ -911,28 +946,68 @@ mod tests {
         }))
         .unwrap();
 
-        // First sighting -> Detected
+        // First sighting -> Detected (-74 dBm)
         let r1 = eng.ingest(phone.clone(), -74.0, 1000).unwrap();
         assert_eq!(r1.state, ProximityState::Detected);
         assert!(!r1.triggered);
 
         // Rapid approach rising >= +8 dBm and crossing -62 dBm -> Approaching
-        let _ = eng.ingest(phone.clone(), -60.0, 1200).unwrap();
-        let r3 = eng.ingest(phone.clone(), -44.0, 1400).unwrap();
+        let _ = eng.ingest(phone.clone(), -58.0, 1200).unwrap();
+        let r3 = eng.ingest(phone.clone(), -48.0, 1400).unwrap();
         assert_eq!(r3.state, ProximityState::Approaching);
 
-        // Hold >= -48 dBm for >= 450ms -> ProximityLocked
-        let _ = eng.ingest(phone.clone(), -42.0, 1600).unwrap();
-        let _ = eng.ingest(phone.clone(), -40.0, 1850).unwrap();
-        let r_cross = eng.ingest(phone.clone(), -40.0, 2150).unwrap();
+        // Cross & hold EMA >= -58 dBm (below direct-close -56 dBm!) for >= 450ms -> ProximityLocked
+        let r_cross = eng.ingest(phone.clone(), -50.0, 1600).unwrap();
         assert_eq!(r_cross.state, ProximityState::Approaching);
-        assert!(r_cross.ema_rssi >= -48.0);
-        let r_lock = eng.ingest(phone.clone(), -40.0, 2650).unwrap();
+        assert!(r_cross.ema_rssi >= -58.0 && r_cross.ema_rssi < -56.0);
+        let r_hold = eng.ingest(phone.clone(), -57.0, 1900).unwrap();
+        assert_eq!(r_hold.state, ProximityState::Approaching);
+        assert!(!r_hold.triggered);
+        let r_lock = eng.ingest(phone.clone(), -57.0, 2100).unwrap();
         assert_eq!(r_lock.state, ProximityState::ProximityLocked);
         assert!(r_lock.triggered);
 
         // Immediately after lock -> Cooldown suppresses re-trigger
-        let r_cool = eng.ingest(phone.clone(), -38.0, 2900).unwrap();
+        let r_cool = eng.ingest(phone.clone(), -52.0, 2400).unwrap();
+        assert_eq!(r_cool.state, ProximityState::Cooldown);
+        assert!(!r_cool.triggered);
+    }
+
+    #[test]
+    fn fsm_sustained_ultra_close_minus54_zero_delta_locks_after_800ms() {
+        let mut eng = BleProximityEngine::new(Some("self-pc".to_string()));
+        let phone = decode_ble_beacon(&encode_ble_beacon(&EncodeBleBeaconOptions {
+            device_id: "desk-phone".to_string(),
+            is_pc: false,
+            has_paired_peers: false,
+            lan_ip: Some("192.168.1.99".to_string()),
+            http_port: 3103,
+            tx_power: Some(-59),
+            nonce: Some(2),
+        }))
+        .unwrap();
+
+        // Constant -54 dBm sitting on desk (delta == 0.0!)
+        let r1 = eng.ingest(phone.clone(), -54.0, 1000).unwrap();
+        assert_eq!(r1.state, ProximityState::Detected);
+        assert!(!r1.triggered);
+        assert_eq!(r1.delta_dbm, 0.0);
+
+        let r2 = eng.ingest(phone.clone(), -54.0, 1500).unwrap();
+        assert_eq!(r2.state, ProximityState::Detected);
+        assert!(!r2.triggered);
+
+        // Still < 800ms -> not locked yet
+        let r3 = eng.ingest(phone.clone(), -54.0, 1750).unwrap();
+        assert_eq!(r3.state, ProximityState::Detected);
+        assert!(!r3.triggered);
+
+        // >= 800ms sustained -> ProximityLocked + Cooldown
+        let r_lock = eng.ingest(phone.clone(), -54.0, 1800).unwrap();
+        assert_eq!(r_lock.state, ProximityState::ProximityLocked);
+        assert!(r_lock.triggered);
+
+        let r_cool = eng.ingest(phone.clone(), -54.0, 2200).unwrap();
         assert_eq!(r_cool.state, ProximityState::Cooldown);
         assert!(!r_cool.triggered);
     }

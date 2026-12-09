@@ -211,6 +211,15 @@ class LanDiscoveryManager(
         }
     }
 
+    fun upsertDirectPeer(record: DeviceRecord) {
+        if (record.deviceId.isBlank() || record.deviceId == config.deviceId) return
+        peers[record.deviceId] = record.copy(
+            online = true,
+            lastSeen = System.currentTimeMillis(),
+        )
+        onPeersChanged(peers.values.toList())
+    }
+
     private fun sendPacket(type: String, unicastIp: String? = null) {
         val sock = socket ?: return
         if (sock.isClosed) return

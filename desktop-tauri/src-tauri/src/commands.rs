@@ -49,6 +49,11 @@ pub fn vela_dismiss_capsule(core: State<'_, Arc<VelaCore>>, transfer_id: Option<
 }
 
 #[tauri::command]
+pub fn vela_get_cached_drag_paths(core: State<'_, Arc<VelaCore>>) -> Vec<String> {
+    core.get_cached_drag_paths()
+}
+
+#[tauri::command]
 pub fn vela_portal_drop(core: State<'_, Arc<VelaCore>>) {
     core.notify_portal_drop();
 }
@@ -79,6 +84,12 @@ pub async fn vela_send_files(
         return Ok(OkResult {
             ok: false,
             error: Some("No valid files provided".to_string()),
+        });
+    }
+    if !core.claim_drop_send(&valid) {
+        return Ok(OkResult {
+            ok: true,
+            error: None,
         });
     }
     Ok(core.sender.send_batch(&target, &valid).await)

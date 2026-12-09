@@ -92,6 +92,7 @@ object NfcHceProtocol {
  */
 class VelaNfcHceService : HostApduService() {
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
+        markRecentHceTouch()
         return runCatching {
             val response = NfcHceProtocol.handleCommandApdu(commandApdu) {
                 val app = application as? VelaApp
@@ -125,15 +126,20 @@ class VelaNfcHceService : HostApduService() {
         private const val TAG = "VelaHce"
         private val lastHceTouchMs = AtomicLong(0L)
 
+        @Volatile
+        var lastTouchedAtMs: Long = 0L
+            private set
+
         fun markRecentHceTouch(nowMs: Long = System.currentTimeMillis()) {
             lastHceTouchMs.set(nowMs)
+            lastTouchedAtMs = nowMs
         }
 
         fun wasTouchedRecently(
-            windowMs: Long = 15_000L,
+            windowMs: Long = 2_500L,
             nowMs: Long = System.currentTimeMillis(),
         ): Boolean {
-            val prev = lastHceTouchMs.get()
+            val prev = lastHceTouchMs.get().takeIf { it > 0L } ?: lastTouchedAtMs
             return prev > 0L && (nowMs - prev) in 0L..windowMs
         }
     }

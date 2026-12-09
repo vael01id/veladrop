@@ -21,20 +21,26 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcProximityManager
+import com.veladrop.app.net.NfcStatus
 import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.VelaService
 import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.screens.VelaHomeScreen
 import com.veladrop.app.ui.screens.PermissionStatusItem
 import com.veladrop.app.ui.theme.VelaTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
     private val app: VelaApp get() = application as VelaApp
@@ -44,6 +50,9 @@ class MainActivity : ComponentActivity() {
     private var resumeTick by mutableIntStateOf(0)
     private var activityStopped by mutableStateOf(false)
     private var activityResumed = false
+    private var nfcDutyCycleJob: Job? = null
+    @Volatile
+    private var lastNfcPeerDiscoveredAtMs: Long = 0L
     private var nfcWriteTarget by mutableStateOf<DeviceRecord?>(null)
     private var nfcWriteStatus by mutableStateOf<String?>(null)
     private var nfcWriteSuccess by mutableStateOf(false)
@@ -389,6 +398,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         activityResumed = false
+        nfcDutyCycleJob?.cancel()
+        nfcDutyCycleJob = null
         NfcProximityManager.disableReaderMode(this)
         app.repository.setMainActivityVisible(false)
         super.onPause()
@@ -413,7 +424,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshNfcReaderMode() {
-        if (!activityResumed) return
+        nfcDutyCycleJob?.cancel()
+        nfcDutyCycleJob = null
+        if (!activityResumed) {
+            NfcProximityManager.disableReaderMode(this)
+            return
+        }
         val writeTarget = nfcWriteTarget
         if (writeTarget != null) {
             val pairUri = NfcPairUriCodec.buildPairUri(writeTarget)
@@ -436,13 +452,41 @@ class MainActivity : ComponentActivity() {
                     }
                 },
             )
-        } else {
-            NfcProximityManager.enableReaderMode(
-                activity = this,
-                onPeerDiscovered = { peer, viaHce ->
-                    app.handleNfcPeerDiscovered(peer, viaHce)
-                },
-            )
+            return
+        }
+        if (NfcProximityManager.getStatus(this) != NfcStatus.READY) {
+            NfcProximityManager.disableReaderMode(this)
+            return
+        }
+        // Asymmetric Reader/HCE duty-cycle so two open phones never deadlock each other:
+        // 650ms Reader ON <-> randomized 900..1500ms Reader OFF (HCE active), pausing 2500ms on live APDU/read.
+        nfcDutyCycleJob = lifecycleScope.launch(Dispatchers.Main) {
+            while (isActive && activityResumed && nfcWriteTarget == null) {
+                val now = System.currentTimeMillis()
+                if (VelaNfcHceService.wasTouchedRecently(2_500L, now) ||
+                    (now - lastNfcPeerDiscoveredAtMs) in 0L..2_500L
+                ) {
+                    delay(2_500L)
+                    continue
+                }
+                NfcProximityManager.enableReaderMode(
+                    activity = this@MainActivity,
+                    onPeerDiscovered = { peer, viaHce ->
+                        lastNfcPeerDiscoveredAtMs = System.currentTimeMillis()
+                        app.handleNfcPeerDiscovered(peer, viaHce)
+                    },
+                )
+                delay(650L)
+                val afterRead = System.currentTimeMillis()
+                if (VelaNfcHceService.wasTouchedRecently(2_500L, afterRead) ||
+                    (afterRead - lastNfcPeerDiscoveredAtMs) in 0L..2_500L
+                ) {
+                    delay(2_500L)
+                    continue
+                }
+                NfcProximityManager.disableReaderMode(this@MainActivity)
+                delay(Random.nextLong(900L, 1_501L))
+            }
         }
     }
 

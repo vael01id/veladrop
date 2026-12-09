@@ -1,8 +1,16 @@
 //! Windows Native Win32 integration (owned by @rust-win32-worker).
 //! 100% native Rust Win32 APIs — zero external helper executables.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone)]
+pub enum NativeProbeEvent {
+    FileEnter(Vec<String>),
+    FileDrop(Vec<String>),
+    NotFiles,
+    Leave,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragEdgeEvent {
@@ -67,23 +75,26 @@ mod imp {
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use std::ptr::copy_nonoverlapping;
+    use std::ptr::{copy_nonoverlapping, null_mut};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
 
     use image::ImageFormat;
     use windows::core::{implement, w, Error, HRESULT, PCWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
-        E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GlobalFree, HANDLE, HGLOBAL,
-        HWND, LPARAM, LRESULT, POINT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM,
+        CloseHandle, BOOL, COLORREF, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP,
+        DRAGDROP_S_USEDEFAULTCURSORS, E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS,
+        GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, POINTL,
+        RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, BITMAPINFOHEADER, BI_BITFIELDS, BI_RGB, MONITORINFO,
-        MONITOR_DEFAULTTOPRIMARY,
+        GetMonitorInfoW, MonitorFromPoint, BITMAPINFOHEADER, BI_BITFIELDS, BI_RGB, COLOR_WINDOW,
+        HBRUSH, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::System::Com::{
-        CoInitializeEx, CoUninitialize, IDataObject, COINIT_APARTMENTTHREADED,
+        CoInitializeEx, CoUninitialize, IDataObject, COINIT_APARTMENTTHREADED, DVASPECT_CONTENT,
+        FORMATETC, TYMED_HGLOBAL,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -98,9 +109,9 @@ mod imp {
         GMEM_MOVEABLE, GMEM_ZEROINIT, SETPROCESSWORKINGSETSIZEEX_FLAGS,
     };
     use windows::Win32::System::Ole::{
-        DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, CF_DIB,
-        CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK,
-        DROPEFFECT_NONE,
+        DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl, OleInitialize,
+        OleUninitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, CF_DIB, CF_DIBV5,
+        CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
     };
     use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
     use windows::Win32::System::Registry::{
@@ -116,24 +127,30 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        DefSubclassProc, ILClone, ILCreateFromPathW, ILFindLastID, ILFree, ILRemoveLastID,
-        RemoveWindowSubclass, SHChangeNotify, SHCreateDataObject, SHOpenFolderAndSelectItems,
-        SetWindowSubclass, ShellExecuteW, DROPFILES, SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT,
-        SHCNF_PATHW,
+        DefSubclassProc, DragQueryFileW, ILClone, ILCreateFromPathW, ILFindLastID, ILFree,
+        ILRemoveLastID, RemoveWindowSubclass, SHChangeNotify, SHCreateDataObject,
+        SHOpenFolderAndSelectItems, SetWindowSubclass, ShellExecuteW, DROPFILES, HDROP,
+        SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, GetCursorPos, GetGUIThreadInfo, GetSystemMetrics, GetWindowLongPtrW,
-        GetWindowThreadProcessId, IsWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        SystemParametersInfoW, GUITHREADINFO, GUI_INMOVESIZE, GWL_EXSTYLE, HWND_NOTOPMOST,
-        HWND_TOPMOST, MA_NOACTIVATE, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED,
-        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW,
-        SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        WM_MOUSEACTIVATE, WM_NCDESTROY, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
+        GetCursorPos, GetGUIThreadInfo, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+        GetWindowThreadProcessId, IsWindow, PostMessageW, PostQuitMessage, RegisterClassExW,
+        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, TranslateMessage, GUITHREADINFO, GUI_INMOVESIZE,
+        GWLP_USERDATA, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, MSG,
+        SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+        SW_SHOWNORMAL, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_APP,
+        WM_MOUSEACTIVATE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     const OVERLAY_SUBCLASS_UID: usize = 0x5645_4C41; // "VELA"
     const MAX_CLIPBOARD_DIB_BYTES: usize = 64 * 1024 * 1024;
+    const WM_PROBE_SHOW: u32 = WM_APP + 1;
+    const WM_PROBE_HIDE: u32 = WM_APP + 2;
+    const WM_PROBE_STOP: u32 = WM_APP + 3;
 
     fn to_wide_null(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -661,6 +678,356 @@ mod imp {
 
         fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> HRESULT {
             DRAGDROP_S_USEDEFAULTCURSORS
+        }
+    }
+
+    pub struct NativeDragProbeHandle {
+        hwnd: Arc<AtomicIsize>,
+        pending_rect: Arc<Mutex<(i32, i32, i32, i32)>>,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl NativeDragProbeHandle {
+        pub fn show(&self, x: i32, y: i32, width: i32, height: i32) {
+            if self.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            if let Ok(mut rect) = self.pending_rect.lock() {
+                *rect = (x, y, width.max(1), height.max(1));
+            }
+            let raw = self.hwnd.load(Ordering::Acquire);
+            if raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(HWND(raw as *mut _), WM_PROBE_SHOW, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+
+        pub fn hide(&self) {
+            let raw = self.hwnd.load(Ordering::Acquire);
+            if raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(HWND(raw as *mut _), WM_PROBE_HIDE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+
+        pub fn stop(&self) {
+            if !self.stopped.swap(true, Ordering::SeqCst) {
+                let raw = self.hwnd.swap(0, Ordering::SeqCst);
+                if raw != 0 {
+                    unsafe {
+                        let _ =
+                            PostMessageW(HWND(raw as *mut _), WM_PROBE_STOP, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for NativeDragProbeHandle {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    struct ProbeWndState {
+        pending_rect: Arc<Mutex<(i32, i32, i32, i32)>>,
+    }
+
+    fn hdrop_formatetc() -> FORMATETC {
+        FORMATETC {
+            cfFormat: CF_HDROP.0,
+            ptd: null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        }
+    }
+
+    fn data_object_has_hdrop(data_obj: &IDataObject) -> bool {
+        let fmt = hdrop_formatetc();
+        unsafe { data_obj.QueryGetData(&fmt) == S_OK }
+    }
+
+    fn extract_hdrop_paths(data_obj: &IDataObject) -> Vec<String> {
+        let fmt = hdrop_formatetc();
+        unsafe {
+            let Ok(mut medium) = data_obj.GetData(&fmt) else {
+                return Vec::new();
+            };
+            let mut paths = Vec::new();
+            if (medium.tymed & (TYMED_HGLOBAL.0 as u32)) != 0 {
+                let hglobal = medium.u.hGlobal;
+                if !hglobal.is_invalid() {
+                    let hdrop = HDROP(hglobal.0);
+                    let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+                    for i in 0..count {
+                        let len = DragQueryFileW(hdrop, i, None);
+                        if len == 0 {
+                            continue;
+                        }
+                        let mut buf = vec![0u16; (len as usize) + 1];
+                        let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
+                        if copied > 0 {
+                            let s = String::from_utf16_lossy(&buf[..copied as usize]);
+                            if !s.is_empty() {
+                                paths.push(s);
+                            }
+                        }
+                    }
+                }
+            }
+            ReleaseStgMedium(&mut medium);
+            paths
+        }
+    }
+
+    #[implement(IDropTarget)]
+    struct NativeProbeDropTarget {
+        hwnd_raw: isize,
+        on_event: Arc<dyn Fn(NativeProbeEvent) + Send + Sync + 'static>,
+        current_is_files: AtomicBool,
+    }
+
+    impl IDropTarget_Impl for NativeProbeDropTarget_Impl {
+        fn DragEnter(
+            &self,
+            pdataobj: Option<&IDataObject>,
+            _grfkeystate: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows::core::Result<()> {
+            let is_files = pdataobj.is_some_and(data_object_has_hdrop);
+            if !is_files {
+                self.current_is_files.store(false, Ordering::SeqCst);
+                unsafe {
+                    if !pdweffect.is_null() {
+                        *pdweffect = DROPEFFECT_NONE;
+                    }
+                    let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
+                }
+                (self.on_event)(NativeProbeEvent::NotFiles);
+                return Ok(());
+            }
+
+            self.current_is_files.store(true, Ordering::SeqCst);
+            let paths = pdataobj.map(extract_hdrop_paths).unwrap_or_default();
+            unsafe {
+                if !pdweffect.is_null() {
+                    *pdweffect = DROPEFFECT_COPY;
+                }
+            }
+            (self.on_event)(NativeProbeEvent::FileEnter(paths));
+            Ok(())
+        }
+
+        fn DragOver(
+            &self,
+            _grfkeystate: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows::core::Result<()> {
+            let is_files = self.current_is_files.load(Ordering::SeqCst);
+            unsafe {
+                if !pdweffect.is_null() {
+                    *pdweffect = if is_files {
+                        DROPEFFECT_COPY
+                    } else {
+                        DROPEFFECT_NONE
+                    };
+                }
+            }
+            Ok(())
+        }
+
+        fn DragLeave(&self) -> windows::core::Result<()> {
+            self.current_is_files.store(false, Ordering::SeqCst);
+            unsafe {
+                let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
+            }
+            (self.on_event)(NativeProbeEvent::Leave);
+            Ok(())
+        }
+
+        fn Drop(
+            &self,
+            pdataobj: Option<&IDataObject>,
+            _grfkeystate: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows::core::Result<()> {
+            self.current_is_files.store(false, Ordering::SeqCst);
+            let is_files = pdataobj.is_some_and(data_object_has_hdrop);
+            let paths = pdataobj.map(extract_hdrop_paths).unwrap_or_default();
+            unsafe {
+                let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
+                if !pdweffect.is_null() {
+                    *pdweffect = if is_files || !paths.is_empty() {
+                        DROPEFFECT_COPY
+                    } else {
+                        DROPEFFECT_NONE
+                    };
+                }
+            }
+            if is_files || !paths.is_empty() {
+                (self.on_event)(NativeProbeEvent::FileDrop(paths));
+            } else {
+                (self.on_event)(NativeProbeEvent::NotFiles);
+            }
+            Ok(())
+        }
+    }
+
+    unsafe extern "system" fn probe_wnd_proc(
+        hwnd: HWND,
+        umsg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match umsg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_PROBE_SHOW => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const ProbeWndState;
+                if !ptr.is_null() {
+                    let state = &*ptr;
+                    if let Ok(rect) = state.pending_rect.lock() {
+                        let (x, y, w, h) = *rect;
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            x,
+                            y,
+                            w.max(1),
+                            h.max(1),
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                        );
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_PROBE_HIDE => {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                LRESULT(0)
+            }
+            WM_PROBE_STOP => {
+                let _ = RevokeDragDrop(hwnd);
+                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, umsg, wparam, lparam),
+        }
+    }
+
+    pub fn start_native_drag_probe<F>(on_event: F) -> NativeDragProbeHandle
+    where
+        F: Fn(NativeProbeEvent) + Send + Sync + 'static,
+    {
+        let hwnd_slot = Arc::new(AtomicIsize::new(0));
+        let pending_rect = Arc::new(Mutex::new((0, 0, 1, 1)));
+        let stopped = Arc::new(AtomicBool::new(false));
+
+        let hwnd_bg = Arc::clone(&hwnd_slot);
+        let rect_bg = Arc::clone(&pending_rect);
+        let on_event: Arc<dyn Fn(NativeProbeEvent) + Send + Sync + 'static> = Arc::new(on_event);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<isize>(1);
+
+        let _ = thread::Builder::new()
+            .name("vela-native-probe".to_string())
+            .spawn(move || unsafe {
+                let ole_ok = match OleInitialize(None) {
+                    Ok(()) => true,
+                    Err(ref e) if e.code() == S_FALSE => true,
+                    Err(_) => false,
+                };
+                if !ole_ok {
+                    let _ = ready_tx.send(0);
+                    return;
+                }
+
+                let class_name = w!("VelaNativeDragProbeClass");
+                let wc = WNDCLASSEXW {
+                    cbSize: size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(probe_wnd_proc),
+                    hInstance: HINSTANCE::default(),
+                    hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as *mut _),
+                    lpszClassName: class_name,
+                    ..Default::default()
+                };
+                let _ = RegisterClassExW(&wc);
+
+                let Ok(hwnd) = CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    class_name,
+                    w!("VelaProbe"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    HWND::default(),
+                    None,
+                    HINSTANCE::default(),
+                    None,
+                ) else {
+                    let _ = ready_tx.send(0);
+                    OleUninitialize();
+                    return;
+                };
+
+                // Alpha = 1/255: visually invisible while Win32 still hit-tests OLE DragEnter.
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+
+                let state_ptr = Box::into_raw(Box::new(ProbeWndState {
+                    pending_rect: rect_bg,
+                }));
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+
+                let drop_target: IDropTarget = NativeProbeDropTarget {
+                    hwnd_raw: hwnd.0 as isize,
+                    on_event,
+                    current_is_files: AtomicBool::new(false),
+                }
+                .into();
+
+                if RegisterDragDrop(hwnd, &drop_target).is_err() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    let _ = DestroyWindow(hwnd);
+                    drop(Box::from_raw(state_ptr));
+                    let _ = ready_tx.send(0);
+                    OleUninitialize();
+                    return;
+                }
+
+                let raw = hwnd.0 as isize;
+                hwnd_bg.store(raw, Ordering::Release);
+                let _ = ready_tx.send(raw);
+
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+
+                hwnd_bg.store(0, Ordering::Release);
+                if IsWindow(hwnd).as_bool() {
+                    let _ = RevokeDragDrop(hwnd);
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    let _ = DestroyWindow(hwnd);
+                }
+                drop(Box::from_raw(state_ptr));
+                OleUninitialize();
+            });
+
+        let _ = ready_rx.recv_timeout(Duration::from_millis(800));
+
+        NativeDragProbeHandle {
+            hwnd: hwnd_slot,
+            pending_rect,
+            stopped,
         }
     }
 
@@ -1369,6 +1736,21 @@ mod imp {
 
     pub fn trim_process_working_set() {}
 
+    pub struct NativeDragProbeHandle;
+
+    impl NativeDragProbeHandle {
+        pub fn show(&self, _x: i32, _y: i32, _width: i32, _height: i32) {}
+        pub fn hide(&self) {}
+        pub fn stop(&self) {}
+    }
+
+    pub fn start_native_drag_probe<F>(_on_event: F) -> NativeDragProbeHandle
+    where
+        F: Fn(NativeProbeEvent) + Send + Sync + 'static,
+    {
+        NativeDragProbeHandle
+    }
+
     pub fn start_file_drag(_file_path: &str) -> Result<(), String> {
         Err("Windows only".to_string())
     }
@@ -1436,8 +1818,9 @@ pub use imp::{
     read_clipboard_image_png, read_clipboard_text, refresh_explorer,
     remove_overlay_noactivate_subclass, reveal_in_folder, set_start_on_login,
     show_overlay_noactivate, start_clipboard_watcher, start_drag_edge_watcher, start_file_drag,
-    trim_process_working_set, write_clipboard_files, write_clipboard_image_file,
-    write_clipboard_image_png, write_clipboard_text,
+    start_native_drag_probe, trim_process_working_set, write_clipboard_files,
+    write_clipboard_image_file, write_clipboard_image_png, write_clipboard_text,
+    NativeDragProbeHandle,
 };
 
 #[cfg(all(test, windows))]
@@ -1510,5 +1893,20 @@ mod tests {
         .unwrap();
         let _ = std::fs::remove_file(&tmp);
         assert!(res.is_ok(), "SHCreateDataObject failed: {:?}", res);
+    }
+
+    #[test]
+    fn native_drag_probe_starts_shows_hides_and_stops_cleanly() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<NativeDragProbeHandle>();
+
+        let probe = start_native_drag_probe(|_ev| {});
+        probe.show(300, 0, 800, 72);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        probe.hide();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        probe.stop();
+        // Second stop must be idempotent.
+        probe.stop();
     }
 }

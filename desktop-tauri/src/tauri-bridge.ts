@@ -7,9 +7,20 @@ const NATIVE_DROP_TTL_MS = 3000;
 
 let pendingNativeDropPaths: string[] = [];
 let pendingNativeDropTs = 0;
+let lastKnownOverlayMode: DesktopStateSnapshot['overlayMode'] = 'idle';
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+async function getCachedDragPaths(): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const res = await invoke<string[]>('vela_get_cached_drag_paths');
+    return Array.isArray(res) ? res.filter((p): p is string => typeof p === 'string' && p.length > 0) : [];
+  } catch {
+    return [];
+  }
 }
 
 function fireAndForget(cmd: string, args?: Record<string, unknown>): void {
@@ -96,6 +107,30 @@ function installNativeDragDropBridge(): void {
 
   let lastHoverTarget: EventTarget | null = null;
   let activePaths: string[] = [];
+  let cachedFetchInFlight: Promise<string[]> | null = null;
+  const pendingDragSentinelStub: File[] = [new File([], 'vela-pending-drop', { type: '' })];
+
+  const hydrateCachedPaths = (): Promise<string[]> => {
+    if (!cachedFetchInFlight) {
+      cachedFetchInFlight = getCachedDragPaths()
+        .then((paths) => {
+          if (paths.length > 0 && activePaths.length === 0) {
+            activePaths = paths;
+          }
+          return paths;
+        })
+        .finally(() => {
+          cachedFetchInFlight = null;
+        });
+    }
+    return cachedFetchInFlight;
+  };
+
+  // Cold-spawned overlay may mount after native IDropTarget already caught DragEnter;
+  // pre-hydrate cached paths immediately so the first 'over' event already has real paths.
+  if (window.location.hash.includes('overlay')) {
+    void hydrateCachedPaths();
+  }
 
   try {
     void getCurrentWebview()
@@ -104,11 +139,16 @@ function installNativeDragDropBridge(): void {
         const dpr = Math.max(1, window.devicePixelRatio || 1);
 
         if (payload.type === 'enter') {
-          activePaths = Array.isArray(payload.paths) ? payload.paths : [];
+          const incoming = Array.isArray(payload.paths) ? payload.paths.filter(Boolean) : [];
+          if (incoming.length > 0) {
+            activePaths = incoming;
+          } else {
+            void hydrateCachedPaths();
+          }
           const clientX = Math.round(payload.position.x / dpr);
           const clientY = Math.round(payload.position.y / dpr);
           const target = resolveDragTarget(clientX, clientY, false);
-          const stubs = buildSyntheticFileStubs(activePaths);
+          const stubs = activePaths.length > 0 ? buildSyntheticFileStubs(activePaths) : pendingDragSentinelStub;
           lastHoverTarget = target;
           dispatchSyntheticDragEvent(target, 'dragenter', clientX, clientY, stubs);
           dispatchSyntheticDragEvent(target, 'dragover', clientX, clientY, stubs);
@@ -119,7 +159,25 @@ function installNativeDragDropBridge(): void {
           const clientX = Math.round(payload.position.x / dpr);
           const clientY = Math.round(payload.position.y / dpr);
           const target = resolveDragTarget(clientX, clientY, false);
-          const stubs = buildSyntheticFileStubs(activePaths);
+
+          if (activePaths.length === 0) {
+            void hydrateCachedPaths();
+          }
+          const hasPortalOrDragContext =
+            activePaths.length > 0 ||
+            lastKnownOverlayMode === 'portal' ||
+            lastHoverTarget !== null ||
+            window.location.hash.includes('overlay');
+
+          // Never dispatch an empty DataTransfer during cold-spawn handoff; preserve draggingFiles
+          const stubs =
+            activePaths.length > 0
+              ? buildSyntheticFileStubs(activePaths)
+              : hasPortalOrDragContext
+                ? pendingDragSentinelStub
+                : [];
+          if (stubs.length === 0) return;
+
           if (target !== lastHoverTarget) {
             const prev = lastHoverTarget;
             lastHoverTarget = target;
@@ -142,20 +200,28 @@ function installNativeDragDropBridge(): void {
         }
 
         if (payload.type === 'drop') {
-          const droppedPaths = Array.isArray(payload.paths) ? payload.paths.filter(Boolean) : [];
+          const rawDropPaths = Array.isArray(payload.paths) ? payload.paths.filter(Boolean) : [];
+          const fallbackActive = [...activePaths];
           const clientX = Math.round(payload.position.x / dpr);
           const clientY = Math.round(payload.position.y / dpr);
           lastHoverTarget = null;
           activePaths = [];
 
-          if (droppedPaths.length > 0) {
-            pendingNativeDropPaths = [...droppedPaths];
-            pendingNativeDropTs = Date.now();
-          }
+          void (async () => {
+            let droppedPaths = rawDropPaths.length > 0 ? rawDropPaths : fallbackActive;
+            if (droppedPaths.length === 0) {
+              droppedPaths = await getCachedDragPaths();
+            }
 
-          const target = resolveDragTarget(clientX, clientY, true);
-          const stubs = buildSyntheticFileStubs(droppedPaths);
-          dispatchSyntheticDragEvent(target, 'drop', clientX, clientY, stubs);
+            if (droppedPaths.length > 0) {
+              pendingNativeDropPaths = [...droppedPaths];
+              pendingNativeDropTs = Date.now();
+            }
+
+            const target = resolveDragTarget(clientX, clientY, true);
+            const stubs = buildSyntheticFileStubs(droppedPaths);
+            dispatchSyntheticDragEvent(target, 'drop', clientX, clientY, stubs);
+          })();
         }
       })
       .catch(() => {
@@ -167,7 +233,11 @@ function installNativeDragDropBridge(): void {
 }
 
 const api: VelaApi = {
-  getState: () => invoke<DesktopStateSnapshot>('vela_get_state'),
+  getState: async () => {
+    const snap = await invoke<DesktopStateSnapshot>('vela_get_state');
+    if (snap?.overlayMode) lastKnownOverlayMode = snap.overlayMode;
+    return snap;
+  },
 
   onState: (cb: (state: DesktopStateSnapshot) => void) => {
     if (!isTauriRuntime()) return () => {};
@@ -175,6 +245,9 @@ const api: VelaApi = {
     let unlisten: UnlistenFn | null = null;
     void listen<DesktopStateSnapshot>('vela:state', (event) => {
       if (active && event.payload) {
+        if (event.payload.overlayMode) {
+          lastKnownOverlayMode = event.payload.overlayMode;
+        }
         cb(event.payload);
       }
     })

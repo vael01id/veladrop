@@ -13,7 +13,8 @@ use crate::state::{AppRuntimeState, PendingGuestEntry, PendingPairEntry, SharedS
 use crate::tls::{ensure_tls_identity, send_http_request, sha256_hex, TlsIdentity};
 use crate::webdrop::WebDropManager;
 use crate::win32_native::{
-    self, ClipboardWatcherHandle, DragEdgeEvent, DragWatcherHandle,
+    self, ClipboardWatcherHandle, DragEdgeEvent, DragWatcherHandle, NativeDragProbeHandle,
+    NativeProbeEvent,
 };
 use bytes::Bytes;
 use hyper::Method;
@@ -46,7 +47,9 @@ pub struct VelaCore {
     discovery: RwLock<Option<LanDiscoveryHandle>>,
     ble_service: RwLock<Option<BleService>>,
     drag_watcher: RwLock<Option<DragWatcherHandle>>,
+    native_probe: RwLock<Option<NativeDragProbeHandle>>,
     clip_watcher: RwLock<Option<ClipboardWatcherHandle>>,
+    ble_probe_times: RwLock<HashMap<String, u64>>,
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     tray_icon: RwLock<Option<TrayIcon>>,
     hit_test_wake: Arc<Notify>,
@@ -144,6 +147,8 @@ impl VelaCore {
             last_observed_clip_img_hash: String::new(),
             last_incoming_clip_img_hash: String::new(),
             last_incoming_clip_img_at: 0,
+            cached_drag_paths: Vec::new(),
+            last_drop_dedupe: None,
         }));
 
         let app_handle: Arc<RwLock<Option<tauri::AppHandle>>> = Arc::new(RwLock::new(None));
@@ -295,7 +300,9 @@ impl VelaCore {
             discovery: RwLock::new(None),
             ble_service: RwLock::new(None),
             drag_watcher: RwLock::new(None),
+            native_probe: RwLock::new(None),
             clip_watcher: RwLock::new(None),
+            ble_probe_times: RwLock::new(HashMap::new()),
             app_handle,
             tray_icon: RwLock::new(None),
             hit_test_wake: hit_wake,
@@ -435,12 +442,47 @@ impl VelaCore {
             }
         });
 
+        // Native 0ms Win32 IDropTarget probe HWND (zero WebView2 spawned on non-file drags!)
+        let core_probe = self.clone();
+        let probe_handle = win32_native::start_native_drag_probe(move |ev| match ev {
+            NativeProbeEvent::FileEnter(paths) => {
+                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                if !paths.is_empty() {
+                    core_probe.set_cached_drag_paths(paths);
+                }
+                core_probe.open_portal(true);
+                let handoff = core_probe.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(140)).await;
+                    handoff.hide_native_probe();
+                });
+            }
+            NativeProbeEvent::FileDrop(paths) => {
+                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                core_probe.hide_native_probe();
+                core_probe.set_cached_drag_paths(Vec::new());
+                core_probe.close_portal();
+                if !paths.is_empty() {
+                    core_probe.send_dropped_files_direct(paths);
+                }
+            }
+            NativeProbeEvent::NotFiles | NativeProbeEvent::Leave => {
+                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                core_probe.hide_native_probe();
+                let mut g = core_probe.state.write().unwrap();
+                g.drag_armed = false;
+                g.last_overlay_clickable = false;
+            }
+        });
+        *self.native_probe.write().unwrap() = Some(probe_handle);
+
         // Drag-edge background watcher
         let core_drag = self.clone();
         let drag_handle = win32_native::start_drag_edge_watcher(move |ev| match ev {
             DragEdgeEvent::Arm => core_drag.arm_drag_probe(),
             DragEdgeEvent::Leave => core_drag.disarm_drag_probe(),
             DragEdgeEvent::End => {
+                core_drag.hide_native_probe();
                 core_drag.disarm_drag_probe();
                 let should_close = {
                     let g = core_drag.state.read().unwrap();
@@ -478,6 +520,9 @@ impl VelaCore {
     pub fn shutdown(&self) {
         if let Some(h) = self.drag_watcher.write().unwrap().take() {
             h.stop();
+        }
+        if let Some(p) = self.native_probe.write().unwrap().take() {
+            p.stop();
         }
         if let Some(h) = self.clip_watcher.write().unwrap().take() {
             h.stop();
@@ -890,6 +935,82 @@ impl VelaCore {
 
     // ==================== OVERLAY & POPOVER WINDOW LIFECYCLE ====================
 
+    pub fn get_cached_drag_paths(&self) -> Vec<String> {
+        self.state.read().unwrap().cached_drag_paths.clone()
+    }
+
+    pub fn set_cached_drag_paths(&self, paths: Vec<String>) {
+        self.state.write().unwrap().cached_drag_paths = paths;
+    }
+
+    pub fn hide_native_probe(&self) {
+        if let Some(ref p) = *self.native_probe.read().unwrap() {
+            p.hide();
+        }
+    }
+
+    /// 800ms dedupe guard preventing double-sends across native probe Drop, WebView2 Drop, and JS `vela_send_files`.
+    pub fn claim_drop_send(&self, paths: &[String]) -> bool {
+        let now = now_ms();
+        let mut g = self.state.write().unwrap();
+        if let Some((ts, ref prev)) = g.last_drop_dedupe {
+            if now.saturating_sub(ts) < 800 && prev.as_slice() == paths {
+                return false;
+            }
+        }
+        g.last_drop_dedupe = Some((now, paths.to_vec()));
+        true
+    }
+
+    fn is_drop_unclaimed(&self, paths: &[String]) -> bool {
+        let now = now_ms();
+        let g = self.state.read().unwrap();
+        if let Some((ts, ref prev)) = g.last_drop_dedupe {
+            if now.saturating_sub(ts) < 800 && prev.as_slice() == paths {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn send_dropped_files_direct(self: &Arc<Self>, paths: Vec<String>) {
+        let valid: Vec<String> = paths
+            .into_iter()
+            .filter(|p| !p.is_empty() && Path::new(p).exists())
+            .collect();
+        if valid.is_empty() || !self.claim_drop_send(&valid) {
+            return;
+        }
+        let target = {
+            let g = self.state.read().unwrap();
+            let active_id = g.active_target_id.clone();
+            active_id
+                .and_then(|id| {
+                    g.enriched_devices
+                        .iter()
+                        .find(|d| d.device.device_id == id && d.device.paired.unwrap_or(false))
+                        .map(|d| d.device.clone())
+                })
+                .or_else(|| {
+                    g.enriched_devices
+                        .iter()
+                        .find(|d| d.device.paired.unwrap_or(false) && d.device.online)
+                        .or_else(|| {
+                            g.enriched_devices
+                                .iter()
+                                .find(|d| d.device.paired.unwrap_or(false))
+                        })
+                        .map(|d| d.device.clone())
+                })
+        };
+        if let Some(t) = target {
+            let sender = self.sender.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = sender.send_batch(&t, &valid).await;
+            });
+        }
+    }
+
     /// Lazily spawns the Overlay WebView2 window ONLY when needed (0 WebView2 processes at idle!).
     /// Returns `(window, was_cold_created)`.
     fn ensure_overlay_window(&self) -> Option<(WebviewWindow, bool)> {
@@ -928,6 +1049,62 @@ impl VelaCore {
             win32_native::install_overlay_noactivate_subclass(hwnd);
         }
 
+        // Authoritative Rust-side WindowEvent::DragDrop handler (zero JS listener race!)
+        if let Some(core_arc) = app.try_state::<Arc<VelaCore>>().map(|s| s.inner().clone()) {
+            win.on_window_event(move |ev| {
+                if let tauri::WindowEvent::DragDrop(dde) = ev {
+                    match dde {
+                        tauri::DragDropEvent::Enter { paths, .. } => {
+                            let str_paths: Vec<String> = paths
+                                .iter()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if !str_paths.is_empty() {
+                                core_arc.set_cached_drag_paths(str_paths);
+                                core_arc.hide_native_probe();
+                                let already_portal = core_arc.state.read().unwrap().overlay_mode
+                                    == OverlayMode::Portal;
+                                if !already_portal {
+                                    core_arc.open_portal(true);
+                                }
+                            }
+                        }
+                        tauri::DragDropEvent::Drop { paths, .. } => {
+                            core_arc.hide_native_probe();
+                            let mut str_paths: Vec<String> = paths
+                                .iter()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if str_paths.is_empty() {
+                                str_paths = core_arc.get_cached_drag_paths();
+                            }
+                            if !str_paths.is_empty() {
+                                core_arc.set_cached_drag_paths(str_paths.clone());
+                                let c_fb = core_arc.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(450)).await;
+                                    if c_fb.is_drop_unclaimed(&str_paths) {
+                                        c_fb.send_dropped_files_direct(str_paths);
+                                        c_fb.close_portal();
+                                    }
+                                });
+                            }
+                        }
+                        tauri::DragDropEvent::Leave => {
+                            let is_portal = core_arc.state.read().unwrap().overlay_mode
+                                == OverlayMode::Portal;
+                            if !is_portal {
+                                core_arc.set_cached_drag_paths(Vec::new());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+
         // Emit catch-up state pulses after cold spawn so React never misses initial transition
         let st_pulse = self.state.clone();
         let app_pulse = self.app_handle.clone();
@@ -958,18 +1135,18 @@ impl VelaCore {
         }
         if let Some((ov, _)) = self.ensure_overlay_window() {
             let mon = win32_native::primary_monitor_bounds();
+            let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
             if let Some(hwnd) = window_hwnd(&ov) {
                 win32_native::show_overlay_noactivate(
                     hwnd,
                     mon.x,
                     mon.y,
                     mon.width,
-                    OVERLAY_HEIGHT,
+                    scaled_h,
                     false,
                     false,
                 );
             }
-            let _ = ov.show();
         }
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if !self.escape_registered.swap(true, Ordering::SeqCst) {
@@ -981,6 +1158,7 @@ impl VelaCore {
 
     pub fn close_portal(&self) {
         self.arm_gen.fetch_add(1, Ordering::SeqCst);
+        self.hide_native_probe();
         if self.escape_registered.swap(false, Ordering::SeqCst) {
             if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 let _ = app.global_shortcut().unregister("Escape");
@@ -990,6 +1168,7 @@ impl VelaCore {
             let mut g = self.state.write().unwrap();
             g.drag_armed = false;
             g.portal_opened_by_drag = false;
+            g.cached_drag_paths.clear();
             if g.overlay_mode == OverlayMode::Portal {
                 g.overlay_mode =
                     if g.active_incoming.is_some() || g.active_incoming_batch.is_some() {
@@ -1010,43 +1189,27 @@ impl VelaCore {
             return;
         }
         let my_gen = self.arm_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        self.cancel_idle_teardown();
         {
             let mut g = self.state.write().unwrap();
             g.drag_armed = true;
             g.last_overlay_clickable = true;
         }
-        let mut grace_ms = 650u64;
-        if let Some((ov, was_cold)) = self.ensure_overlay_window() {
-            if was_cold {
-                grace_ms = 1500;
-            }
-            let mon = win32_native::primary_monitor_bounds();
-            let probe_w = (mon.width as f64 * 0.70).round() as i32;
-            let probe_x = mon.x + (mon.width as f64 * 0.15).round() as i32;
-            if let Some(hwnd) = window_hwnd(&ov) {
-                // STRICTLY here only: screen_saver_top = true on centered 15%..85% lip!
-                win32_native::show_overlay_noactivate(
-                    hwnd,
-                    probe_x,
-                    mon.y,
-                    probe_w,
-                    PROBE_HEIGHT,
-                    true,
-                    false,
-                );
-            }
-            let _ = ov.show();
+
+        // Show native 0ms Win32 IDropTarget probe HWND ONLY (0 WebView2 spawned on non-file drags!)
+        let mon = win32_native::primary_monitor_bounds();
+        let probe_w = (mon.width as f64 * 0.70).round() as i32;
+        let probe_x = mon.x + (mon.width as f64 * 0.15).round() as i32;
+        let probe_h = scaled_px(PROBE_HEIGHT, mon);
+        if let Some(ref probe) = *self.native_probe.read().unwrap() {
+            probe.show(probe_x, mon.y, probe_w, probe_h);
         }
 
-        // Auto-disarm after 1500ms (cold) or 650ms (warm) if no file drag confirms
+        // Safety auto-disarm after 1500ms if no FileEnter arrives
         let state = self.state.clone();
         let app_slot = self.app_handle.clone();
         let arm_gen = self.arm_gen.clone();
-        let idle_gen = self.idle_trim_gen.clone();
-        let idle_armed = self.idle_teardown_armed.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(grace_ms)).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
             if arm_gen.load(Ordering::SeqCst) != my_gen {
                 return;
             }
@@ -1055,28 +1218,15 @@ impl VelaCore {
                 g.drag_armed && g.overlay_mode != OverlayMode::Portal
             };
             if should_disarm {
-                let hide = {
+                {
                     let mut g = state.write().unwrap();
                     g.drag_armed = false;
                     g.last_overlay_clickable = false;
-                    !g.has_visible_overlay_content()
-                };
-                if let Some(app) = app_slot.read().unwrap().as_ref() {
-                    if let Some(ov) = app.get_webview_window("overlay") {
-                        if let Some(hwnd) = window_hwnd(&ov) {
-                            if hide {
-                                win32_native::hide_overlay_click_through(hwnd);
-                            } else {
-                                win32_native::configure_overlay_window_styles(hwnd, true, true);
-                            }
-                        }
-                        if hide {
-                            let _ = ov.hide();
-                        }
-                    }
                 }
-                if hide {
-                    schedule_idle_teardown(idle_gen, idle_armed, state, app_slot);
+                if let Some(app) = app_slot.read().unwrap().as_ref() {
+                    if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
+                        core_arc.hide_native_probe();
+                    }
                 }
             }
         });
@@ -1084,6 +1234,7 @@ impl VelaCore {
 
     pub fn disarm_drag_probe(&self) {
         self.arm_gen.fetch_add(1, Ordering::SeqCst);
+        self.hide_native_probe();
         let was_armed = {
             let mut g = self.state.write().unwrap();
             let w = g.drag_armed;
@@ -1152,31 +1303,45 @@ impl VelaCore {
             )
         };
 
-        if mode == OverlayMode::Portal || drag_armed {
-            if let Some((ov, _)) = self.ensure_overlay_window() {
-                if let Some(hwnd) = window_hwnd(&ov) {
-                    win32_native::configure_overlay_window_styles(hwnd, false, true);
-                }
-                let _ = ov.show();
-            }
-            return;
-        }
-
-        if has_content {
+        if mode == OverlayMode::Portal {
             if let Some((ov, _)) = self.ensure_overlay_window() {
                 let mon = win32_native::primary_monitor_bounds();
+                let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
                 if let Some(hwnd) = window_hwnd(&ov) {
                     win32_native::show_overlay_noactivate(
                         hwnd,
                         mon.x,
                         mon.y,
                         mon.width,
-                        OVERLAY_HEIGHT,
+                        scaled_h,
+                        false,
+                        false,
+                    );
+                }
+            }
+            return;
+        }
+
+        if drag_armed {
+            // Native 0ms IDropTarget probe handles armed edge without spawning WebView2
+            return;
+        }
+
+        if has_content {
+            if let Some((ov, _)) = self.ensure_overlay_window() {
+                let mon = win32_native::primary_monitor_bounds();
+                let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    win32_native::show_overlay_noactivate(
+                        hwnd,
+                        mon.x,
+                        mon.y,
+                        mon.width,
+                        scaled_h,
                         false,
                         true,
                     );
                 }
-                let _ = ov.show();
                 if needs_hit {
                     self.hit_test_wake.notify_one();
                 }
@@ -2343,6 +2508,96 @@ impl VelaCore {
         true
     }
 
+    fn probe_ble_beacon_peer(
+        self: &Arc<Self>,
+        device_id_hash: String,
+        lan_ip: String,
+        http_port: u16,
+        open_popover_if_unpaired: bool,
+    ) {
+        if lan_ip.is_empty() || lan_ip == "0.0.0.0" || http_port == 0 {
+            return;
+        }
+        let now = now_ms();
+        if !open_popover_if_unpaired {
+            let mut times = self.ble_probe_times.write().unwrap();
+            if let Some(&last) = times.get(&device_id_hash) {
+                if now.saturating_sub(last) < 8_000 {
+                    return;
+                }
+            }
+            times.insert(device_id_hash.clone(), now);
+        }
+
+        let core = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let Some(health) = fetch_health(&lan_ip, http_port, 2500).await else {
+                return;
+            };
+            if health.ok != Some(true) {
+                return;
+            }
+            let Some(dev_id) = health.device_id.filter(|s| !s.is_empty()) else {
+                return;
+            };
+            if dev_id == core.config.device_id {
+                return;
+            }
+            let dev_name = health
+                .name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| dev_id.clone());
+            let clean_lan = health
+                .lan_ip
+                .filter(|s| !s.is_empty() && s != "0.0.0.0")
+                .unwrap_or_else(|| lan_ip.clone());
+            let clean_ts = health.tailscale_ip.unwrap_or_default();
+            let fp = normalize_cert_fingerprint(health.cert_fingerprint.as_deref());
+            let kind = if http_port == ports::ANDROID {
+                DeviceKind::Phone
+            } else {
+                DeviceKind::Pc
+            };
+
+            let should_open_popover = {
+                let mut g = core.state.write().unwrap();
+                let is_paired = g.paired_map.contains_key(&dev_id);
+                g.discovered_peers.insert(
+                    dev_id.clone(),
+                    DeviceRecord {
+                        device_id: dev_id.clone(),
+                        name: dev_name.chars().take(48).collect(),
+                        kind,
+                        online: true,
+                        paired: Some(is_paired),
+                        always_on: Some(false),
+                        lan_ip: clean_lan,
+                        tailscale_ip: clean_ts,
+                        http_port,
+                        https_port: health.https_port,
+                        cert_fingerprint: if fp.is_empty() { None } else { Some(fp) },
+                        guest_mode: health.guest_mode,
+                        guest_expires_in_sec: health.guest_expires_in_sec,
+                        rtt_ms: None,
+                        last_seen: now_ms(),
+                        accent_color: "#0A59F7".to_string(),
+                    },
+                );
+                if open_popover_if_unpaired && !is_paired {
+                    g.proximity_locked_device_id = Some(dev_id.clone());
+                    g.pending_pair.is_none()
+                } else {
+                    false
+                }
+            };
+
+            core.recompute_devices();
+            if should_open_popover {
+                core.show_popover();
+            }
+        });
+    }
+
     fn start_ble_if_enabled(&self) {
         if !self.state.read().unwrap().ble_proximity_enabled {
             return;
@@ -2361,7 +2616,11 @@ impl VelaCore {
                     let _ = app.emit("vela:state", &snap);
                 }
             }
-            BleEvent::ProximityLocked { device_id_hash, .. } => {
+            BleEvent::ProximityLocked {
+                device_id_hash,
+                beacon,
+                ..
+            } => {
                 let matched_id = {
                     let mut g = st.write().unwrap();
                     let id = g
@@ -2380,9 +2639,41 @@ impl VelaCore {
                         let snap = st.read().unwrap().build_snapshot();
                         let _ = app.emit("vela:state", &snap);
                     }
+                } else if beacon.has_valid_lan_ipv4
+                    && !beacon.lan_ip.is_empty()
+                    && beacon.lan_ip != "0.0.0.0"
+                    && beacon.http_port > 0
+                {
+                    if let Some(app) = app_slot.read().unwrap().as_ref() {
+                        if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
+                            core_arc.inner().probe_ble_beacon_peer(
+                                device_id_hash,
+                                beacon.lan_ip,
+                                beacon.http_port,
+                                true,
+                            );
+                        }
+                    }
                 }
             }
-            BleEvent::Seen { .. } => {}
+            BleEvent::Seen { beacon, .. } => {
+                if beacon.has_valid_lan_ipv4
+                    && !beacon.lan_ip.is_empty()
+                    && beacon.lan_ip != "0.0.0.0"
+                    && beacon.http_port > 0
+                {
+                    if let Some(app) = app_slot.read().unwrap().as_ref() {
+                        if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
+                            core_arc.inner().probe_ble_beacon_peer(
+                                beacon.device_id_hash,
+                                beacon.lan_ip,
+                                beacon.http_port,
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
         });
 
         let (lan_ip, has_paired) = {
@@ -3047,6 +3338,11 @@ impl VelaCore {
             }
         }
     }
+}
+
+fn scaled_px(logical: i32, mon: win32_native::ScreenBounds) -> i32 {
+    let scale = (mon.scale_factor_x100.max(100) as f64) / 100.0;
+    (logical as f64 * scale).round() as i32
 }
 
 #[cfg(windows)]
