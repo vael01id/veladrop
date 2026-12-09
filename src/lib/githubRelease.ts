@@ -1,4 +1,5 @@
 export type PlatformId = 'windows' | 'linux' | 'mobile'
+export type LinuxArch = 'x64' | 'arm64'
 
 export interface GitHubAsset {
   name: string
@@ -20,6 +21,8 @@ export interface DownloadOption {
   title: string
   format: string
   arch: string
+  linuxArch?: LinuxArch
+  distroHint?: string
   description: string
   size: string
   fileName: string
@@ -27,6 +30,8 @@ export interface DownloadOption {
   recommended?: boolean
   downloadCount?: number
 }
+
+export type ReleaseAsset = DownloadOption
 
 export interface ParsedRelease {
   version: string
@@ -57,15 +62,28 @@ export function detectVisitorPlatform(): PlatformId {
   return 'windows'
 }
 
+export function detectVisitorLinuxArch(): LinuxArch {
+  if (typeof navigator === 'undefined') return 'x64'
+  const ua = navigator.userAgent.toLowerCase()
+  if (ua.includes('aarch64') || ua.includes('arm64')) return 'arm64'
+  return 'x64'
+}
+
 export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
+  if (!Number.isFinite(bytes) || bytes <= 0) return '-'
   const mb = bytes / (1024 * 1024)
   if (mb >= 1) return `${mb.toFixed(1)} MB`
   const kb = bytes / 1024
   return `${Math.round(kb)} KB`
 }
 
-function detectArch(name: string): string {
+function detectLinuxArch(name: string): LinuxArch {
+  const lower = name.toLowerCase()
+  if (lower.includes('aarch64') || lower.includes('arm64')) return 'arm64'
+  return 'x64'
+}
+
+function detectArchLabel(name: string): string {
   const lower = name.toLowerCase()
   if (lower.includes('aarch64') || lower.includes('arm64')) return 'ARM64'
   if (lower.includes('x86_64') || lower.includes('amd64') || lower.includes('x64')) {
@@ -79,7 +97,7 @@ function classifyAsset(
   asset: GitHubAsset,
 ): { platform: PlatformId; option: DownloadOption } | null {
   const lower = asset.name.toLowerCase()
-  const arch = detectArch(asset.name)
+  const arch = detectArchLabel(asset.name)
   const size = formatBytes(asset.size)
 
   if (lower === 'sha256sums.txt' || lower.endsWith('.txt') || lower.endsWith('.sig')) {
@@ -92,13 +110,13 @@ function classifyAsset(
       platform: 'windows',
       option: {
         id: asset.name,
-        title: isPortable ? 'Windows Portable' : 'Windows Installer',
+        title: isPortable ? 'Portable (.exe)' : 'Vela Installer (.exe)',
         format: '.exe',
         arch,
         recommended: !isPortable,
         description: isPortable
-          ? 'Single standalone binary. Run anywhere without installing.'
-          : 'Recommended NSIS installer for Windows 10 & 11 with auto-start.',
+          ? 'Run from any folder without installing.'
+          : 'Standard Windows 10 and 11 setup with automatic start.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -112,10 +130,10 @@ function classifyAsset(
       platform: 'windows',
       option: {
         id: asset.name,
-        title: lower.endsWith('.msi') ? 'MSI Installer' : 'Windows Archive',
+        title: lower.endsWith('.msi') ? 'Windows Installer (.msi)' : 'Windows Archive (.zip)',
         format: lower.endsWith('.msi') ? '.msi' : '.zip',
         arch,
-        description: 'Windows package directly from GitHub Releases.',
+        description: 'Windows package from GitHub Releases.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -129,12 +147,11 @@ function classifyAsset(
       platform: 'mobile',
       option: {
         id: asset.name,
-        title: 'Android APK',
+        title: 'Vela for Android (.apk)',
         format: '.apk',
         arch,
         recommended: true,
-        description:
-          'Signed release APK (v2 signature) for Android 13+ with Quick Beam Mini-Gallery, NFC HCE, and BLE.',
+        description: 'Android 13 or newer, direct signed package.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -144,16 +161,18 @@ function classifyAsset(
   }
 
   if (lower.endsWith('.appimage')) {
+    const linuxArch = detectLinuxArch(asset.name)
     return {
       platform: 'linux',
       option: {
         id: asset.name,
-        title: `AppImage (${arch})`,
-        format: '.AppImage',
+        title: 'Vela AppImage',
+        format: 'AppImage',
         arch,
-        recommended: arch === 'x64',
-        description:
-          'Universal self-contained Linux binary for Wayland & X11 distros.',
+        linuxArch,
+        distroHint: 'Universal Linux',
+        recommended: linuxArch === 'x64',
+        description: 'Runs directly on most Linux distributions with no setup required.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -163,14 +182,17 @@ function classifyAsset(
   }
 
   if (lower.endsWith('.deb')) {
+    const linuxArch = detectLinuxArch(asset.name)
     return {
       platform: 'linux',
       option: {
         id: asset.name,
-        title: `Debian / Ubuntu (${arch})`,
+        title: 'Debian Package',
         format: '.deb',
         arch,
-        description: 'Native package for Ubuntu, Debian, Pop!_OS, and Mint.',
+        linuxArch,
+        distroHint: 'Ubuntu / Debian',
+        description: 'Package for Ubuntu, Debian, Mint, and Pop!_OS.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -180,14 +202,17 @@ function classifyAsset(
   }
 
   if (lower.endsWith('.rpm')) {
+    const linuxArch = detectLinuxArch(asset.name)
     return {
       platform: 'linux',
       option: {
         id: asset.name,
-        title: `Fedora / RHEL (${arch})`,
+        title: 'RPM Package',
         format: '.rpm',
         arch,
-        description: 'Native RPM package for Fedora, Nobara, and openSUSE.',
+        linuxArch,
+        distroHint: 'Fedora / RHEL',
+        description: 'Package for Fedora, RHEL, and openSUSE.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -197,14 +222,17 @@ function classifyAsset(
   }
 
   if (lower.endsWith('.pkg.tar.zst')) {
+    const linuxArch = detectLinuxArch(asset.name)
     return {
       platform: 'linux',
       option: {
         id: asset.name,
-        title: `Arch Linux (${arch})`,
+        title: 'Arch Package',
         format: '.pkg.tar.zst',
         arch,
-        description: 'Native pacman package for Arch, CachyOS, and EndeavourOS.',
+        linuxArch,
+        distroHint: 'Arch Linux',
+        description: 'Package for Arch, CachyOS, and EndeavourOS.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -214,14 +242,17 @@ function classifyAsset(
   }
 
   if (lower.endsWith('.tar.gz') && lower.includes('linux')) {
+    const linuxArch = detectLinuxArch(asset.name)
     return {
       platform: 'linux',
       option: {
         id: asset.name,
-        title: `Linux Tarball (${arch})`,
+        title: 'Generic Archive',
         format: '.tar.gz',
         arch,
-        description: 'Portable archive for custom installs and scripts.',
+        linuxArch,
+        distroHint: 'Generic archive',
+        description: 'Compressed archive for manual installs.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -235,8 +266,8 @@ function classifyAsset(
 
 function sortLinuxOptions(options: DownloadOption[]): DownloadOption[] {
   const rank = (opt: DownloadOption): number => {
-    const archRank = opt.arch === 'x64' ? 0 : 1
-    if (opt.format === '.AppImage') return archRank
+    const archRank = opt.linuxArch === 'arm64' ? 1 : 0
+    if (opt.format === 'AppImage') return archRank
     if (opt.format === '.deb') return 10 + archRank
     if (opt.format === '.rpm') return 20 + archRank
     if (opt.format === '.pkg.tar.zst') return 30 + archRank
@@ -377,7 +408,7 @@ export async function fetchLatestGitHubRelease(
       }
     }
   } catch {
-    // Ignore sessionStorage errors
+    // Ignore sessionStorage read errors
   }
 
   const response = await fetch(LATEST_RELEASE_API, {
@@ -397,7 +428,7 @@ export async function fetchLatestGitHubRelease(
     const payload: CachedRelease = { timestamp: Date.now(), data }
     window.sessionStorage.setItem(CACHE_KEY, JSON.stringify(payload))
   } catch {
-    // Ignore sessionStorage quota/privacy errors
+    // Ignore sessionStorage quota or privacy errors
   }
 
   return parseGitHubRelease(data, false)

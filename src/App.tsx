@@ -41,7 +41,7 @@ function App() {
 
   return (
     <div className="min-h-screen bg-[#0b0d12] text-[#f5f7fa] selection:bg-white/20 selection:text-white">
-      <Header version={release.version} />
+      <Header />
       <main>
         <Main release={release} detectedPlatform={detectedPlatform} />
         <Information />

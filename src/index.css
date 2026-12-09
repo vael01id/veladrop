@@ -1,5 +1,15 @@
 @import "tailwindcss";
 
+@theme {
+  --color-vela-canvas: #0b0d12;
+  --color-vela-panel: #14171e;
+  --color-vela-surface: #1a1e28;
+  --color-vela-active: #1e2330;
+  --color-vela-ink: #f5f7fa;
+  --color-vela-muted: #8b95a5;
+  --color-vela-online: #34d399;
+}
+
 :root {
   --bg-canvas: #0b0d12;
   --bg-surface: #14171e;
@@ -27,7 +37,8 @@ body {
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
+  text-rendering: optimizeLegibility;
+  overflow-x: clip;
 }
 
 code,
@@ -39,12 +50,12 @@ kbd,
     monospace;
 }
 
-/* Raycast-style obsidian hardware surface */
+/* Cool Slate-Obsidian product surfaces */
 .obsidian-panel {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   box-shadow:
-    0 24px 64px -16px rgba(0, 0, 0, 0.72),
+    0 20px 56px -16px rgba(0, 0, 0, 0.7),
     inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
@@ -59,7 +70,7 @@ kbd,
   border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
-/* Miniature Raycast glass keycap */
+/* Miniature glass keycap */
 .kbd-cap {
   display: inline-flex;
   align-items: center;
@@ -79,85 +90,41 @@ kbd,
     0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
-/* Subtle architectural grid behind showcase */
+/* Subtle architectural grid behind interactive stage */
 .stage-grid-bg {
   background-color: #090b10;
   background-image:
     radial-gradient(
       ellipse 68% 55% at 50% 0%,
-      rgba(147, 197, 253, 0.1) 0%,
-      rgba(59, 130, 246, 0.03) 45%,
+      rgba(147, 197, 253, 0.08) 0%,
+      rgba(59, 130, 246, 0.025) 45%,
       transparent 75%
     ),
-    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+    linear-gradient(rgba(255, 255, 255, 0.024) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
   background-size:
     100% 100%,
     40px 40px,
     40px 40px;
 }
 
-/* Celestial Horizon Ring — refined lunar silver-ice on obsidian */
-@keyframes ring-orbit {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.animate-ring-orbit {
-  animation: ring-orbit 28s linear infinite;
-  will-change: transform;
-}
-
-.animate-ring-orbit-reverse {
-  animation: ring-orbit 44s linear infinite reverse;
-  will-change: transform;
-}
-
-@keyframes ring-breathe {
-  0%,
-  100% {
-    opacity: 0.62;
-  }
-  50% {
-    opacity: 0.92;
-  }
-}
-
-.animate-ring-breathe {
-  animation: ring-breathe 10s ease-in-out infinite;
-  will-change: opacity;
-}
-
-.celestial-ring {
+/* Crisp static CSS eclipse fallback (reduced motion or WebGL2 unavailable) */
+.eclipse-fallback-ring {
   border-radius: 9999px;
-  border: clamp(7px, 0.95vw, 13px) solid #eef5ff;
-  box-shadow:
-    0 0 14px 2px rgba(191, 219, 254, 0.62),
-    inset 0 0 14px 2px rgba(191, 219, 254, 0.52),
-    0 0 64px 10px rgba(96, 165, 250, 0.34);
+  border: 1.5px solid rgba(219, 234, 254, 0.18);
 }
 
-.celestial-ring-aura {
+.eclipse-fallback-crescent {
   border-radius: 9999px;
-  box-shadow: 0 0 96px 14px rgba(147, 197, 253, 0.16);
-}
-
-.celestial-ring-sheen {
-  border-radius: 9999px;
-  padding: clamp(7px, 0.95vw, 13px);
+  padding: 2.5px;
   background: conic-gradient(
-    from 0deg,
-    rgba(255, 255, 255, 0.95) 0deg,
-    rgba(219, 234, 254, 0.58) 52deg,
-    rgba(147, 197, 253, 0.1) 115deg,
-    transparent 185deg,
-    transparent 300deg,
-    rgba(219, 234, 254, 0.42) 344deg,
-    rgba(255, 255, 255, 0.95) 360deg
+    from 18deg,
+    rgba(244, 248, 255, 0.92) 0deg,
+    rgba(147, 197, 253, 0.56) 52deg,
+    rgba(59, 130, 246, 0.14) 120deg,
+    rgba(219, 234, 254, 0.06) 200deg,
+    rgba(147, 197, 253, 0.24) 308deg,
+    rgba(244, 248, 255, 0.92) 360deg
   );
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
@@ -167,6 +134,26 @@ kbd,
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
   mask-composite: exclude;
+}
+
+.eclipse-fallback-ghost {
+  border-radius: 9999px;
+  border: 1px solid rgba(191, 219, 254, 0.11);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .thin-dark-scroll {

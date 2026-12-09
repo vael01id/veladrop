@@ -1,131 +1,468 @@
-import { useEffect, useRef } from 'react'
+import type { RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-interface StarParticle {
-  startNX: number
-  startNY: number
-  ringAngle: number
-  swirlRadians: number
-  cloudOffsetFactor: number
-  finalOffsetFactor: number
-  baseSize: number
-  spriteIndex: number
-  delay: number
-  ambient: boolean
-  ambientSpeed: number
-  ambientWaveAmp: number
-  ambientWaveFreq: number
-  twinklePhase: number
-  twinkleSpeed: number
+export interface EclipseMotionState {
+  targetAngle: number
+  pointerActive: boolean
+  hoverBoost: number
 }
 
-const PARTICLE_COUNT = 220
-const AMBIENT_COUNT = 72
-const MAX_CANVAS_PX = 960
-
-const SPRITE_COLORS: ReadonlyArray<[string, string, string]> = [
-  ['rgba(255, 255, 255, 1)', 'rgba(241, 245, 249, 0.5)', 'rgba(255, 255, 255, 0)'],
-  ['rgba(239, 246, 255, 0.96)', 'rgba(219, 234, 254, 0.45)', 'rgba(191, 219, 254, 0)'],
-  ['rgba(219, 234, 254, 0.9)', 'rgba(147, 197, 253, 0.4)', 'rgba(96, 165, 250, 0)'],
-  ['rgba(191, 219, 254, 0.85)', 'rgba(96, 165, 250, 0.35)', 'rgba(59, 130, 246, 0)'],
-]
-
-function easeInOutQuint(t: number): number {
-  return t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2
+interface SparkleRingCanvasProps {
+  motionRef?: RefObject<EclipseMotionState>
 }
 
-function easeInOutSine(t: number): number {
-  return -(Math.cos(Math.PI * t) - 1) / 2
+const MAX_CANVAS_PX = 1280
+const MAX_DPR = 1.25
+const DEFAULT_ANGLE = 0.72
+
+const VERTEX_SHADER_SRC = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`
+
+const FRAGMENT_SHADER_SRC = `#version 300 es
+precision highp float;
+
+uniform vec2 uResolution;
+uniform float uTime;
+uniform float uMouseAngle;
+uniform float uHoverBoost;
+
+out vec4 fragColor;
+
+const float PI = 3.14159265359;
+const float TAU = 6.28318530718;
+
+const vec3 COL_CORE = vec3(0.957, 0.973, 1.0);
+const vec3 COL_ICE = vec3(0.576, 0.773, 0.992);
+const vec3 COL_DEEP = vec3(0.231, 0.510, 0.965);
+
+vec3 mod289(vec3 x) {
+  return x - floor(x * (1.0 / 289.0)) * 289.0;
 }
 
-function easeOutCubic(t: number): number {
-  return 1 - Math.pow(1 - t, 3)
+vec2 mod289(vec2 x) {
+  return x - floor(x * (1.0 / 289.0)) * 289.0;
 }
 
-function createBokehSprites(): HTMLCanvasElement[] {
-  return SPRITE_COLORS.map(([inner, mid, outer]) => {
-    const sprite = document.createElement('canvas')
-    sprite.width = 20
-    sprite.height = 20
-    const sCtx = sprite.getContext('2d')
-    if (sCtx) {
-      const grad = sCtx.createRadialGradient(10, 10, 0.5, 10, 10, 9.5)
-      grad.addColorStop(0, inner)
-      grad.addColorStop(0.26, mid)
-      grad.addColorStop(1, outer)
-      sCtx.fillStyle = grad
-      sCtx.fillRect(0, 0, 20, 20)
-    }
-    return sprite
-  })
+vec3 permute(vec3 x) {
+  return mod289(((x * 34.0) + 1.0) * x);
 }
 
-function createParticles(): StarParticle[] {
-  const particles: StarParticle[] = []
+float snoise(vec2 v) {
+  const vec4 C = vec4(
+    0.211324865405187,
+    0.366025403784439,
+    -0.577350269189626,
+    0.024390243902439
+  );
+  vec2 i = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+  vec2 i1 = x0.x > x0.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+  i = mod289(i);
+  vec3 p = permute(
+    permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0)
+  );
+  vec3 m = max(
+    0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)),
+    0.0
+  );
+  m = m * m;
+  m = m * m;
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
+}
 
-  for (let i = 0; i < PARTICLE_COUNT; i += 1) {
-    const roll = Math.random()
-    const spriteIndex = roll < 0.46 ? 0 : roll < 0.74 ? 1 : roll < 0.91 ? 2 : 3
-    const isSpark = i % 10 === 0
-    const baseSize = isSpark
-      ? 3.8 + Math.random() * 1.8
-      : 1.5 + Math.random() * 2.1
+float fbm(vec2 p) {
+  float val = 0.0;
+  float amp = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 3; i++) {
+    val += amp * snoise(p);
+    p = rot * p * 2.03 + vec2(17.1, 31.7);
+    amp *= 0.5;
+  }
+  return val;
+}
 
-    const swirlDir = i % 3 === 0 ? -1 : 1
-    const ambient = i < AMBIENT_COUNT
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 
-    particles.push({
-      startNX: (Math.random() - 0.5) * 0.96,
-      startNY: (Math.random() - 0.5) * 0.8,
-      ringAngle:
-        (i / PARTICLE_COUNT) * Math.PI * 2 + (Math.random() - 0.5) * 0.2,
-      swirlRadians: swirlDir * (0.4 + Math.random() * 0.7),
-      cloudOffsetFactor: -0.06 + Math.pow(Math.random(), 1.3) * 0.34,
-      finalOffsetFactor: ambient
-        ? -0.045 + Math.random() * 0.14
-        : -0.025 + Math.random() * 0.05,
-      baseSize,
-      spriteIndex,
-      delay: Math.random() * 0.36 + (i % 7 === 0 ? 0.16 : 0),
-      ambient,
-      ambientSpeed: (i % 5 === 0 ? -1 : 1) * (0.045 + Math.random() * 0.08),
-      ambientWaveAmp: 0.008 + Math.random() * 0.02,
-      ambientWaveFreq: 2 + (i % 4),
-      twinklePhase: Math.random() * Math.PI * 2,
-      twinkleSpeed: 1.1 + Math.random() * 1.8,
-    })
+float stardustBand(
+  vec2 p,
+  float R,
+  float t,
+  float ign,
+  float orbitSpeed,
+  float sectors,
+  float seedOffset,
+  float px
+) {
+  float rotA = -t * orbitSpeed;
+  float cs = cos(rotA);
+  float sn = sin(rotA);
+  vec2 pr = vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
+  float aNorm = mod(atan(pr.y, pr.x) + TAU, TAU);
+  float secW = TAU / sectors;
+  float baseIdx = floor(aNorm / secW);
+  float sum = 0.0;
+
+  for (int j = -1; j <= 1; j++) {
+    float idx = mod(baseIdx + float(j) + sectors, sectors);
+    float h1 = hash12(vec2(idx, seedOffset + 1.3));
+    float h2 = hash12(vec2(idx, seedOffset + 7.9));
+    float h3 = hash12(vec2(idx, seedOffset + 19.7));
+
+    float starA = (idx + 0.16 + 0.68 * h1) * secW;
+    float localT = clamp((t - h2 * 0.42) / 2.75, 0.0, 1.0);
+    float easeIn = 1.0 - pow(1.0 - localT, 3.0);
+    float startR = R * (1.26 + h3 * 0.34);
+    float endR = R * (0.99 + h1 * 0.15);
+    float starR = mix(startR, endR, easeIn);
+
+    vec2 starPos = vec2(cos(starA), sin(starA)) * starR;
+    float dist = length(pr - starPos);
+    float dotW = (1.1 + h3 * 1.35) * px;
+    float fleck = exp(-(dist * dist) / max(dotW * dotW, 1e-8));
+
+    float isAmbient = step(0.56, h1);
+    float fadeIn = smoothstep(0.0, 0.5, t - h2 * 0.32);
+    float mergeFade = mix(1.0 - smoothstep(0.7, 1.0, localT), 0.55, isAmbient);
+    float twinkle = 0.55 + 0.45 * sin(t * (1.35 + h2 * 2.1) + h3 * TAU);
+
+    sum += fleck * fadeIn * mergeFade * twinkle * (0.48 + 0.34 * (1.0 - ign));
   }
 
-  return particles
+  return sum;
 }
 
-export function SparkleRingCanvas() {
+void main() {
+  vec2 res = max(uResolution, vec2(1.0));
+  float minDim = min(res.x, res.y);
+  float px = 1.0 / minDim;
+  float aspect = res.x / res.y;
+
+  // Slightly lowered optical center keeps clean clearance below the top navbar
+  vec2 center = vec2(res.x * 0.5, res.y * 0.475);
+  vec2 p = (gl_FragCoord.xy - center) / minDim;
+
+  float r = length(p);
+  float angle = atan(p.y, p.x);
+  vec2 ringDir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
+
+  // Adaptive eclipse radius with subtle inward pull on primary CTA hover
+  float baseR = mix(0.415, 0.362, smoothstep(0.65, 1.25, aspect));
+  float R = baseR * (1.0 - 0.012 * uHoverBoost);
+
+  // Smooth ~3.2s cinematic ignition sweep from specular crest
+  float ign = clamp((uTime - 0.08) / 3.12, 0.0, 1.0);
+  float ignEase = 1.0 - pow(1.0 - ign, 3.0);
+  float angDiff = atan(sin(angle - uMouseAngle), cos(angle - uMouseAngle));
+  float absAng = abs(angDiff);
+  float sweepFront = ignEase * (PI + 0.48);
+  float ringReveal = 1.0 - smoothstep(sweepFront - 0.38, sweepFront + 0.08, absAng);
+  float coronaReveal = smoothstep(0.05, 0.92, ignEase) * ringReveal;
+
+  // Asymmetric crescent falloff tracking cursor specular angle
+  float facing = 0.5 + 0.5 * cos(angDiff);
+  float crescent = pow(facing, 1.9);
+  float glint = pow(facing, 9.5);
+  float backRim = pow(1.0 - facing, 5.5) * 0.12;
+
+  // Subtle organic 2D simplex/fBM plasma modulation along the eclipse rim
+  float nMain = fbm(ringDir * 2.3 + vec2(uTime * 0.07, -uTime * 0.055));
+  float nFine = snoise(ringDir * 5.2 - vec2(uTime * 0.13, uTime * 0.095));
+  float organicR = R + (nMain * 0.0028 + nFine * 0.001) * (0.45 + 0.55 * crescent);
+  float d = r - organicR;
+
+  // Precision thin core (2px-4px) tapering gracefully to a hairline on the shadow side
+  float coreHalfW = mix(1.05, 2.15, crescent) * px * (1.0 + 0.1 * uHoverBoost);
+  float core = exp(-(d * d) / max(coreHalfW * coreHalfW, 1e-8));
+  float coreWeight = (0.14 + 0.86 * crescent + backRim) * (1.0 + 0.24 * uHoverBoost);
+
+  // Tight inner lunar glow + restrained outward atmospheric corona
+  float innerGlowW = (d > 0.0 ? 0.014 : 0.0075) * (0.75 + 0.45 * crescent);
+  float innerGlow =
+    exp(-abs(d) / innerGlowW) * (0.16 + 0.52 * crescent + 0.28 * glint);
+
+  float coronaW =
+    (d > 0.0 ? 0.068 : 0.022) * (1.0 + 0.28 * crescent + 0.22 * uHoverBoost);
+  float plasma =
+    0.76 + 0.32 * fbm(ringDir * 3.0 + vec2(-uTime * 0.09, uTime * 0.065) + d * 5.5);
+  float outerCorona =
+    exp(-(d * d) / (coronaW * coronaW)) *
+    plasma *
+    (0.08 + 0.46 * crescent) *
+    (1.0 + 0.36 * uHoverBoost);
+
+  // Twin ignition sweep comet tips dissolving smoothly by 3.2s
+  float sweepEnv = sin(ign * PI);
+  float headDist = abs(absAng - min(sweepFront, PI));
+  float headCore = exp(-(d * d) / max((4.2 * px) * (4.2 * px), 1e-8));
+  float sweepTip = exp(-(headDist * headDist) / 0.042) * sweepEnv * headCore * 0.82;
+
+  // Ultra-faint 1px concentric outer ghost hairline
+  float dGhost = r - R * 1.115;
+  float ghostW = 0.82 * px;
+  float ghostLine = exp(-(dGhost * dGhost) / max(ghostW * ghostW, 1e-8));
+  float ghostArc = 0.16 + 0.84 * pow(facing, 1.35);
+  float ghostReveal = smoothstep(0.32, 1.0, ignEase) * ringReveal;
+
+  // Subtle inward-drifting stardust flecks
+  float dust =
+    stardustBand(p, R, uTime, ign, 0.02, 34.0, 3.0, px) +
+    stardustBand(p, R, uTime, ign, -0.014, 24.0, 29.0, px) * 0.72;
+  dust *= 0.85 + 0.3 * uHoverBoost;
+
+  // Compose lunar silver-ice core + restrained ice-blue atmospheric bloom
+  vec3 col = vec3(0.0);
+  col += mix(COL_DEEP, COL_ICE, 0.44 + 0.34 * crescent) * outerCorona * coronaReveal * 0.68;
+  col += mix(COL_ICE, COL_CORE, 0.42 * crescent + 0.42 * glint) * innerGlow * ringReveal * 0.56;
+  col += mix(COL_ICE, COL_CORE, 0.55 + 0.45 * crescent) * core * coreWeight * ringReveal * 1.08;
+  col += COL_CORE * glint * core * ringReveal * (0.45 + 0.25 * uHoverBoost);
+  col += COL_CORE * sweepTip;
+  col += mix(COL_ICE, COL_CORE, 0.48) * ghostLine * ghostArc * ghostReveal * (0.14 + 0.07 * uHoverBoost);
+  col += mix(COL_ICE, COL_CORE, 0.62) * dust * 0.62;
+
+  // Soft viewport framing fade so top clears navbar and bottom melts into #0b0d12
+  float uvY = gl_FragCoord.y / res.y;
+  float topFade = smoothstep(0.99, 0.89, uvY);
+  float bottomFade = smoothstep(0.0, 0.14, uvY);
+  float edgeFade = smoothstep(0.76, 0.46, length(p * vec2(0.84, 1.0)));
+  col *= topFade * bottomFade * edgeFade;
+
+  // Soft tone roll-off + valid premultiplied alpha output
+  col = clamp(col / (1.0 + col * 0.16), 0.0, 1.0);
+  float alpha = max(col.r, max(col.g, col.b));
+  fragColor = vec4(col, alpha);
+}
+`
+
+function compileShader(
+  gl: WebGL2RenderingContext,
+  type: number,
+  source: string,
+): WebGLShader | null {
+  const shader = gl.createShader(type)
+  if (!shader) return null
+  gl.shaderSource(shader, source)
+  gl.compileShader(shader)
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    gl.deleteShader(shader)
+    return null
+  }
+  return shader
+}
+
+function createProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
+  const vert = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC)
+  if (!vert) return null
+  const frag = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC)
+  if (!frag) {
+    gl.deleteShader(vert)
+    return null
+  }
+  const program = gl.createProgram()
+  if (!program) {
+    gl.deleteShader(vert)
+    gl.deleteShader(frag)
+    return null
+  }
+  gl.attachShader(program, vert)
+  gl.attachShader(program, frag)
+  gl.linkProgram(program)
+  gl.deleteShader(vert)
+  gl.deleteShader(frag)
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program)
+    return null
+  }
+  return program
+}
+
+export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [useFallback, setUseFallback] = useState(() => {
+    if (typeof window === 'undefined') return false
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  })
 
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d', { alpha: true })
-    if (!ctx) return
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const syncReducedMotion = (event: MediaQueryListEvent) => {
+      setUseFallback(event.matches)
+    }
+    motionQuery.addEventListener('change', syncReducedMotion)
 
-    const sprites = createBokehSprites()
-    const particles = createParticles()
-    const prefersReducedMotion = window.matchMedia(
-      '(prefers-reduced-motion: reduce)',
-    ).matches
+    if (useFallback || motionQuery.matches) {
+      return () => {
+        motionQuery.removeEventListener('change', syncReducedMotion)
+      }
+    }
+
+    const canvas = canvasRef.current
+    if (!canvas) {
+      return () => {
+        motionQuery.removeEventListener('change', syncReducedMotion)
+      }
+    }
+
+    const gl = canvas.getContext('webgl2', {
+      alpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      premultipliedAlpha: true,
+      powerPreference: 'high-performance',
+    })
+
+    if (!gl || gl.isContextLost()) {
+      setUseFallback(true)
+      return () => {
+        motionQuery.removeEventListener('change', syncReducedMotion)
+      }
+    }
+
+    const program = createProgram(gl)
+    if (!program) {
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+      setUseFallback(true)
+      return () => {
+        motionQuery.removeEventListener('change', syncReducedMotion)
+      }
+    }
+
+    const vao = gl.createVertexArray()
+    const vbo = gl.createBuffer()
+    if (!vao || !vbo) {
+      if (vao) gl.deleteVertexArray(vao)
+      if (vbo) gl.deleteBuffer(vbo)
+      gl.deleteProgram(program)
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+      setUseFallback(true)
+      return () => {
+        motionQuery.removeEventListener('change', syncReducedMotion)
+      }
+    }
+
+    gl.bindVertexArray(vao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+      gl.STATIC_DRAW,
+    )
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.bindVertexArray(null)
+
+    const uResolution = gl.getUniformLocation(program, 'uResolution')
+    const uTime = gl.getUniformLocation(program, 'uTime')
+    const uMouseAngle = gl.getUniformLocation(program, 'uMouseAngle')
+    const uHoverBoost = gl.getUniformLocation(program, 'uHoverBoost')
+
+    gl.disable(gl.DEPTH_TEST)
+    gl.disable(gl.BLEND)
+    gl.clearColor(0, 0, 0, 0)
 
     let bufW = 0
     let bufH = 0
     let isVisible = true
+    let isPageVisible = !document.hidden
+    let isContextLost = false
+    let rafId = 0
+    let startTime = performance.now()
+    let lastFrameTime = startTime
+    let pausedAt = 0
+    let currentAngle = DEFAULT_ANGLE
+    let currentHover = 0
 
     const updateSize = () => {
+      if (isContextLost) return
       const rect = canvas.getBoundingClientRect()
       if (rect.width === 0 || rect.height === 0) return
-      // Cap internal backing buffer to <= 960px for locked 60/120fps low GPU fill-rate
-      const scale = Math.min(1, MAX_CANVAS_PX / Math.max(rect.width, rect.height))
-      bufW = Math.max(1, Math.round(rect.width * scale))
-      bufH = Math.max(1, Math.round(rect.height * scale))
+      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR)
+      const rawW = rect.width * dpr
+      const rawH = rect.height * dpr
+      const clampScale = Math.min(1, MAX_CANVAS_PX / Math.max(rawW, rawH))
+      const nextW = Math.max(1, Math.min(MAX_CANVAS_PX, Math.round(rawW * clampScale)))
+      const nextH = Math.max(1, Math.min(MAX_CANVAS_PX, Math.round(rawH * clampScale)))
+      if (nextW === bufW && nextH === bufH) return
+      bufW = nextW
+      bufH = nextH
       canvas.width = bufW
       canvas.height = bufH
+      gl.viewport(0, 0, bufW, bufH)
+    }
+
+    const renderFrame = (now: number) => {
+      rafId = 0
+      if (!isVisible || !isPageVisible || isContextLost) return
+      if (bufW === 0 || bufH === 0) {
+        rafId = window.requestAnimationFrame(renderFrame)
+        return
+      }
+
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000))
+      lastFrameTime = now
+      const elapsed = (now - startTime) / 1000
+
+      const motion = motionRef?.current
+      const idleAngle = DEFAULT_ANGLE + Math.sin(elapsed * 0.18) * 0.24
+      const targetAngle = motion?.pointerActive ? motion.targetAngle : idleAngle
+      let angleDelta = targetAngle - currentAngle
+      while (angleDelta > Math.PI) angleDelta -= Math.PI * 2
+      while (angleDelta < -Math.PI) angleDelta += Math.PI * 2
+      currentAngle += angleDelta * (1 - Math.exp(-dt * 5.2))
+
+      const targetHover = motion ? motion.hoverBoost : 0
+      currentHover += (targetHover - currentHover) * (1 - Math.exp(-dt * 6.5))
+
+      gl.useProgram(program)
+      gl.bindVertexArray(vao)
+      gl.uniform2f(uResolution, bufW, bufH)
+      gl.uniform1f(uTime, elapsed)
+      gl.uniform1f(uMouseAngle, currentAngle)
+      gl.uniform1f(uHoverBoost, currentHover)
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+
+      rafId = window.requestAnimationFrame(renderFrame)
+    }
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      if (pausedAt === 0) {
+        pausedAt = performance.now()
+      }
+    }
+
+    const startLoop = () => {
+      if (!isVisible || !isPageVisible || isContextLost || rafId !== 0) return
+      if (pausedAt !== 0) {
+        const now = performance.now()
+        startTime += now - pausedAt
+        lastFrameTime = now
+        pausedAt = 0
+      }
+      rafId = window.requestAnimationFrame(renderFrame)
     }
 
     updateSize()
@@ -136,167 +473,82 @@ export function SparkleRingCanvas() {
     const intersectionObserver = new IntersectionObserver(
       ([entry]) => {
         isVisible = entry?.isIntersecting ?? true
+        if (isVisible) {
+          startLoop()
+        } else {
+          stopLoop()
+        }
       },
       { threshold: 0.01 },
     )
     intersectionObserver.observe(canvas)
 
-    let rafId = 0
-    const startTime = performance.now()
-
-    // Zero-shadowBlur 2-pass soft comet arc (super cheap on GPU)
-    const drawCometArc = (
-      cx: number,
-      cy: number,
-      radius: number,
-      headAngle: number,
-      arcLen: number,
-      alpha: number,
-    ) => {
-      ctx.lineCap = 'round'
-      // Soft outer halo pass
-      ctx.beginPath()
-      ctx.arc(cx, cy, radius, headAngle - arcLen, headAngle)
-      ctx.strokeStyle = `rgba(147, 197, 253, ${(alpha * 0.22).toFixed(3)})`
-      ctx.lineWidth = 10
-      ctx.stroke()
-      // Crisp bright head pass
-      ctx.beginPath()
-      ctx.arc(cx, cy, radius, headAngle - arcLen * 0.45, headAngle)
-      ctx.strokeStyle = `rgba(238, 245, 255, ${(alpha * 0.65).toFixed(3)})`
-      ctx.lineWidth = 3.2
-      ctx.stroke()
+    const handleVisibilityChange = () => {
+      isPageVisible = !document.hidden
+      if (isPageVisible) {
+        startLoop()
+      } else {
+        stopLoop()
+      }
     }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
 
-    const renderFrame = (now: number) => {
-      if (!prefersReducedMotion) {
-        rafId = window.requestAnimationFrame(renderFrame)
+    const handleContextLost = (event: Event) => {
+      event.preventDefault()
+      isContextLost = true
+      stopLoop()
+      if (canvas.isConnected) {
+        setUseFallback(true)
       }
-      if (!isVisible || bufW === 0 || bufH === 0) return
-
-      const elapsed = prefersReducedMotion ? 8 : (now - startTime) / 1000
-      ctx.clearRect(0, 0, bufW, bufH)
-
-      const cx = bufW * 0.5
-      const cy = bufH * 0.5
-      const ringRadius = (bufW * 5) / 18
-      const sizeScale = bufW / 900
-
-      ctx.globalCompositeOperation = 'lighter'
-
-      // Twin luminous comet arcs igniting the ring (2.0s -> 3.8s)
-      if (!prefersReducedMotion && elapsed >= 2.0 && elapsed <= 3.9) {
-        const ignT = Math.min(1, (elapsed - 2.0) / 1.8)
-        const envelope = Math.sin(Math.min(1, (elapsed - 2.0) / 1.9) * Math.PI)
-        const baseA = -Math.PI * 0.5 + easeInOutSine(ignT) * Math.PI * 1.4
-        drawCometArc(cx, cy, ringRadius, baseA, 0.85, envelope * 0.6)
-        drawCometArc(cx, cy, ringRadius, baseA + Math.PI, 0.85, envelope * 0.48)
-      }
-
-      // Calm eternal orbital glints after ignition (3.4s+)
-      if (!prefersReducedMotion && elapsed > 3.4) {
-        const calmFade = Math.min(1, (elapsed - 3.4) / 1.4)
-        const orbit = (elapsed - 3.4) * 0.22
-        drawCometArc(cx, cy, ringRadius, orbit - 0.6, 0.5, calmFade * 0.34)
-        drawCometArc(cx, cy, ringRadius, -orbit * 0.65 + 2.4, 0.38, calmFade * 0.22)
-      }
-
-      for (let i = 0; i < particles.length; i += 1) {
-        const p = particles[i]
-        const t = elapsed - p.delay
-        if (t < 0) continue
-
-        // Skip finished non-ambient particles immediately (O(1) zero draw!)
-        if (!p.ambient && t > 5.0) continue
-
-        const twinkle =
-          0.55 + 0.45 * Math.sin(elapsed * p.twinkleSpeed + p.twinklePhase)
-
-        const startX = cx + p.startNX * bufW * 0.92
-        const startY = cy + p.startNY * bufH * 0.84
-        const cloudR = ringRadius * (1 + p.cloudOffsetFactor)
-        const cloudAngle = p.ringAngle + p.swirlRadians
-        const finalR = ringRadius * (1 + p.finalOffsetFactor)
-
-        let x = startX
-        let y = startY
-        let alpha = 0
-
-        if (t < 0.85) {
-          const introT = easeOutCubic(t / 0.85)
-          const drift = t * 6 * sizeScale
-          x = startX + Math.cos(p.ringAngle) * drift
-          y = startY + Math.sin(p.ringAngle) * drift
-          alpha = introT * twinkle * 0.72
-        } else if (t < 2.6) {
-          const moveT = easeInOutQuint((t - 0.85) / 1.75)
-          const targetX = cx + Math.cos(cloudAngle) * cloudR
-          const targetY = cy + Math.sin(cloudAngle) * cloudR
-          const linX = startX + (targetX - startX) * moveT
-          const linY = startY + (targetY - startY) * moveT
-          const spiralArc = Math.sin(moveT * Math.PI) * p.swirlRadians * 0.34
-          const relX = linX - cx
-          const relY = linY - cy
-          const cosS = Math.cos(spiralArc)
-          const sinS = Math.sin(spiralArc)
-          x = cx + relX * cosS - relY * sinS
-          y = cy + relX * sinS + relY * cosS
-          alpha = (0.58 + 0.34 * twinkle) * (0.72 + 0.28 * moveT)
-        } else if (t < 3.8) {
-          const compT = easeInOutSine((t - 2.6) / 1.2)
-          const angle = p.ringAngle + p.swirlRadians * (1 - compT)
-          const r = cloudR + (finalR - cloudR) * compT
-          x = cx + Math.cos(angle) * r
-          y = cy + Math.sin(angle) * r
-          alpha = (0.66 + 0.28 * twinkle) * (0.85 + 0.15 * compT)
-        } else {
-          const postT = t - 3.8
-          if (p.ambient) {
-            const settleT = Math.min(1, postT / 1.2)
-            const orbitAngle = p.ringAngle + postT * p.ambientSpeed
-            const wave =
-              Math.sin(orbitAngle * p.ambientWaveFreq + elapsed * 0.75) *
-              ringRadius *
-              p.ambientWaveAmp
-            const livingR = finalR + wave * settleT
-            x = cx + Math.cos(orbitAngle) * livingR
-            y = cy + Math.sin(orbitAngle) * livingR
-            alpha = (0.2 + 0.34 * twinkle) * (0.65 + 0.35 * settleT)
-          } else {
-            const fadeT = Math.min(1, postT / 1.1)
-            const gentleAngle = p.ringAngle + postT * 0.04
-            x = cx + Math.cos(gentleAngle) * finalR
-            y = cy + Math.sin(gentleAngle) * finalR
-            alpha = (1 - easeOutCubic(fadeT)) * 0.76
-          }
-        }
-
-        if (alpha > 0.015) {
-          const d = p.baseSize * 2.5 * sizeScale
-          const half = d * 0.5
-          ctx.globalAlpha = alpha > 1 ? 1 : alpha
-          ctx.drawImage(sprites[p.spriteIndex], x - half, y - half, d, d)
-        }
-      }
-
-      ctx.globalAlpha = 1
-      ctx.globalCompositeOperation = 'source-over'
     }
+    canvas.addEventListener('webglcontextlost', handleContextLost)
 
-    rafId = window.requestAnimationFrame(renderFrame)
+    startLoop()
 
     return () => {
-      window.cancelAnimationFrame(rafId)
+      stopLoop()
       resizeObserver.disconnect()
       intersectionObserver.disconnect()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      canvas.removeEventListener('webglcontextlost', handleContextLost)
+      motionQuery.removeEventListener('change', syncReducedMotion)
+
+      if (!isContextLost) {
+        gl.bindVertexArray(null)
+        gl.bindBuffer(gl.ARRAY_BUFFER, null)
+        gl.deleteBuffer(vbo)
+        gl.deleteVertexArray(vao)
+        gl.deleteProgram(program)
+        // Release GPU context only on true DOM unmount (preserves React StrictMode remount)
+        queueMicrotask(() => {
+          if (!canvas.isConnected) {
+            gl.getExtension('WEBGL_lose_context')?.loseContext()
+          }
+        })
+      }
     }
-  }, [])
+  }, [motionRef, useFallback])
+
+  if (useFallback) {
+    return (
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
+      >
+        <div className="relative translate-y-[2.5%] h-[330px] w-[330px] sm:h-[520px] sm:w-[520px] lg:h-[600px] lg:w-[600px] xl:h-[660px] xl:w-[660px]">
+          <div className="eclipse-fallback-ghost absolute -inset-[11.5%]" />
+          <div className="eclipse-fallback-ring absolute inset-0" />
+          <div className="eclipse-fallback-crescent absolute inset-0 opacity-90" />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none absolute top-1/2 left-1/2 h-[132%] w-[132%] -translate-x-1/2 -translate-y-1/2 select-none"
+      className="pointer-events-none absolute inset-0 h-full w-full select-none"
     />
   )
 }
