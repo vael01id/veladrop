@@ -400,7 +400,7 @@ export function Information() {
                 Featherweight footprint
               </h3>
               <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#8b95a5]">
-                Native apps for Windows 10/11, Android 13+, and Linux stay
+                Native apps for Windows 10/11, Android 8.0+, and Linux stay
                 quietly in the background and appear only when a drop begins.
               </p>
             </div>

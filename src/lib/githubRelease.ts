@@ -151,7 +151,7 @@ function classifyAsset(
         format: '.apk',
         arch,
         recommended: true,
-        description: 'Android 13 or newer, direct signed package.',
+        description: 'Android 8.0+, direct signed package.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
