@@ -3,6 +3,7 @@ package com.veladrop.app
 import android.app.Application
 import android.app.DownloadManager
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.provider.DocumentsContract
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.veladrop.app.data.CacheHygiene
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.IncomingBeamState
@@ -26,6 +28,9 @@ import com.veladrop.app.net.LocalHttpReceiver
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPeerDescriptor
 import com.veladrop.app.net.ProximityLockEvent
+import com.veladrop.app.net.VelaTlsManager
+import com.veladrop.app.net.WebDropManager
+import com.veladrop.app.net.WifiDirectManager
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.protocol.PairRequestPayload
 import com.veladrop.app.protocol.PairRespondPayload
@@ -35,16 +40,19 @@ import com.veladrop.app.protocol.PendingPairRequest
 import com.veladrop.app.protocol.ProtocolConstants
 import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.PassiveClipboardSyncManager
+import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.haptics.VelaHaptics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.security.SecureRandom
@@ -60,6 +68,8 @@ class VelaApp : Application() {
     private var activeSendJob: Job? = null
     private var proximityBannerJob: Job? = null
     private var proximityLockExpiryJob: Job? = null
+    private var guestModeExpiryJob: Job? = null
+    private var webDropExpiryJob: Job? = null
     private var pendingNfcBeamPeerId: String? = null
     private var pendingNfcBeamCallback: ((DeviceRecord) -> Unit)? = null
     private var pendingNfcBeamExpiresAt: Long = 0L
@@ -67,6 +77,8 @@ class VelaApp : Application() {
     lateinit var config: VelaConfig
         private set
     lateinit var repository: VelaRepository
+        private set
+    lateinit var tlsManager: VelaTlsManager
         private set
     lateinit var haptics: VelaHaptics
         private set
@@ -82,11 +94,15 @@ class VelaApp : Application() {
         private set
     lateinit var bleProximity: BleProximityManager
         private set
+    val webDropManager = WebDropManager()
+    lateinit var wifiDirectManager: WifiDirectManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
         config = VelaConfig(this)
         repository = VelaRepository(this, config)
+        tlsManager = VelaTlsManager.create(this, config.deviceId)
         haptics = VelaHaptics(this)
 
         wsClient = VelaWsClient(
@@ -111,6 +127,8 @@ class VelaApp : Application() {
             context = this,
             config = config,
             scope = appScope,
+            certFingerprintProvider = { tlsManager.certFingerprint },
+            guestStatusProvider = { repository.isGuestModeActive() to repository.guestExpiresInSec() },
             onPeersChanged = { peers ->
                 repository.updateDiscoveredPeers(peers)
             },
@@ -120,6 +138,8 @@ class VelaApp : Application() {
             context = this,
             config = config,
             repo = repository,
+            tlsManager = tlsManager,
+            webDropManager = webDropManager,
             scope = appScope,
             onClipboardText = { id, fromId, fromName, text, passive, hash ->
                 handleIncomingClipboard(id, fromId, fromName, text, ProtocolConstants.VIA_DIRECT_LAN, passive, hash)
@@ -141,6 +161,9 @@ class VelaApp : Application() {
             onRemoteBatchCancel = { payload ->
                 if (::transferEngine.isInitialized) transferEngine.handleRemoteBatchCancel(payload) else false
             },
+            onGuestRequestPrompt = {
+                haptics.hoverTick()
+            },
         )
 
         transferEngine = BeamTransferEngine(
@@ -157,12 +180,129 @@ class VelaApp : Application() {
             scope = appScope,
             hasPairedPeersProvider = { repository.pairedDevicesSnapshot().isNotEmpty() },
             onProximityLocked = { event -> handleBleProximityLocked(event) },
+            onBeaconSeen = { _, lanIp, httpPort, _ -> handleBleBeaconSeen(lanIp, httpPort) },
         )
+        wifiDirectManager = WifiDirectManager(
+            context = this,
+            scope = appScope,
+            onGroupOwnerIpDiscovered = { ownerIp ->
+                discoveryManager.probeDirectIp(ownerIp)
+            },
+        )
+        if (config.wifiDirectEnabled) {
+            wifiDirectManager.setEnabled(true)
+        }
+        appScope.launch(Dispatchers.IO) {
+            CacheHygiene.pruneStartupCache(cacheDir)
+        }
+    }
+
+    private fun handleBleBeaconSeen(lanIp: String, httpPort: Int) {
+        if (!NetworkUtils.isValidIpv4(lanIp)) return
+        discoveryManager.probeDirectIp(lanIp)
+        appScope.launch(Dispatchers.IO) {
+            val candidatePorts = LinkedHashSet<Int>().apply {
+                if (httpPort in 1..65535) add(httpPort)
+                add(3102)
+                add(3103)
+            }
+            for (port in candidatePorts) {
+                val res = transferEngine.probePeerHealth(
+                    host = lanIp,
+                    port = port,
+                    timeoutMs = 2_000L,
+                ).getOrNull() ?: continue
+                val (health, rttMs) = res
+                if (health.deviceId.isBlank() || health.deviceId == config.deviceId) return@launch
+                val kind = if (health.service.contains("desktop", ignoreCase = true) || port == 3102) {
+                    "pc"
+                } else {
+                    "phone"
+                }
+                discoveryManager.upsertDirectPeer(
+                    DeviceRecord(
+                        deviceId = health.deviceId,
+                        name = health.name.ifBlank { lanIp },
+                        kind = kind,
+                        online = true,
+                        lanIp = lanIp,
+                        tailscaleIp = health.tailscaleIp,
+                        httpPort = port,
+                        httpsPort = health.httpsPort,
+                        certFingerprint = health.certFingerprint,
+                        guestMode = health.guestMode,
+                        guestExpiresInSec = health.guestExpiresInSec,
+                        rttMs = rttMs,
+                        route = ProtocolConstants.VIA_DIRECT_LAN,
+                    ),
+                )
+                return@launch
+            }
+        }
     }
 
     fun setBleProximityEnabled(enabled: Boolean) {
         config.bleProximityEnabled = enabled
         bleProximity.startOrRefresh()
+    }
+
+    fun setWifiDirectEnabled(enabled: Boolean) {
+        config.wifiDirectEnabled = enabled
+        wifiDirectManager.setEnabled(enabled)
+    }
+
+    fun setGuestModeEnabled(enabled: Boolean) {
+        repository.setGuestModeEnabled(enabled)
+        guestModeExpiryJob?.cancel()
+        if (enabled) {
+            guestModeExpiryJob = appScope.launch {
+                delay(ProtocolConstants.GUEST_MODE_DURATION_MS + 250L)
+                repository.isGuestModeActive()
+                discoveryManager.scanNow()
+            }
+        }
+        discoveryManager.scanNow()
+    }
+
+    fun respondGuestRequest(transferId: String, accepted: Boolean) {
+        if (accepted) haptics.suctionThud() else haptics.hoverTick()
+        repository.resolvePendingGuestRequest(transferId, accepted)
+    }
+
+    fun startWebDrop() {
+        webDropManager.start()
+        webDropExpiryJob?.cancel()
+        webDropExpiryJob = appScope.launch {
+            delay(WebDropManager.SESSION_DURATION_MS + 300L)
+            webDropManager.isActive()
+        }
+    }
+
+    fun stopWebDrop() {
+        webDropExpiryJob?.cancel()
+        webDropManager.stop()
+    }
+
+    fun addWebDropSharedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        appScope.launch(Dispatchers.IO) {
+            for (uri in uris) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val (name, mime, size) = NetworkUtils.resolveUriMetadata(contentResolver, uri)
+                webDropManager.addSharedFile(
+                    name = name,
+                    mime = mime,
+                    sizeBytes = size,
+                    uri = uri,
+                )
+            }
+        }
+    }
+
+    fun removeWebDropSharedFile(id: String) {
+        webDropManager.removeSharedFile(id)
     }
 
     private fun surfaceProximityNearby(deviceId: String, peerName: String, kind: String) {
@@ -312,26 +452,28 @@ class VelaApp : Application() {
                         viaTailscale = reachableViaTs,
                         updatedName = resolvedName,
                     )
-                }
-                surfaceProximityNearby(peer.deviceId, resolvedName, peer.kind)
-                if (onReadyToBeam != null) {
-                    mainHandler.post { onReadyToBeam(updated) }
+                    surfaceProximityNearby(peer.deviceId, resolvedName, peer.kind)
+                    if (onReadyToBeam != null) {
+                        mainHandler.post { onReadyToBeam(updated) }
+                    } else {
+                        showToast("Targeted $resolvedName via NFC")
+                    }
                 } else {
-                    showToast("Targeted $resolvedName via NFC")
+                    showToast("NFC detected $resolvedName — connect both devices to the same Wi-Fi/Hotspot")
                 }
                 return@launch
             }
 
             // Unpaired peer discovered via NFC HCE (<4cm) or passive sticker
-            if (resolvedLan.isBlank() && resolvedTs.isBlank()) {
-                showToast("No reachable IP for $resolvedName")
+            if (rttMs == null) {
+                showToast("NFC detected $resolvedName — connect both devices to the same Wi-Fi/Hotspot")
                 return@launch
             }
             val candidate = DeviceRecord(
                 deviceId = peer.deviceId,
                 name = resolvedName,
                 kind = peer.kind,
-                online = rttMs != null,
+                online = true,
                 lanIp = resolvedLan,
                 tailscaleIp = resolvedTs,
                 httpPort = port,
@@ -343,8 +485,8 @@ class VelaApp : Application() {
                 pendingNfcBeamCallback = onReadyToBeam
                 pendingNfcBeamExpiresAt = System.currentTimeMillis() + 10_000L
             }
-            requestPair(candidate, nfcVerified = viaHce)
-            showToast(if (viaHce) "Pairing with $resolvedName via NFC…" else "Pair request sent to $resolvedName")
+            requestPair(candidate, nfcVerified = true)
+            showToast("Pairing with $resolvedName via NFC...")
         }
     }
 
@@ -388,6 +530,8 @@ class VelaApp : Application() {
                     lanIp = resolvedLan,
                     tailscaleIp = resolvedTs,
                     httpPort = payload.fromHttpPort,
+                    httpsPort = payload.resolvedHttpsPort(),
+                    certFingerprint = VelaTlsManager.normalizeFingerprint(payload.resolvedCertFingerprint()),
                     accentColor = payload.accentColor,
                 )
             )
@@ -402,6 +546,8 @@ class VelaApp : Application() {
                     fromLanIp = NetworkUtils.detectLanIp(),
                     fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
                     fromHttpPort = config.httpPort,
+                    httpsPort = config.httpsPort,
+                    certFingerprint = tlsManager.certFingerprint,
                     accentColor = config.accentColor,
                     accepted = true,
                 )
@@ -428,6 +574,8 @@ class VelaApp : Application() {
                 peerLanIp = payload.fromLanIp,
                 peerTailscaleIp = payload.fromTailscaleIp,
                 peerHttpPort = payload.fromHttpPort,
+                peerHttpsPort = payload.resolvedHttpsPort(),
+                peerCertFingerprint = VelaTlsManager.normalizeFingerprint(payload.resolvedCertFingerprint()),
                 accentColor = payload.accentColor,
                 code = payload.code,
                 secret = payload.secret,
@@ -448,6 +596,10 @@ class VelaApp : Application() {
             val resolvedTs = payload.fromTailscaleIp
                 .takeIf { it.isNotBlank() }
                 ?: cur.peerTailscaleIp
+            val resolvedHttps = payload.resolvedHttpsPort().takeIf { it > 0 } ?: cur.peerHttpsPort
+            val resolvedFp = VelaTlsManager.normalizeFingerprint(
+                payload.resolvedCertFingerprint().ifBlank { cur.peerCertFingerprint },
+            )
             repository.addPairedPeer(
                 PairedDeviceRecord(
                     deviceId = payload.fromId,
@@ -457,6 +609,8 @@ class VelaApp : Application() {
                     lanIp = resolvedLan,
                     tailscaleIp = resolvedTs,
                     httpPort = payload.fromHttpPort,
+                    httpsPort = resolvedHttps,
+                    certFingerprint = resolvedFp,
                     accentColor = payload.accentColor,
                 )
             )
@@ -509,6 +663,8 @@ class VelaApp : Application() {
                 peerLanIp = peer.lanIp,
                 peerTailscaleIp = peer.tailscaleIp,
                 peerHttpPort = peer.httpPort,
+                peerHttpsPort = peer.httpsPort,
+                peerCertFingerprint = VelaTlsManager.normalizeFingerprint(peer.certFingerprint),
                 accentColor = peer.accentColor,
                 code = code,
                 secret = secret,
@@ -524,6 +680,8 @@ class VelaApp : Application() {
                 fromLanIp = NetworkUtils.detectLanIp(),
                 fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
                 fromHttpPort = config.httpPort,
+                httpsPort = config.httpsPort,
+                certFingerprint = tlsManager.certFingerprint,
                 accentColor = config.accentColor,
                 code = code,
                 secret = secret,
@@ -623,6 +781,8 @@ class VelaApp : Application() {
                         lanIp = if (isTs) "" else host,
                         tailscaleIp = if (isTs) host else "",
                         httpPort = resolvedPort,
+                        httpsPort = health.httpsPort,
+                        certFingerprint = VelaTlsManager.normalizeFingerprint(health.certFingerprint),
                         rttMs = rttMs,
                         route = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN,
                     )
@@ -643,6 +803,8 @@ class VelaApp : Application() {
                 lanIp = if (isTs) "" else host,
                 tailscaleIp = if (isTs) host else "",
                 httpPort = resolvedPort,
+                httpsPort = health.httpsPort,
+                certFingerprint = VelaTlsManager.normalizeFingerprint(health.certFingerprint),
                 rttMs = rttMs,
                 route = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN,
             )
@@ -753,6 +915,8 @@ class VelaApp : Application() {
                     lanIp = cur.peerLanIp,
                     tailscaleIp = cur.peerTailscaleIp,
                     httpPort = cur.peerHttpPort,
+                    httpsPort = cur.peerHttpsPort,
+                    certFingerprint = VelaTlsManager.normalizeFingerprint(cur.peerCertFingerprint),
                     accentColor = cur.accentColor,
                 )
             )
@@ -772,6 +936,8 @@ class VelaApp : Application() {
                 fromLanIp = NetworkUtils.detectLanIp(),
                 fromTailscaleIp = NetworkUtils.detectTailscaleIp(),
                 fromHttpPort = config.httpPort,
+                httpsPort = config.httpsPort,
+                certFingerprint = tlsManager.certFingerprint,
                 accentColor = config.accentColor,
                 accepted = accepted,
             )
@@ -802,6 +968,7 @@ class VelaApp : Application() {
                 extraHeaders = mapOf(
                     ProtocolConstants.HEADER_SENDER_ID to config.deviceId,
                     ProtocolConstants.HEADER_TOKEN to existing.sharedSecret,
+                    "Authorization" to "Bearer ${existing.sharedSecret}",
                 ),
                 preferTailscale = existing.lanIp.isBlank(),
             )
@@ -936,16 +1103,28 @@ class VelaApp : Application() {
 
     fun beamFile(file: File, target: DeviceRecord) {
         activeSendJob = appScope.launch {
-            transferEngine.sendFile(file, target)
-            clearOutgoingSoon()
+            try {
+                transferEngine.sendFile(file, target)
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    CacheHygiene.cleanupStagedDropFiles(cacheDir, listOf(file))
+                }
+                clearOutgoingSoon()
+            }
         }
     }
 
     fun beamFiles(files: List<File>, target: DeviceRecord) {
         if (files.isEmpty()) return
         activeSendJob = appScope.launch {
-            transferEngine.sendBatchFiles(files, target)
-            clearOutgoingSoon()
+            try {
+                transferEngine.sendBatchFiles(files, target)
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    CacheHygiene.cleanupStagedDropFiles(cacheDir, files)
+                }
+                clearOutgoingSoon()
+            }
         }
     }
 
@@ -953,6 +1132,34 @@ class VelaApp : Application() {
         if (uris.isEmpty()) return
         activeSendJob = appScope.launch {
             transferEngine.sendBatchUris(uris, target)
+            clearOutgoingSoon()
+        }
+    }
+
+    fun beamGuestUri(uri: Uri, target: DeviceRecord) {
+        activeSendJob = appScope.launch {
+            val res = transferEngine.sendGuestUri(uri, target)
+            if (res.isFailure) {
+                showToast(res.exceptionOrNull()?.message ?: "Guest send failed")
+            }
+            clearOutgoingSoon()
+        }
+    }
+
+    fun beamFolderTree(treeUri: Uri, target: DeviceRecord) {
+        activeSendJob = appScope.launch(Dispatchers.IO) {
+            val (folderName, items) = BeamTransferEngine.walkSafFolderTree(contentResolver, treeUri)
+            if (items.isEmpty()) {
+                showToast("Folder \"$folderName\" is empty")
+                return@launch
+            }
+            val label = if (items.size == 1) {
+                "Sending $folderName (1 file) to ${target.name}…"
+            } else {
+                "Sending $folderName (${items.size} files) to ${target.name}…"
+            }
+            showToast(label)
+            transferEngine.sendBatchFolderItems(items, target)
             clearOutgoingSoon()
         }
     }
@@ -1200,6 +1407,33 @@ class VelaApp : Application() {
             }
         }.onFailure { err ->
             Log.w(TAG, "Auto-copy received item failed: ${err.message}")
+        }
+    }
+
+    fun openExternalLink(rawUrl: String) {
+        val validUrl = NetworkUtils.extractSingleHandoffUrl(rawUrl) ?: return
+        mainHandler.post {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(validUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            }.onFailure {
+                showToast("No browser available")
+            }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            ThumbMemoryCache.clear()
+            if (::transferEngine.isInitialized) {
+                transferEngine.trimIdleMemory()
+            }
+            appScope.launch(Dispatchers.IO) {
+                CacheHygiene.pruneStartupCache(cacheDir)
+            }
         }
     }
 

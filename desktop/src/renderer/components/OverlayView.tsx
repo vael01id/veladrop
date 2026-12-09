@@ -4,6 +4,7 @@ import {
   Check,
   Clipboard,
   Copy,
+  ExternalLink,
   FileText,
   FolderOpen,
   GripHorizontal,
@@ -11,18 +12,21 @@ import {
   Image as ImageIcon,
   Laptop,
   Link2,
+  Radio,
   Smartphone,
   X,
 } from 'lucide-react';
-import type {
-  DesktopStateSnapshot,
-  EnrichedDevice,
-  IncomingBatchItemState,
-  IncomingBatchState,
-  IncomingCapsuleState,
-  InteractiveRect,
-  OutgoingBatchState,
-  OutgoingTransferState,
+import {
+  SMALL_OUTGOING_PORTAL_MAX_BYTES,
+  extractSingleHandoffUrl,
+  type DesktopStateSnapshot,
+  type EnrichedDevice,
+  type IncomingBatchItemState,
+  type IncomingBatchState,
+  type IncomingCapsuleState,
+  type InteractiveRect,
+  type OutgoingBatchState,
+  type OutgoingTransferState,
 } from '../../shared/ipc';
 import { formatBytes } from '../utils/format';
 import { PortalShaderCanvas, type GenieCardPayload } from './PortalShaderCanvas';
@@ -979,6 +983,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const outgoingBatchRef = useRef<HTMLDivElement | null>(null);
   const pairCardRef = useRef<HTMLDivElement | null>(null);
   const pairRespondedRef = useRef<string | null>(null);
+  const guestRespondedRef = useRef<string | null>(null);
   const lastBtnActionRef = useRef<{ key: string; at: number } | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const runButtonOnce = useCallback((key: string, fn: () => void) => {
@@ -1678,6 +1683,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     (opts: {
       id: string;
       kind: 'batch' | 'single';
+      skipBeat1?: boolean;
       buildSpec: (rect: DOMRect | null) => IslandCanvasSpec;
       getRect: () => DOMRect | null;
     }) => {
@@ -1686,10 +1692,13 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       outSwallowStartedForRef.current = opts.id;
       setOutDrag({ x: 0, y: 0, active: false });
       setOutBatchDrag({ x: 0, y: 0, active: false });
-      setOutSwallowPhase('beat1-portal');
+      const beat1Delay = opts.skipBeat1 ? 0 : OUTGOING_BEAT1_PORTAL_MS;
+      if (!opts.skipBeat1) {
+        setOutSwallowPhase('beat1-portal');
+      }
 
       let launchedGenieId = -1;
-      const tBeat2 = window.setTimeout(() => {
+      const launchBeat2 = () => {
         if (token !== outSwallowTokenRef.current) return;
         const rect = opts.getRect();
         const spec = opts.buildSpec(rect);
@@ -1718,18 +1727,23 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           // Mode 1 crosses archY over 0-50% -> 2x Beat 2 gives exact 340ms full-visibility funnel!
           durationMs: OUTGOING_BEAT2_SWALLOW_MS * 2,
         });
-      }, OUTGOING_BEAT1_PORTAL_MS);
+      };
+
+      const tBeat2 =
+        beat1Delay === 0
+          ? (launchBeat2(), 0)
+          : window.setTimeout(launchBeat2, beat1Delay);
 
       const tLipPulse = window.setTimeout(() => {
         if (token !== outSwallowTokenRef.current) return;
         setIngestPulse((p) => p + 1);
-      }, OUTGOING_BEAT1_PORTAL_MS + OUTGOING_LIP_PULSE_MS);
+      }, beat1Delay + OUTGOING_LIP_PULSE_MS);
 
       const tBeat3 = window.setTimeout(() => {
         if (token !== outSwallowTokenRef.current) return;
         setOutSwallowPhase('beat3-collapse');
         setGenieCard((cur) => (cur && cur.id === launchedGenieId ? null : cur));
-      }, OUTGOING_BEAT1_PORTAL_MS + OUTGOING_BEAT2_SWALLOW_MS);
+      }, beat1Delay + OUTGOING_BEAT2_SWALLOW_MS);
 
       const tDone = window.setTimeout(() => {
         if (token !== outSwallowTokenRef.current) return;
@@ -1739,9 +1753,9 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         } else {
           setDismissedOutId(opts.id);
         }
-      }, OUTGOING_BEAT1_PORTAL_MS + OUTGOING_BEAT2_SWALLOW_MS + OUTGOING_BEAT3_COLLAPSE_MS);
+      }, beat1Delay + OUTGOING_BEAT2_SWALLOW_MS + OUTGOING_BEAT3_COLLAPSE_MS);
 
-      outGenieTimersRef.current = [tBeat2, tLipPulse, tBeat3, tDone];
+      outGenieTimersRef.current = tBeat2 ? [tBeat2, tLipPulse, tBeat3, tDone] : [tLipPulse, tBeat3, tDone];
     },
     [clearOutGenieTimers]
   );
@@ -1784,9 +1798,12 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         ) {
           return;
         }
+        const portalAlreadyOpen =
+          !outgoingMinimized && curBatch.totalBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES;
         startOutgoing3BeatSwallow({
           id: batchId,
           kind: 'batch',
+          skipBeat1: portalAlreadyOpen,
           buildSpec: () => buildOutgoingBatchCanvasSpec(curBatch, latest.isDarkTheme),
           getRect: () => outgoingBatchRef.current?.getBoundingClientRect() ?? null,
         });
@@ -1843,9 +1860,12 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         ) {
           return;
         }
+        const portalAlreadyOpen =
+          !outgoingMinimized && curOut.sizeBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES;
         startOutgoing3BeatSwallow({
           id: transferId,
           kind: 'single',
+          skipBeat1: portalAlreadyOpen,
           buildSpec: (rect) => buildOutgoingSingleCanvasSpec(curOut, latest.isDarkTheme, rect),
           getRect: () => outgoingRef.current?.getBoundingClientRect() ?? null,
         });
@@ -2253,6 +2273,27 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const outgoingBatch = state.activeOutgoingBatch;
   const incomingPair =
     state.pendingPairRequest?.direction === 'incoming' ? state.pendingPairRequest : null;
+  const incomingGuest = !incomingPair ? state.pendingGuestRequest : null;
+
+  // Seamless Small-File Outgoing Portal Polish (<= 8 MB & not minimized):
+  // Keep Celestial Portal dome continuously open from drop through "Sent" -> swallow -> single collapse!
+  const keepSmallOutgoingPortalOpen = Boolean(
+    !outgoingMinimized &&
+      !incoming &&
+      !incomingBatch &&
+      !incomingPair &&
+      !incomingGuest &&
+      outSwallowPhase !== 'beat3-collapse' &&
+      ((outgoingBatch &&
+        outgoingBatch.totalBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES &&
+        (outgoingBatch.status === 'sending' ||
+          (outgoingBatch.status === 'complete' && dismissedOutBatchId !== outgoingBatch.batchId))) ||
+        (outgoing &&
+          !outgoingBatch &&
+          outgoing.sizeBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES &&
+          (outgoing.status === 'sending' ||
+            (outgoing.status === 'complete' && dismissedOutId !== outgoing.transferId))))
+  );
 
   const shaderMode =
     state.overlayMode === 'portal'
@@ -2262,8 +2303,10 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         : swallowPhase === 'swallowing' ||
             outSwallowPhase === 'beat1-portal' ||
             outSwallowPhase === 'beat2-swallow' ||
+            keepSmallOutgoingPortalOpen ||
             state.overlayMode === 'capsule' ||
             incomingPair ||
+            incomingGuest ||
             incomingBatch
           ? 'capsule'
           : 'idle';
@@ -2544,6 +2587,78 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           </div>
         );
       })()}
+
+      {/* INCOMING GUEST SHARE (EVERYONE 10m) APPROVAL CARD */}
+      {incomingGuest && (
+        <div
+          ref={pairCardRef}
+          className="hmos-pair-card celestial-island is-open"
+          onAnimationEnd={() => reportInteractiveRects()}
+        >
+          <div className="hmos-pair-top">
+            <div className="hmos-pair-badge">
+              <Radio size={15} />
+            </div>
+            <div className="hmos-pair-copy">
+              <div className="hmos-pair-title">{incomingGuest.fromName} wants to send (Guest)</div>
+              <div className="hmos-pair-sub">
+                {incomingGuest.fileName} · {formatBytes(incomingGuest.fileSize)}
+              </div>
+            </div>
+          </div>
+
+          <div className="hmos-pair-actions">
+            <button
+              type="button"
+              className="island-pearl-btn"
+              onMouseDown={(e) => {
+                e.stopPropagation();
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button === 0 && guestRespondedRef.current !== incomingGuest.requestId) {
+                  guestRespondedRef.current = incomingGuest.requestId;
+                  void window.vela.respondGuestRequest(incomingGuest.requestId, true);
+                }
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (guestRespondedRef.current !== incomingGuest.requestId) {
+                  guestRespondedRef.current = incomingGuest.requestId;
+                  void window.vela.respondGuestRequest(incomingGuest.requestId, true);
+                }
+              }}
+            >
+              <Check size={13} />
+              <span>Accept</span>
+            </button>
+            <button
+              type="button"
+              className="island-quiet-btn"
+              onMouseDown={(e) => {
+                e.stopPropagation();
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button === 0 && guestRespondedRef.current !== incomingGuest.requestId) {
+                  guestRespondedRef.current = incomingGuest.requestId;
+                  void window.vela.respondGuestRequest(incomingGuest.requestId, false);
+                }
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (guestRespondedRef.current !== incomingGuest.requestId) {
+                  guestRespondedRef.current = incomingGuest.requestId;
+                  void window.vela.respondGuestRequest(incomingGuest.requestId, false);
+                }
+              }}
+            >
+              <X size={13} />
+              <span>Decline</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* v12 CELESTIAL PERIMETER PILL (LEFT-OF-CENTER 26px MINIMIZED RECEIVING PILL, PORTAL CLOSED) */}
       {isMinimized &&
@@ -3062,63 +3177,118 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
               </div>
             </div>
 
-            <div className="hmos-incoming-copy island-copy">
-              <div className="island-title" title={incoming.filename}>
-                {incoming.kind === 'clipboard' && incoming.textPreview
-                  ? incoming.textPreview
-                  : incoming.filename}
-              </div>
-              <div
-                className={`island-meta ${
-                  incoming.status === 'error'
-                    ? 'is-error'
-                    : copiedId === incoming.transferId
-                      ? 'is-copied'
-                      : ''
-                }`}
-              >
-                {incoming.status === 'receiving'
-                  ? `Receiving · ${incoming.pct}%`
-                  : incoming.status === 'error'
-                    ? incoming.error || 'Transfer failed'
-                    : copiedId === incoming.transferId
-                      ? 'Copied · Ctrl+V'
-                      : incoming.kind === 'clipboard'
-                        ? 'Copied · Ctrl+V'
-                        : formatBytes(incoming.sizeBytes)}
-              </div>
-            </div>
+            {(() => {
+              const handoffUrl =
+                incoming.kind === 'clipboard'
+                  ? extractSingleHandoffUrl(incoming.fullText || incoming.textPreview || '')
+                  : null;
+              const handoffHost = handoffUrl
+                ? (() => {
+                    try {
+                      return new URL(handoffUrl).hostname.replace(/^www\./, '');
+                    } catch {
+                      return null;
+                    }
+                  })()
+                : null;
+              return (
+                <>
+                  <div className="hmos-incoming-copy island-copy">
+                    <div className="island-title" title={handoffUrl || incoming.filename}>
+                      {handoffHost
+                        ? handoffHost
+                        : incoming.kind === 'clipboard' && incoming.textPreview
+                          ? incoming.textPreview
+                          : incoming.filename}
+                    </div>
+                    <div
+                      className={`island-meta ${
+                        incoming.status === 'error'
+                          ? 'is-error'
+                          : copiedId === incoming.transferId
+                            ? 'is-copied'
+                            : ''
+                      }`}
+                    >
+                      {incoming.status === 'receiving'
+                        ? `Receiving · ${incoming.pct}%`
+                        : incoming.status === 'error'
+                          ? incoming.error || 'Transfer failed'
+                          : copiedId === incoming.transferId
+                            ? 'Copied · Ctrl+V'
+                            : handoffUrl
+                              ? 'Link ready · Ctrl+V'
+                              : incoming.kind === 'clipboard'
+                                ? 'Copied · Ctrl+V'
+                                : formatBytes(incoming.sizeBytes)}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
 
             <div className="hmos-incoming-actions island-inline-actions">
               {incoming.status === 'complete' ? (
                 <>
-                  {incoming.savedPath && (
-                    <button
-                      type="button"
-                      className="island-pearl-btn"
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        if (e.button !== 0 || !incoming.savedPath) return;
-                        const targetPath = incoming.savedPath;
-                        runButtonOnce(`open:${incoming.transferId}`, () => {
-                          void window.vela.openPath(targetPath);
-                          triggerIncomingWarpDismiss();
-                        });
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!incoming.savedPath) return;
-                        const targetPath = incoming.savedPath;
-                        runButtonOnce(`open:${incoming.transferId}`, () => {
-                          void window.vela.openPath(targetPath);
-                          triggerIncomingWarpDismiss();
-                        });
-                      }}
-                    >
-                      <span>Open</span>
-                    </button>
-                  )}
+                  {(() => {
+                    const handoffUrl =
+                      incoming.kind === 'clipboard'
+                        ? extractSingleHandoffUrl(incoming.fullText || incoming.textPreview || '')
+                        : null;
+                    if (handoffUrl) {
+                      return (
+                        <button
+                          type="button"
+                          className="island-pearl-btn"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            if (e.button !== 0) return;
+                            runButtonOnce(`openlink:${incoming.transferId}`, () => {
+                              void window.vela.openExternalUrl(handoffUrl);
+                              triggerIncomingWarpDismiss();
+                            });
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            runButtonOnce(`openlink:${incoming.transferId}`, () => {
+                              void window.vela.openExternalUrl(handoffUrl);
+                              triggerIncomingWarpDismiss();
+                            });
+                          }}
+                        >
+                          <ExternalLink size={12} />
+                          <span>Open Link</span>
+                        </button>
+                      );
+                    }
+                    if (!incoming.savedPath) return null;
+                    const targetPath = incoming.savedPath;
+                    return (
+                      <button
+                        type="button"
+                        className="island-pearl-btn"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          if (e.button !== 0) return;
+                          runButtonOnce(`open:${incoming.transferId}`, () => {
+                            void window.vela.openPath(targetPath);
+                            triggerIncomingWarpDismiss();
+                          });
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          runButtonOnce(`open:${incoming.transferId}`, () => {
+                            void window.vela.openPath(targetPath);
+                            triggerIncomingWarpDismiss();
+                          });
+                        }}
+                      >
+                        <span>Open</span>
+                      </button>
+                    );
+                  })()}
 
                   <button
                     type="button"

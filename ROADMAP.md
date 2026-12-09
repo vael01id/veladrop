@@ -4,20 +4,21 @@
 
 ## Branding & Arsitektur
 - **Nama app**: **Vela** (`veladrop`, `com.veladrop.desktop`, `com.veladrop.android`)
-- Arsitektur bersih: monorepo P2P murni (`shared/`, `desktop/` + `native/VelaWin32.cs`, `android/`, `server/` opsional).
+- Arsitektur bersih: monorepo P2P murni (`shared/`, `desktop-tauri/` Pure Rust Tauri v2 + native Win32/WinRT BLE, `desktop/` Electron legacy fallback, `android/`, `server/` opsional).
 
 ---
 
 ## Milestone 1 — Core UX, Visual Polish & Tailscale (Completed)
-- [x] **Fix Auto-Dismiss Kartu PC**: hover authoritative dari main-process `pollCursorHitTest()` + progress bar auto-hide tipis + auto-dismiss setelah klik `Open`/`Show in Folder` + Celestial Perimeter Pill (`26px`/`26dp` left-aligned, swipe-up & 3.5s auto-minimize).
-- [x] **Pair via IP / Tailscale & Seamless Auto-Reconnect**: input IP opsional (`100.x.y.z`), parallel port probe `GET /health` (`:3103` / `:3102`), simpan `tailscaleIp`, 1-tap AirDrop/HarmonyOS pair card, instant wake/network-change auto-reconnect, `/health` IP self-healing, fast-fail LAN (`850ms`) -> Tailscale (`5000ms`) fallback.
-- [x] **Posisi Celestial Portal & Kartu**: lengkungan Celestial Dome menyatu ke tepi atas layar / bawah kamera; kartu incoming & pair duduk rapi di `top: 86px` tanpa menutupi kubah cahaya; calm 3-Beat Outgoing Completion Portal Swallow (`1100/320/460/420ms`).
+- [x] **Fix Auto-Dismiss Kartu PC**: hover authoritative dari main-process `pollCursorHitTest()` + progress bar auto-hide tipis + auto-dismiss setelah klik `Open`/`Show in Folder` + Celestial Perimeter Pill (`26px` centered di PC / `26dp` left-aligned di Android, swipe-up & 3.5s auto-minimize).
+- [x] **Pair via IP / Tailscale & Seamless Auto-Reconnect**: input IP opsional (`100.x.y.z`), parallel port probe `GET /health` (`:3103` / `:3102`), simpan `tailscaleIp`, 1-tap AirDrop/HarmonyOS pair card, instant wake/network-change auto-reconnect, `/health` IP self-healing, fast-fail LAN (`850ms`) -> Tailscale (`5000ms`) fallback, reinstall ghost deduplication & strict `deviceId` check.
+- [x] **Posisi Celestial Portal & Kartu**: lengkungan Celestial Dome menyatu ke tepi atas layar / bawah kamera; kartu incoming & pair duduk rapi di `top: 86px` tanpa menutupi kubah cahaya; calm 3-Beat Outgoing Completion Portal Swallow (`1100/320/460/420ms`) + seamless single-open small-file (`<= 8 MB`) portal polish.
 - [x] **Volumetric Portal & Genie Funnel**: WebGL2 (PC) & AGSL (Android) *Volumetric Dome Bloom* (`u_ingest`), *Razor-Thin Silk Rim Sweep*, *Crisp Micro-Stardust Vortex* (`gl.POINTS` 26 motes), dan kartu thumbnail fisik S-curve Genie masuk/keluar portal.
 - [x] **Auto-Sort Subfolder per Kategori**: pisah otomatis ke `Images` (termasuk Camera RAW), `Videos` (termasuk `.mts`/`.m2ts`/`.mxf`), `Audio`, `Documents`, `Archives`, `Apps`, `Others` (toggle `sortByCategory`, default ON; di PC ke `Downloads/Vela`; di Android media ke `Pictures/Vela` & `Movies/Vela`).
+- [x] **Celestial Smoked Obsidian & Pearl Overhaul (PC & Android)**: overhaul penuh PC Control Panel (Dark Smoked Obsidian + Refined Moonstone Light) dan Android Main App, Share Sheet, Quick Beam Sheet, custom `CelestialSwitch`, dan `CelestialDialog`.
 
 ---
 
-## Milestone 2 — Proximity Magic & Ecosystem Features (In Progress)
+## Milestone 2 — Proximity Magic & Ecosystem Features (Completed)
 - [x] **BLE Proximity Auto-Pair & Auto-Target (Universal PC + Android)**:
   - Paket BLE Legacy Manufacturer Data **18 byte** (`Company ID 0xFB01`, `Magic "VL"`, `Flags`, `6B SHA256(deviceId)`, `TxPower`, `4B Raw LAN IPv4`, `2B HttpPort`, `2B Nonce`) via WinRT `vela-win32.exe` (PC) + `BluetoothLeAdvertiser/Scanner` (Android).
   - State machine anti-false-trigger: EMA smoothing -> `APPROACHING` -> `PROXIMITY_LOCKED` (`>= -46 dBm` stabil `450ms` + ada gerakan mendekat) -> `COOLDOWN 60s` jika di-decline.
@@ -25,24 +26,39 @@
   - **Android ↔ Android**: `HostApduService` (HCE, AID `F056454C4144524F50`) + `enableReaderMode()` -> tempel top-to-top -> 0-tap instant pair + transfer langsung.
   - **Android ↔ PC**: *Write NFC Tag for This PC* (`vela://pair?...`) untuk stiker NFC di sudut laptop/monitor.
 - [x] **2-Way Text & Image Passive Clipboard Sync**: event-driven Win32 clipboard listener (PC) + focus/QS-tile/notification trampoline (Android) via `POST /beam/clipboard` & `POST /beam/clipboard-image` (`12 MB` cap, dual-hash echo guard).
-- [ ] **Wi-Fi Direct (`WifiP2pManager`)**: transfer HP ↔ HP kencang (40–100 MB/s) tanpa router/Wi-Fi.
-- [ ] **Everyone for 10 Minutes (Guest Share)** ala AirDrop (kirim ke teman tanpa pair permanen).
-- [ ] **Zero-Install Web Drop (`http://<ip>:3102/drop` + QR)**: kirim/terima ke iPhone, Mac, atau Linux lewat browser tanpa install app.
-- [ ] **Bonus QoL**: Instant Link Handoff (auto-open URL), Drag Folder utuh, Resumable Chunked Transfer (video GB-an), NameDrop-style Contact/Social Card.
+- [x] **Wi-Fi Direct (`WifiP2pManager`)**: modul opsional crash-safe di Android untuk transfer HP ↔ HP tanpa router dengan fallback mulus ke LAN/Tailscale.
+- [x] **Everyone for 10 Minutes (Guest Share)** ala AirDrop: toggle 10 menit dengan countdown, prompt Accept/Decline eksplisit, token ephemeral single-use terikat `transferId` (tidak pernah disimpan ke `paired.json`), transfer terenkripsi HTTPS cert pinning.
+- [x] **Zero-Install Web Drop (`http://<ip>:3102/drop` + QR offline)**: QR Code offline pure-TS/Kotlin (zero CDN/API), UI Celestial Obsidian & Pearl inline, PIN 6-digit sesi sementara (15 menit), upload browser -> Celestial Portal + download file dari PC/HP.
+- [x] **Instant Link Handoff, Whole Folder Drag, & Resumable Chunked Transfer**:
+  - Deteksi URL `https://`/`http://` tunggal dengan tombol Pearl-Glass `Open Link` langsung di Celestial Liquid Island.
+  - Drag folder utuh & struktur nested (`X-Vela-Rel-Path` + sanitasi path-traversal ketat + Scoped Storage `MediaStore.Downloads` di Android).
+  - Transfer chunk resumable `4 MB` untuk file `> 25 MB` (`/beam/upload-status`, `/beam/upload-chunk`, verifikasi SHA-256 per chunk, auto-resume lintas disconnect & failover LAN ↔ Tailscale).
 
 ---
 
-## Milestone 3 — Public GitHub v1.0 Hardening
+## Milestone 3 — Public GitHub v1.0 Hardening (Completed)
 - [x] Rename resmi seluruh codebase, package ID (`com.veladrop.*`), wire headers (`X-Vela-*`), ikon, & tray ke **Vela** (`veladrop`).
-- [ ] Upgrade transport LAN ke **TLS self-signed + certificate pinning** saat pairing (enkripsi penuh di Wi-Fi publik).
-- [ ] Packaging & GitHub Releases: installer Windows (`.exe` / NSIS) + signed Android APK + checksums.
+- [x] Upgrade transport LAN/Tailscale ke **ECDSA P-256 self-signed TLS + strict certificate pinning** (`httpsPort = httpPort + 10`, SHA-256 leaf fingerprint, `/auth/cert` smooth upgrade, `426 Upgrade Required` guard, zero plaintext downgrade).
+- [x] Packaging & GitHub Releases: GitHub Actions workflow (`release.yml`), installer Windows (`Vela-Setup-*.exe` NSIS + Portable) + signed Android APK + `SHA256SUMS.txt`.
 
 ---
 
-## Milestone 4 — Launch Video & Visual README (Setelah Produk Sempurna)
+## Milestone 3.5 — v2.0.0-rc1 Ultra-Slim Native Architecture (Completed)
+- [x] **Pure Rust Tauri v2 Desktop (`desktop-tauri/`)**: Migrasi penuh runtime Windows dari Electron ke Rust + Tauri v2 (`axum`, `tokio-rustls`, `rcgen`, native Win32/WinRT BLE tanpa `vela-win32.exe` terpisah), 100% kompatibel `%APPDATA%\Vela\` & TLS cert pinning tanpa re-pairing, 100% visual/shader parity, lazy-destroy popover, idle WebGL2 context release, ukuran installer NSIS turun dari `84.45 MB` ke `~2.57 MB` (`-97%`).
+- [x] **Android Ultra-Slim R8 & Zero-Compose Idle Catcher**: Aktivasi `isMinifyEnabled` + `isShrinkResources` dengan proguard keep rules lengkap (`app-release.apk` turun dari `41.32 MB` ke `3.18 MB`, `-92%`), Zero-Compose 18dp native idle drag catcher, LRU thumbnail cache terukur, dan unified OkHttp connection pool.
+- [x] **CI/CD v2.0.0-rc1 Cutover**: GitHub Actions `release.yml` diperbarui ke Tauri v2 Rust + Android R8, resilient keystore fallback, auto-`--prerelease` untuk tag pre-release, dan `SHA256SUMS.txt`.
+
+---
+
+## Milestone 4 — Launch Video & Visual README (Next)
 - [ ] **Motion Graphics Launch Trailer via AI Agent + Remotion** (React + WebGL/Canvas):
   - Gabungkan **screen recording asli** PC Windows & Android (60 FPS) ke dalam mockup device + kinetic typography + efek Celestial Portal supaya terlihat nyata dan flagship.
 - [ ] **Visual README di GitHub (Anti-Polosan & Ringan)**:
   - Render klip **Animated WebP** (24-bit full color, auto-play loop tanpa banding warna GIF) + **60 FPS MP4** via `ffmpeg`.
   - Host via GitHub `user-attachments` agar repo git tetap ringan.
   - Hero demo *side-by-side* (HP drag masuk Celestial Portal -> detik itu juga kartu meluncur keluar di PC) + grid 3 mini-demo (BLE/Tailscale Pair, Drag-Out Card, Smart Category Folders).
+
+---
+
+## Milestone 5 — v2.1 Zero-Router Public Offline Guest Auto-Connect (Planned)
+- [ ] **Zero-Router Public Offline Guest Auto-Connect**: Instant peer-to-peer Wi-Fi Direct / local hotspot handoff tanpa router publik menggunakan Android `WifiManager.startLocalOnlyHotspot()` dan Windows Rust `WiFiDirectAdvertisementPublisher` SoftAP dengan pertukaran SSID & password otomatis melalui NFC HCE dan Wi-Fi QR offline.

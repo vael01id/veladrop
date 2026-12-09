@@ -1,6 +1,5 @@
 package com.veladrop.app.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -50,6 +49,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Icon
@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import com.veladrop.app.data.IncomingBeamState
 import com.veladrop.app.data.PassiveClipBanner
 import com.veladrop.app.data.ProximityNearbyBanner
+import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.protocol.BatchItemStatus
 import com.veladrop.app.protocol.IncomingBatchItemState
@@ -116,6 +117,8 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.pow
 
+const val SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES = 8L * 1024L * 1024L
+
 /**
  * Vela v9 Single-File Receiver Celestial Liquid Island:
  * Compact centered smoked-obsidian glass capsule (~66dp tall, max 308dp wide) beneath the
@@ -130,6 +133,7 @@ fun IncomingAuroraCapsule(
     onOpen: (IncomingBeamState) -> Unit,
     onShare: (IncomingBeamState) -> Unit,
     onCopy: (IncomingBeamState) -> Unit,
+    onOpenLink: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onMinimizeStart: () -> Unit = {},
     onMinimizeComplete: () -> Unit = {},
@@ -278,10 +282,7 @@ fun IncomingAuroraCapsule(
     val thumbBitmap = remember(state.thumbBase64, state.savedPath) {
         NetworkUtils.decodeThumbBase64(state.thumbBase64)?.asImageBitmap()
             ?: state.savedPath?.takeIf { state.mime.startsWith("image/") }?.let { path ->
-                runCatching {
-                    val f = File(path)
-                    if (f.exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
-                }.getOrNull()
+                NetworkUtils.decodeSampledBitmap(path, 192)?.asImageBitmap()
             }
     }
 
@@ -461,6 +462,9 @@ fun IncomingAuroraCapsule(
                         .shadow(18.dp, islandShape, ambientColor = Color.Black.copy(alpha = 0.42f), spotColor = Color.Black.copy(alpha = 0.45f))
                         .celestialIslandSurface(cornerRadius = 22.dp),
                 ) {
+                    val handoffUrl = remember(state.kind, state.textContent) {
+                        if (state.kind == "clipboard") NetworkUtils.extractSingleHandoffUrl(state.textContent) else null
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
@@ -475,7 +479,7 @@ fun IncomingAuroraCapsule(
                         ) {
                             CelestialSquircleThumb(
                                 thumb = thumbBitmap,
-                                icon = singleFileIcon(state),
+                                icon = if (handoffUrl != null) Icons.Rounded.Link else singleFileIcon(state),
                                 progress = if (!state.completed) animatedProgress else null,
                             )
                         }
@@ -492,10 +496,11 @@ fun IncomingAuroraCapsule(
                             verticalArrangement = Arrangement.Center,
                         ) {
                             Text(
-                                text = if (state.kind == "clipboard" && !state.textContent.isNullOrBlank()) {
-                                    state.textContent.trim().replace('\n', ' ')
-                                } else {
-                                    state.filename
+                                text = when {
+                                    handoffUrl != null -> handoffUrl.removePrefix("https://").removePrefix("http://")
+                                    state.kind == "clipboard" && !state.textContent.isNullOrBlank() ->
+                                        state.textContent.trim().replace('\n', ' ')
+                                    else -> state.filename
                                 },
                                 color = CelestialPalette.TextPrimary,
                                 fontSize = 13.5.sp,
@@ -507,6 +512,7 @@ fun IncomingAuroraCapsule(
                             val subline = when {
                                 !state.ok -> state.error ?: "Transfer failed"
                                 !state.completed -> "${state.pct}% · ${NetworkUtils.formatBytes(state.sizeBytes)}"
+                                handoffUrl != null -> "${NetworkUtils.extractHandoffDomain(handoffUrl)} · ${state.fromName}"
                                 state.kind == "clipboard" -> "Copied · ${state.fromName}"
                                 else -> "${NetworkUtils.formatBytes(state.sizeBytes)} · ${state.fromName}"
                             }
@@ -551,6 +557,23 @@ fun IncomingAuroraCapsule(
                                     contentDescription = "Share",
                                     onClick = {
                                         onShare(state)
+                                        triggerWarpDismiss(upward = true)
+                                    },
+                                )
+                            } else if (handoffUrl != null) {
+                                CelestialPearlPillButton(
+                                    label = "Open Link",
+                                    onClick = {
+                                        onOpenLink?.invoke(handoffUrl)
+                                        triggerWarpDismiss(upward = true)
+                                    },
+                                )
+                                CelestialQuietIconButton(
+                                    icon = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy",
+                                    size = 26.dp,
+                                    onClick = {
+                                        onCopy(state)
                                         triggerWarpDismiss(upward = true)
                                     },
                                 )
@@ -1183,10 +1206,7 @@ private fun BatchIslandDeckLayer(
     val thumbBmp = remember(item.thumbBase64, item.savedPath) {
         NetworkUtils.decodeThumbBase64(item.thumbBase64)?.asImageBitmap()
             ?: item.savedPath?.takeIf { item.mime.startsWith("image/") }?.let { path ->
-                runCatching {
-                    val f = File(path)
-                    if (f.exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
-                }.getOrNull()
+                NetworkUtils.decodeSampledBitmap(path, 192)?.asImageBitmap()
             }
     }
 
@@ -1493,6 +1513,10 @@ fun OutgoingBatchPortalOverlay(
         }
     }
 
+    val isSmallSeamlessPortal = remember(batch.batchId) {
+        batch.totalBytes in 1L..SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES
+    }
+
     fun triggerThreeBeatSwallow() {
         if (isSwallowing) return
         val exitId = latestBatch.batchId
@@ -1501,9 +1525,11 @@ fun OutgoingBatchPortalOverlay(
         isMinimizingLocal = false
         swallowJob?.cancel()
         swallowJob = scope.launch {
-            // Beat 1 (320ms): Celestial Portal opens calmly & fully FIRST while "Sent" pill stays steady beneath it
-            launch { portalPull.animateTo(0.28f, tween(320, easing = FastOutSlowInEasing)) }
-            portalExpand.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+            // Skip Beat 1 re-open gap when small-file portal dome is ALREADY continuously open!
+            if (portalExpand.value < 0.85f) {
+                launch { portalPull.animateTo(0.28f, tween(320, easing = FastOutSlowInEasing)) }
+                portalExpand.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+            }
 
             // Beat 2 (460ms): Elastic liquid S-curve Genie suction UP into surging open portal (pull = 0.95)
             launch { portalPull.animateTo(0.95f, tween(220, easing = FastOutSlowInEasing)) }
@@ -1587,8 +1613,14 @@ fun OutgoingBatchPortalOverlay(
                 onFinishExit()
             }
             else -> {
-                portalExpand.snapTo(0f)
-                portalPull.snapTo(0f)
+                if (isSmallSeamlessPortal && expandNonce == 0) {
+                    // Seamless small-file (<= 8 MB) continuous dome: stay open from drop through Sent swallow!
+                    portalExpand.snapTo(1f)
+                    portalPull.snapTo(0.24f)
+                } else {
+                    portalExpand.snapTo(0f)
+                    portalPull.snapTo(0f)
+                }
                 ingestAnim.snapTo(0f)
                 swallowAnim.snapTo(0f)
                 enterAnim.snapTo(0f)
@@ -1831,7 +1863,10 @@ fun OutgoingBatchProgressCapsule(
             val word = if (batch.completedFiles == 1) "file" else "files"
             "Sent ${batch.completedFiles} $word"
         }
-        batch.completed -> "Send failed"
+        batch.completed -> {
+            val reason = BeamTransferEngine.formatConciseFailureReason(batch.error)
+            if (reason.isNotEmpty()) "Send failed · $reason" else "Send failed"
+        }
         batch.totalFiles > 1 -> "Sending $currentNum / ${batch.totalFiles} · ${batch.pct}%"
         else -> "Sending · ${batch.pct}%"
     }
@@ -1934,7 +1969,10 @@ fun OutgoingBatchProgressCapsule(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val leftSub = when {
-                        batch.completed && !batch.ok -> batch.error ?: batch.targetName
+                        batch.completed && !batch.ok -> {
+                            val filePart = batch.currentFilename.takeIf { it.isNotBlank() }
+                            if (filePart != null) "${batch.targetName} · $filePart" else batch.targetName
+                        }
                         batch.completed -> "${batch.targetName} · ${NetworkUtils.formatBytes(batch.sentBytes)}"
                         else -> batch.currentFilename.ifBlank { "Preparing…" }
                     }

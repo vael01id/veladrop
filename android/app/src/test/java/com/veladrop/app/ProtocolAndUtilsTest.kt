@@ -2,16 +2,24 @@ package com.veladrop.app
 
 import com.veladrop.app.data.AbortedTransferGuard
 import com.veladrop.app.data.AutoMinimizeGate
+import com.veladrop.app.data.CacheHygiene
+import com.veladrop.app.data.GuestTokenStore
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.BleBeaconCodec
+import com.veladrop.app.net.BleBeaconSeenThrottle
 import com.veladrop.app.net.BleProximityStateMachine
 import com.veladrop.app.net.LocalHttpReceiver
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcPeerDescriptor
+import com.veladrop.app.net.OfflineQrEncoder
 import com.veladrop.app.net.ProximityPeerPhase
+import com.veladrop.app.net.QrEccLevel
+import com.veladrop.app.net.VelaTlsManager
+import com.veladrop.app.net.WebDropAuthResult
+import com.veladrop.app.net.WebDropManager
 import com.veladrop.app.service.ClipboardSyncEchoGuard
 import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.NfcHceProtocol
@@ -20,6 +28,7 @@ import com.veladrop.app.ui.components.SEND_IMPACT_INGEST_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_COLLAPSE_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_HOLD_MS
 import com.veladrop.app.ui.components.SEND_VACUUM_TOTAL_MS
+import com.veladrop.app.ui.components.SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -38,6 +47,7 @@ import com.veladrop.app.protocol.PairRespondPayload
 import com.veladrop.app.protocol.PairedDeviceRecord
 import com.veladrop.app.protocol.PeerClipboardRequest
 import com.veladrop.app.protocol.ProtocolConstants
+import com.veladrop.app.protocol.UploadChunkResponse
 import com.veladrop.app.protocol.UploadResponse
 import com.veladrop.app.protocol.WsBeamClipboardMessage
 import com.veladrop.app.protocol.WsBeamCompleteMessage
@@ -773,11 +783,11 @@ class ProtocolAndUtilsTest {
         )!!
         val sm = BleProximityStateMachine(ownHash)
 
-        // 1. Static desk phone sitting right beside laptop at -45 dBm NEVER false-triggers
+        // 1. Static desk phone sitting across a desk at moderate -68 dBm NEVER false-triggers
         var t = 1_000L
-        val staticRssis = listOf(-45, -44, -46, -45, -44, -45, -46, -45, -44, -45)
+        val staticRssis = listOf(-68, -67, -69, -68, -67, -68, -69, -68, -67, -68)
         for (rssi in staticRssis) {
-            assertNull("Static desk must never trigger lock", sm.onSample(peerBeacon, rssi, t))
+            assertNull("Static moderate-distance device must never trigger lock", sm.onSample(peerBeacon, rssi, t))
             t += 200L
         }
         assertEquals(ProximityPeerPhase.DETECTED, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
@@ -786,22 +796,21 @@ class ProtocolAndUtilsTest {
         t += 6_500L
         assertEquals(ProximityPeerPhase.IDLE, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
 
-        // 3. Real approach: -72 dBm -> rises >= +8 dBm within 1.5s & >= -62 dBm -> holds >= -48 dBm for >= 450ms -> LOCK
+        // 3. Real approach: -72 dBm -> rises >= +8 dBm within 2.0s & >= -62 dBm -> holds >= -58 dBm for >= 450ms -> LOCK
         assertNull(sm.onSample(peerBeacon, -72, t))
         assertEquals(ProximityPeerPhase.DETECTED, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
-        t += 250L; assertNull(sm.onSample(peerBeacon, -66, t))
+        t += 250L; assertNull(sm.onSample(peerBeacon, -64, t))
         t += 250L; assertNull(sm.onSample(peerBeacon, -56, t))
-        t += 250L; assertNull(sm.onSample(peerBeacon, -49, t))
+        t += 250L; assertNull(sm.onSample(peerBeacon, -54, t)) // ema=-60.88, delta=11.12 -> APPROACHING
         assertEquals(ProximityPeerPhase.APPROACHING, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
 
-        // Hold >= -48 dBm: climb EMA above -48 dBm, then verify <450ms does not lock yet and >=450ms locks!
-        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -52.6
-        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -48.2
-        t += 200L; assertNull(sm.onSample(peerBeacon, -40, t)) // ema ~= -45.3 -> starts 450ms hold timer
-        t += 250L; assertNull(sm.onSample(peerBeacon, -42, t)) // 250ms < 450ms -> still APPROACHING
+        // Hold >= -58 dBm (staying below -56 dBm): climb EMA >= -58, then verify <450ms doesn't lock & >=450ms locks!
+        t += 200L; assertNull(sm.onSample(peerBeacon, -55, t)) // ema=-58.82
+        t += 200L; assertNull(sm.onSample(peerBeacon, -55, t)) // ema=-57.48 -> starts 450ms hold timer
+        t += 250L; assertNull(sm.onSample(peerBeacon, -57, t)) // 250ms < 450ms -> still APPROACHING
         t += 250L
-        val lockEvent = sm.onSample(peerBeacon, -42, t) // 500ms >= 450ms -> PROXIMITY_LOCKED!
-        assertTrue("Expected PROXIMITY_LOCKED after continuous >=450ms hold >= -48 dBm", lockEvent != null)
+        val lockEvent = sm.onSample(peerBeacon, -57, t) // 500ms >= 450ms -> PROXIMITY_LOCKED!
+        assertTrue("Expected PROXIMITY_LOCKED after continuous >=450ms hold >= -58 dBm", lockEvent != null)
         assertEquals(peerBeacon.deviceIdHashHex, lockEvent!!.beacon.deviceIdHashHex)
         assertEquals(ProximityPeerPhase.COOLDOWN, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
 
@@ -1321,5 +1330,600 @@ class ProtocolAndUtilsTest {
         assertFalse(VelaRepository.isMatchingPeerHealth("pc-new-123", blankId))
         assertFalse(VelaRepository.isMatchingPeerHealth("pc-new-123", null))
         assertFalse(VelaRepository.isMatchingPeerHealth("", matching))
+    }
+
+    @Test
+    fun tlsSelfSignedCertGenerationPersistenceAndStrictPinning() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("vela-tls-test").toFile()
+        try {
+            val mgr1 = VelaTlsManager.fromDirectory(tmpDir, "android-test-1")
+            val fp1 = mgr1.certFingerprint
+            assertEquals(64, fp1.length)
+            assertTrue(VelaTlsManager.isValidFingerprint(fp1))
+            assertEquals(3, mgr1.identity.certificate.version)
+            assertTrue(mgr1.identity.certificate.sigAlgName.uppercase().contains("ECDSA"))
+            assertEquals(fp1, VelaTlsManager.sha256Hex(mgr1.identity.certificate.encoded))
+
+            // Reload from persisted PKCS12 keystore -> identical certFingerprint
+            val mgr2 = VelaTlsManager.fromDirectory(tmpDir, "android-test-1")
+            assertEquals(fp1, mgr2.certFingerprint)
+
+            // Generate a second unrelated identity (forged / MITM peer)
+            val forged = VelaTlsManager.generateSelfSignedIdentity("Forged-Peer")
+            assertFalse(forged.certFingerprint == fp1)
+
+            // Direct pin verification accepts matching cert & throws SSLPeerUnverifiedException on mismatch
+            VelaTlsManager.verifyPinnedCertificate(mgr1.identity.certificate, fp1)
+            var mismatchThrown = false
+            try {
+                VelaTlsManager.verifyPinnedCertificate(forged.certificate, fp1)
+            } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
+                mismatchThrown = e.message?.contains("TLS_PIN_MISMATCH") == true
+            }
+            assertTrue("Expected SSLPeerUnverifiedException(TLS_PIN_MISMATCH)", mismatchThrown)
+
+            // TrustManager accepts matching cert & rejects forged cert
+            val tm = VelaTlsManager.createPinnedTrustManager(fp1)
+            tm.checkServerTrusted(arrayOf(mgr1.identity.certificate), "EC")
+            var tmRejected = false
+            try {
+                tm.checkServerTrusted(arrayOf(forged.certificate), "EC")
+            } catch (e: Exception) {
+                tmRejected = VelaTlsManager.isPinMismatchError(e)
+            }
+            assertTrue("Pinned TrustManager must reject mismatched cert", tmRejected)
+
+            // Live loopback TLS handshake: valid pin succeeds, wrong pin fails hard!
+            val server = mgr1.createServerSocket(0)
+            val port = server.localPort
+            val serverThread = Thread {
+                repeat(2) {
+                    runCatching {
+                        server.accept().use { s ->
+                            (s as javax.net.ssl.SSLSocket).startHandshake()
+                            s.getOutputStream().write("OK".toByteArray())
+                            s.getOutputStream().flush()
+                        }
+                    }
+                }
+            }.apply { start() }
+
+            val (goodCtx, _) = VelaTlsManager.createPinnedSslContext(fp1)
+            (goodCtx.socketFactory.createSocket("127.0.0.1", port) as javax.net.ssl.SSLSocket).use { sock ->
+                sock.soTimeout = 3000
+                sock.startHandshake()
+                val peerCert = sock.session.peerCertificates.first() as java.security.cert.X509Certificate
+                assertEquals(fp1, VelaTlsManager.certificateFingerprint(peerCert))
+            }
+
+            val (badCtx, _) = VelaTlsManager.createPinnedSslContext(forged.certFingerprint)
+            var badHandshakeFailed = false
+            try {
+                (badCtx.socketFactory.createSocket("127.0.0.1", port) as javax.net.ssl.SSLSocket).use { sock ->
+                    sock.soTimeout = 3000
+                    sock.startHandshake()
+                }
+            } catch (e: Exception) {
+                badHandshakeFailed = VelaTlsManager.isPinMismatchError(e) || e is javax.net.ssl.SSLException
+            }
+            assertTrue("Mismatched TLS pin handshake MUST fail hard", badHandshakeFailed)
+
+            server.close()
+            serverThread.join(2000)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun relPathSanitizerRejectsTraversalAndPreservesNestedScopedStorage() {
+        // Valid nested paths (including URI-encoded spaces & Windows backslashes)
+        val nested = NetworkUtils.sanitizeRelativePath("MyFolder/Sub%20Dir/report%201.pdf")
+        assertTrue(nested != null)
+        assertEquals("MyFolder/Sub Dir", nested!!.relDir)
+        assertEquals("report 1.pdf", nested.fileName)
+        assertEquals("MyFolder/Sub Dir/report 1.pdf", nested.relPath)
+
+        val winSlash = NetworkUtils.sanitizeRelativePath("\\Projects\\2026\\notes.txt")
+        assertTrue(winSlash != null)
+        assertEquals("Projects/2026", winSlash!!.relDir)
+        assertEquals("notes.txt", winSlash.fileName)
+
+        // Header encode -> sanitize round-trip
+        val encoded = NetworkUtils.encodeRelativePathHeader("Camera Roll/Day 1/IMG 001.jpg")
+        assertEquals("Camera%20Roll/Day%201/IMG%20001.jpg", encoded)
+        val roundTripped = NetworkUtils.sanitizeRelativePath(encoded)
+        assertEquals("Camera Roll/Day 1/IMG 001.jpg", roundTripped?.relPath)
+
+        // Scoped Storage plan skips category sorting and targets Download/Vela/<relDir>/
+        val plan = NetworkUtils.planSmartDestination(
+            defaultDropDir = VelaConfig.DEFAULT_DROP_DIR,
+            rawName = "IMG 001.jpg",
+            mime = "image/jpeg",
+            sortByCategory = true,
+            relPath = roundTripped,
+        )
+        assertEquals("Download/Vela/Camera Roll/Day 1/", NetworkUtils.mediaStoreRelativePath(plan))
+        assertEquals("Download/Vela/Camera Roll/Day 1", plan.folderLabel)
+
+        // Strict path-traversal & illegal input rejection
+        assertNull(NetworkUtils.sanitizeRelativePath("../../etc/passwd"))
+        assertNull(NetworkUtils.sanitizeRelativePath("MyFolder/../secret.txt"))
+        assertNull(NetworkUtils.sanitizeRelativePath("%2e%2e/escape.bin"))
+        assertNull(NetworkUtils.sanitizeRelativePath("C:\\Windows\\win.ini"))
+        assertNull(NetworkUtils.sanitizeRelativePath("D:evil/file.txt"))
+        assertNull(NetworkUtils.sanitizeRelativePath("dir/bad\u0000name.txt"))
+        assertNull(NetworkUtils.sanitizeRelativePath(".."))
+        assertNull(NetworkUtils.sanitizeRelativePath("   "))
+    }
+
+    @Test
+    fun chunkUploadResumeAndRecoveryStateMachine() {
+        assertEquals(25L * 1024L * 1024L, ProtocolConstants.CHUNK_THRESHOLD_BYTES)
+        assertEquals(4 * 1024 * 1024, ProtocolConstants.CHUNK_SIZE_BYTES)
+        assertEquals(10, ProtocolConstants.HTTPS_PORT_OFFSET)
+
+        val totalSize = 10L * 1024L * 1024L
+        val chunkSize = ProtocolConstants.CHUNK_SIZE_BYTES
+
+        // 1. Normal 200 partial chunk advances offset
+        val d1 = BeamTransferEngine.decideChunkResponse(
+            httpCode = 200,
+            resp = UploadChunkResponse(ok = true, receivedBytes = chunkSize.toLong(), totalSize = totalSize, completed = false),
+            requestedOffset = 0L,
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(d1 is BeamTransferEngine.Companion.ChunkStepDecision.Continue)
+        assertEquals(chunkSize.toLong(), (d1 as BeamTransferEngine.Companion.ChunkStepDecision.Continue).nextOffset)
+
+        // 2. 409 offset_mismatch syncs to server receivedBytes for clean resume
+        val d409 = BeamTransferEngine.decideChunkResponse(
+            httpCode = 409,
+            resp = UploadChunkResponse(ok = false, receivedBytes = 2L * chunkSize, totalSize = totalSize, error = "offset_mismatch"),
+            requestedOffset = chunkSize.toLong(),
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(d409 is BeamTransferEngine.Companion.ChunkStepDecision.RetrySameChunk)
+        assertEquals(2L * chunkSize, (d409 as BeamTransferEngine.Companion.ChunkStepDecision.RetrySameChunk).syncedOffset)
+
+        // 3. 422 chunk_hash_mismatch retries at server-truncated offset
+        val d422 = BeamTransferEngine.decideChunkResponse(
+            httpCode = 422,
+            resp = UploadChunkResponse(ok = false, receivedBytes = chunkSize.toLong(), totalSize = totalSize, error = "chunk_hash_mismatch"),
+            requestedOffset = chunkSize.toLong(),
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(d422 is BeamTransferEngine.Companion.ChunkStepDecision.RetrySameChunk)
+        assertEquals(chunkSize.toLong(), (d422 as BeamTransferEngine.Companion.ChunkStepDecision.RetrySameChunk).syncedOffset)
+
+        // 4. 409 cancelled fails hard without blind retries
+        val dCancel = BeamTransferEngine.decideChunkResponse(
+            httpCode = 409,
+            resp = UploadChunkResponse(ok = false, error = "transfer skipped or batch cancelled"),
+            requestedOffset = chunkSize.toLong(),
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(dCancel is BeamTransferEngine.Companion.ChunkStepDecision.FailHard)
+
+        // 5. Final 200 completed=true returns Complete
+        val dDone = BeamTransferEngine.decideChunkResponse(
+            httpCode = 200,
+            resp = UploadChunkResponse(ok = true, receivedBytes = totalSize, totalSize = totalSize, completed = true, filename = "movie.mp4"),
+            requestedOffset = 2L * chunkSize,
+            sentLength = (totalSize - 2L * chunkSize).toInt(),
+            totalSize = totalSize,
+        )
+        assertTrue(dDone is BeamTransferEngine.Companion.ChunkStepDecision.Complete)
+        assertEquals("movie.mp4", (dDone as BeamTransferEngine.Companion.ChunkStepDecision.Complete).response.filename)
+
+        // 6. 500 server error yields FailTransient (triggers backoff + LAN<->Tailscale failover + /beam/upload-status)
+        val d500 = BeamTransferEngine.decideChunkResponse(
+            httpCode = 500,
+            resp = null,
+            requestedOffset = 0L,
+            sentLength = chunkSize,
+            totalSize = totalSize,
+        )
+        assertTrue(d500 is BeamTransferEngine.Companion.ChunkStepDecision.FailTransient)
+    }
+
+    @Test
+    fun formatConciseFailureReasonProducesCleanShortLabels() {
+        assertEquals("401", BeamTransferEngine.formatConciseFailureReason("""HTTP 401: {"ok":false,"error":"device not paired"}"""))
+        assertEquals("TLS mismatch", BeamTransferEngine.formatConciseFailureReason("TLS_PIN_MISMATCH: expected=aaa actual=bbb"))
+        assertEquals("TLS required", BeamTransferEngine.formatConciseFailureReason("""HTTP 426: {"ok":false,"error":"tls_required"}"""))
+        assertEquals("timeout", BeamTransferEngine.formatConciseFailureReason("java.net.SocketTimeoutException: connect timed out"))
+        assertEquals("unreachable", BeamTransferEngine.formatConciseFailureReason("failed to connect to /192.168.0.103 (port 3112): ECONNREFUSED"))
+        assertEquals("500", BeamTransferEngine.formatConciseFailureReason("HTTP 500: Internal Server Error"))
+        assertEquals("", BeamTransferEngine.formatConciseFailureReason(null))
+    }
+
+    @Test
+    fun abruptClientSocketResetDoesNotCrashOrStopListener() {
+        val ss = java.net.ServerSocket(0)
+        val port = ss.localPort
+        val caughtErrors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val healthyResponses = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val serverThread = Thread {
+            repeat(2) {
+                val client = ss.accept()
+                LocalHttpReceiver.runClientSafely(
+                    socket = client,
+                    onError = { err -> caughtErrors += err },
+                ) { s ->
+                    s.soTimeout = 2000
+                    val input = BufferedInputStream(s.getInputStream())
+                    val line = LocalHttpReceiver.readAsciiLineStrict(input) ?: return@runClientSafely
+                    if (line.startsWith("GET /health")) {
+                        val out = s.getOutputStream()
+                        out.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK".toByteArray())
+                        out.flush()
+                        healthyResponses.incrementAndGet()
+                    }
+                }
+            }
+        }.apply { start() }
+
+        // Client 1: send partial line and force abrupt TCP RST (SO_LINGER=0)
+        java.net.Socket("127.0.0.1", port).use { rstSock ->
+            rstSock.setSoLinger(true, 0)
+            rstSock.getOutputStream().write("GET /half".toByteArray())
+            rstSock.getOutputStream().flush()
+        }
+
+        // Client 2: healthy request MUST still be accepted and answered cleanly
+        java.net.Socket("127.0.0.1", port).use { okSock ->
+            okSock.soTimeout = 2000
+            okSock.getOutputStream().write("GET /health HTTP/1.1\r\n\r\n".toByteArray())
+            okSock.getOutputStream().flush()
+            val resp = okSock.getInputStream().bufferedReader().readText()
+            assertTrue("Listener must survive abrupt RST and answer next client", resp.contains("200 OK"))
+        }
+
+        serverThread.join(3000)
+        ss.close()
+        assertEquals(1, healthyResponses.get())
+    }
+
+    @Test
+    fun offlineQrEncoderGeneratesValidSquareMatrixAndFinders() {
+        val url = "http://192.168.0.105:3103/drop?pin=482910"
+        val qrL = OfflineQrEncoder.encode(url, QrEccLevel.L)
+        assertTrue("Version must be in 1..6", qrL.version in 1..6)
+        assertEquals(17 + 4 * qrL.version, qrL.size)
+        assertEquals(qrL.size * qrL.size, qrL.modules.size)
+
+        // Verify all 3 7x7 finder corners (outer ring dark, inner 3x3 dark, ring-1 light)
+        val finderOrigins = listOf(0 to 0, (qrL.size - 7) to 0, 0 to (qrL.size - 7))
+        for ((ox, oy) in finderOrigins) {
+            for (dy in 0..6) {
+                for (dx in 0..6) {
+                    val expectedDark = dx == 0 || dx == 6 || dy == 0 || dy == 6 || (dx in 2..4 && dy in 2..4)
+                    assertEquals("Finder mismatch at ($ox+$dx,$oy+$dy)", expectedDark, qrL.isDark(ox + dx, oy + dy))
+                }
+            }
+        }
+
+        // Verify dark/light balance is reasonable (not degenerate all-black / all-white)
+        val darkCount = qrL.modules.count { it }
+        val ratio = darkCount.toDouble() / qrL.modules.size.toDouble()
+        assertTrue("QR dark ratio should be balanced (got $ratio)", ratio in 0.25..0.75)
+
+        // ECC M also encodes cleanly
+        val qrM = OfflineQrEncoder.encode("http://10.0.0.5:3103/drop", QrEccLevel.M)
+        assertTrue(qrM.version in 1..6)
+        assertEquals(17 + 4 * qrM.version, qrM.size)
+    }
+
+    @Test
+    fun webDropManagerPinAuthExpiryAndSharedFilesFlow() {
+        val mgr = WebDropManager()
+        val t0 = 1_700_000_000_000L
+
+        // Inactive by default
+        assertFalse(mgr.isActive(t0))
+        assertEquals(WebDropAuthResult.Inactive, mgr.authenticatePin("192.168.0.20", "123456", t0))
+        assertFalse(mgr.validateSessionToken("anything", t0))
+        assertTrue(mgr.renderDropHtml("Garnet", t0).contains("inactive", ignoreCase = true))
+
+        // Start session -> 6-digit PIN + active HTML with zero external CDNs
+        val started = mgr.start(t0)
+        assertTrue(started.active)
+        assertEquals(6, started.pin.length)
+        assertTrue(started.pin.all { it.isDigit() })
+        val html = mgr.renderDropHtml("Garnet", t0)
+        assertFalse("Offline Web Drop HTML must not load external CDNs", html.contains("https://"))
+        assertFalse("Offline Web Drop HTML must not load external CDNs", html.contains("http://"))
+
+        // Wrong PIN fails and triggers rate limit after 10 tries
+        val wrongPin = if (started.pin == "000000") "999999" else "000000"
+        repeat(10) {
+            assertEquals(WebDropAuthResult.InvalidPin, mgr.authenticatePin("192.168.0.21", wrongPin, t0 + it))
+        }
+        assertEquals(WebDropAuthResult.RateLimited, mgr.authenticatePin("192.168.0.21", started.pin, t0 + 15))
+
+        // Valid PIN from non-rate-limited client returns sessionToken
+        val auth = mgr.authenticatePin("192.168.0.22", started.pin, t0 + 20)
+        assertTrue(auth is WebDropAuthResult.Success)
+        val token = (auth as WebDropAuthResult.Success).sessionToken
+        assertTrue(token.length >= 32)
+        assertTrue(mgr.validateSessionToken(token, t0 + 30))
+        assertFalse(mgr.validateSessionToken("wrong-token", t0 + 30))
+
+        // Shared file staging & removal
+        val shared = mgr.addSharedFile("deck.pdf", "application/pdf", 2048L)
+        assertEquals(1, mgr.listSharedFiles(t0 + 40).size)
+        assertEquals("deck.pdf", mgr.findSharedFile(shared.id, t0 + 40)?.name)
+        mgr.removeSharedFile(shared.id)
+        assertTrue(mgr.listSharedFiles(t0 + 50).isEmpty())
+
+        // Auto-expires after 15 minutes
+        val after15m = t0 + WebDropManager.SESSION_DURATION_MS + 1L
+        assertFalse(mgr.isActive(after15m))
+        assertFalse(mgr.validateSessionToken(token, after15m))
+        assertEquals(WebDropAuthResult.Inactive, mgr.authenticatePin("192.168.0.22", started.pin, after15m))
+
+        // Explicit stop invalidates active session immediately
+        val s2 = mgr.start(t0 + 100)
+        val ok2 = mgr.authenticatePin("192.168.0.22", s2.pin, t0 + 110) as WebDropAuthResult.Success
+        assertTrue(mgr.validateSessionToken(ok2.sessionToken, t0 + 120))
+        mgr.stop()
+        assertFalse(mgr.validateSessionToken(ok2.sessionToken, t0 + 130))
+    }
+
+    @Test
+    fun guestModeSingleUseTokenExpiryAndNonPersistence() {
+        val store = GuestTokenStore()
+        val t0 = 1_700_100_000_000L
+
+        assertFalse(store.isGuestModeActive(t0))
+        assertEquals(0, store.guestExpiresInSec(t0))
+
+        val expiresAt = store.setGuestMode(true, t0)
+        assertEquals(t0 + ProtocolConstants.GUEST_MODE_DURATION_MS, expiresAt)
+        assertTrue(store.isGuestModeActive(t0 + 1_000L))
+        assertEquals(599, store.guestExpiresInSec(t0 + 1_000L))
+
+        val token = store.mintSingleUseToken(
+            transferId = "tx-guest-1",
+            fromDeviceId = "phone-stranger",
+            fromName = "Visitor Phone",
+            nowMs = t0 + 2_000L,
+        )
+        // Wrong transferId rejected
+        assertNull(store.validateGuestToken(token, "tx-other", consume = false, nowMs = t0 + 3_000L))
+        // Non-consuming peek succeeds (for chunked upload-status / intermediate chunks)
+        val peek = store.validateGuestToken(token, "tx-guest-1", consume = false, nowMs = t0 + 3_000L)
+        assertEquals("Visitor Phone", peek?.fromName)
+        // Consuming validation succeeds ONCE and burns the token immediately
+        val consumed = store.validateGuestToken(token, "tx-guest-1", consume = true, nowMs = t0 + 4_000L)
+        assertEquals("tx-guest-1", consumed?.transferId)
+        assertNull("Guest token must be strictly single-use", store.validateGuestToken(token, "tx-guest-1", consume = false, nowMs = t0 + 5_000L))
+
+        // Guest mode expires cleanly after 10 minutes
+        assertFalse(store.isGuestModeActive(t0 + ProtocolConstants.GUEST_MODE_DURATION_MS + 1L))
+        assertEquals(0, store.guestExpiresInSec(t0 + ProtocolConstants.GUEST_MODE_DURATION_MS + 1L))
+
+        // Token expires after TTL even if unused
+        val token2 = store.mintSingleUseToken("tx-guest-2", "p2", "Guest 2", nowMs = t0, ttlMs = 300_000L)
+        assertNull(store.validateGuestToken(token2, "tx-guest-2", consume = false, nowMs = t0 + 300_001L))
+    }
+
+    @Test
+    fun extractSingleHandoffUrlValidatesStrictlyAndThresholdMatches8Mb() {
+        assertEquals("https://github.com/org/repo?tab=1", NetworkUtils.extractSingleHandoffUrl("  https://github.com/org/repo?tab=1  "))
+        assertEquals("http://192.168.0.10:8080/drop", NetworkUtils.extractSingleHandoffUrl("http://192.168.0.10:8080/drop"))
+        assertEquals("http://localhost:3000", NetworkUtils.extractSingleHandoffUrl("http://localhost:3000"))
+        assertEquals("github.com", NetworkUtils.extractHandoffDomain("https://www.github.com/org/repo"))
+
+        // Reject unsafe schemes, multi-line, sentences, and non-URLs
+        assertNull(NetworkUtils.extractSingleHandoffUrl("javascript:alert(1)"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("file:///etc/passwd"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("data:text/html,<h1>hi</h1>"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("check https://example.com"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("https://example.com\nhttps://other.com"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("hello world"))
+        assertNull(NetworkUtils.extractSingleHandoffUrl("   "))
+        assertNull(NetworkUtils.extractSingleHandoffUrl(null))
+
+        // Small-file seamless outgoing portal threshold is strictly 8 MB
+        assertEquals(8L * 1024L * 1024L, SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES)
+    }
+
+    @Test
+    fun cacheHygieneCleansStagedDropFilesAndPrunesStartupCaches() {
+        val root = java.nio.file.Files.createTempDirectory("vela-cache-hygiene").toFile()
+        try {
+            // 1. Immediate drop_stage cleanup deletes staged file & timestamp parent dir, NEVER touches external files
+            val stageParent = java.io.File(root, "drop_stage/1700000000").apply { mkdirs() }
+            val stagedFile = java.io.File(stageParent, "big_clip.mp4").apply { writeBytes(ByteArray(1024)) }
+            val externalFile = java.io.File(root, "keep_outside.txt").apply { writeText("keep") }
+
+            val removed = CacheHygiene.cleanupStagedDropFiles(root, listOf(stagedFile, externalFile))
+            assertEquals(1, removed)
+            assertFalse("Staged drop file must be deleted immediately", stagedFile.exists())
+            assertFalse("Empty drop_stage timestamp parent dir must be deleted", stageParent.exists())
+            assertTrue("External non-staged file must NEVER be deleted", externalFile.exists())
+
+            // 2. Startup prune: drop_stage > 5m, vela-partial > 24h, clip_sync keep max 10 newest
+            val nowMs = 1_750_000_000_000L
+            val freshStage = java.io.File(root, "drop_stage/fresh").apply {
+                mkdirs()
+                java.io.File(this, "a.bin").writeText("fresh")
+                setLastModified(nowMs - 60_000L)
+            }
+            val staleStage = java.io.File(root, "drop_stage/stale").apply {
+                mkdirs()
+                java.io.File(this, "b.bin").writeText("stale")
+                setLastModified(nowMs - CacheHygiene.DROP_STAGE_MAX_AGE_MS - 1_000L)
+            }
+            val freshPartial = java.io.File(root, "vela-partial/tx_fresh.part").apply {
+                parentFile?.mkdirs()
+                writeText("ok")
+                setLastModified(nowMs - 2L * 3_600_000L)
+            }
+            val stalePartial = java.io.File(root, "vela-partial/tx_stale.part").apply {
+                parentFile?.mkdirs()
+                writeText("old")
+                setLastModified(nowMs - CacheHygiene.PARTIAL_MAX_AGE_MS - 1_000L)
+            }
+            val clipDir = java.io.File(root, "clip_sync").apply { mkdirs() }
+            val clipFiles = (1..14).map { idx ->
+                java.io.File(clipDir, "clip_$idx.png").apply {
+                    writeText("img-$idx")
+                    setLastModified(nowMs - (15 - idx) * 1_000L)
+                }
+            }
+
+            val stats = CacheHygiene.pruneStartupCache(root, nowMs)
+            assertEquals(1, stats.dropStageDeleted)
+            assertEquals(1, stats.partialDeleted)
+            assertEquals(4, stats.clipSyncDeleted)
+            assertTrue(freshStage.exists())
+            assertFalse(staleStage.exists())
+            assertTrue(freshPartial.exists())
+            assertFalse(stalePartial.exists())
+            assertEquals(10, clipDir.listFiles()?.size ?: 0)
+            // Newest 10 (indices 5..14) must survive, oldest 4 (1..4) must be pruned
+            assertFalse(clipFiles[0].exists())
+            assertFalse(clipFiles[3].exists())
+            assertTrue(clipFiles[4].exists())
+            assertTrue(clipFiles[13].exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bleDirectUltraCloseSustainedLockApproach58DbmAndBeaconSeenRateLimit() {
+        val ownHash = BleBeaconCodec.hashDeviceIdHex("android-self-v201")
+        val peerBeacon = BleBeaconCodec.decode(
+            BleBeaconCodec.encode(
+                deviceId = "pc-desk-v201",
+                isPc = true,
+                hasPairedPeers = false,
+                lanIp = "192.168.0.103",
+                httpPort = 3102,
+                nonce = 77,
+            ),
+        )!!
+        val sm = BleProximityStateMachine(ownHash)
+
+        // 1. Direct sustained ultra-close (-54 dBm, delta == 0) locks at >= 800ms and enters COOLDOWN
+        var t = 5_000L
+        assertNull(sm.onSample(peerBeacon, -54, t)) // 0ms
+        t += 200L; assertNull(sm.onSample(peerBeacon, -54, t)) // 200ms
+        t += 200L; assertNull(sm.onSample(peerBeacon, -54, t)) // 400ms
+        t += 200L; assertNull(sm.onSample(peerBeacon, -54, t)) // 600ms (< 800ms)
+        t += 200L
+        val directLock = sm.onSample(peerBeacon, -54, t) // 800ms >= 800ms -> LOCK!
+        assertTrue("Direct sustained -54 dBm (>=800ms) must trigger proximity lock", directLock != null)
+        assertEquals(ProximityPeerPhase.COOLDOWN, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+        // Follow-up sample during cooldown must NOT re-trigger
+        assertNull(sm.onSample(peerBeacon, -50, t + 1_000L))
+
+        // 2. After cooldown, approach gesture settling at ~-57.2 dBm (strictly between -58 and -56) locks at >= 450ms
+        t += BleProximityStateMachine.COOLDOWN_MS + 100L
+        assertNull(sm.onSample(peerBeacon, -72, t))
+        t += 200L; assertNull(sm.onSample(peerBeacon, -64, t))
+        t += 200L; assertNull(sm.onSample(peerBeacon, -56, t))
+        t += 200L; assertNull(sm.onSample(peerBeacon, -54, t)) // ema=-60.88 -> APPROACHING
+        t += 200L; assertNull(sm.onSample(peerBeacon, -55, t)) // ema=-58.82
+        t += 200L; assertNull(sm.onSample(peerBeacon, -55, t)) // ema=-57.48 >= -58 -> starts 450ms hold
+        t += 250L; assertNull(sm.onSample(peerBeacon, -57, t)) // 250ms < 450ms
+        t += 250L
+        val approachLock = sm.onSample(peerBeacon, -57, t) // 500ms >= 450ms -> LOCK!
+        assertTrue("Approach holding >= -58 dBm for >= 450ms must trigger lock", approachLock != null)
+        assertEquals(ProximityPeerPhase.COOLDOWN, sm.phaseOf(peerBeacon.deviceIdHashHex, t))
+
+        // 3. 8-second per-deviceIdHash rate limit on onBeaconSeen
+        val throttle = BleBeaconSeenThrottle()
+        val h1 = peerBeacon.deviceIdHashHex
+        val h2 = BleBeaconCodec.hashDeviceIdHex("phone-guest-v201")
+        assertTrue(throttle.shouldEmit(h1, 10_000L))
+        assertFalse(throttle.shouldEmit(h1, 14_000L))
+        assertFalse(throttle.shouldEmit(h1, 17_999L))
+        assertTrue("Different peer hash must not be blocked", throttle.shouldEmit(h2, 10_100L))
+        assertTrue("Same peer hash must emit again at >= 8000ms", throttle.shouldEmit(h1, 18_000L))
+    }
+
+    @Test
+    fun nfcHceRecentTouchDefaultPauseWindowIs2500Ms() {
+        val t0 = 50_000L
+        VelaNfcHceService.markRecentHceTouch(t0)
+        assertEquals(t0, VelaNfcHceService.lastTouchedAtMs)
+        assertTrue(VelaNfcHceService.wasTouchedRecently(nowMs = t0 + 1_200L))
+        assertTrue(VelaNfcHceService.wasTouchedRecently(nowMs = t0 + 2_500L))
+        assertFalse(VelaNfcHceService.wasTouchedRecently(nowMs = t0 + 2_501L))
+    }
+
+    @Test
+    fun quickGalleryAlbumAggregationPaginationAndMultiSelectOrdering() {
+        // 1. Album aggregation ignores blanks, sums counts, keeps max modified timestamp, sorts recency -> count -> name
+        val albums = VelaRepository.aggregateAndSortAlbums(
+            listOf(
+                "Screenshots" to 100L,
+                "Camera" to 250L,
+                "Camera" to 180L,
+                "   " to 999L,
+                "WhatsApp Images" to 250L,
+                "WhatsApp Images" to 210L,
+                "WhatsApp Images" to 220L,
+                "Download" to 50L,
+            ),
+        )
+        assertEquals(4, albums.size)
+        // WhatsApp Images & Camera tie on latestModifiedSec=250 -> WhatsApp Images wins on count (3 vs 2)
+        assertEquals("WhatsApp Images", albums[0].name)
+        assertEquals(3, albums[0].count)
+        assertEquals(250L, albums[0].latestModifiedSec)
+        assertEquals("Camera", albums[1].name)
+        assertEquals(2, albums[1].count)
+        assertEquals("Screenshots", albums[2].name)
+        assertEquals(1, albums[2].count)
+        assertEquals("Download", albums[3].name)
+
+        // 2. 60-item pagination across 145 older media items
+        val allItems = (1..145).map { "img_$it" }
+        val (p0, off1, more1) = VelaRepository.paginateSlice(allItems, offset = 0, pageSize = VelaRepository.GALLERY_PAGE_SIZE)
+        assertEquals(60, p0.size)
+        assertEquals("img_1", p0.first())
+        assertEquals("img_60", p0.last())
+        assertEquals(60, off1)
+        assertTrue(more1)
+
+        val (p1, off2, more2) = VelaRepository.paginateSlice(allItems, offset = off1, pageSize = VelaRepository.GALLERY_PAGE_SIZE)
+        assertEquals(60, p1.size)
+        assertEquals("img_61", p1.first())
+        assertEquals("img_120", p1.last())
+        assertEquals(120, off2)
+        assertTrue(more2)
+
+        val (p2, off3, more3) = VelaRepository.paginateSlice(allItems, offset = off2, pageSize = VelaRepository.GALLERY_PAGE_SIZE)
+        assertEquals(25, p2.size)
+        assertEquals("img_121", p2.first())
+        assertEquals("img_145", p2.last())
+        assertEquals(145, off3)
+        assertFalse(more3)
+
+        val (pEnd, _, moreEnd) = VelaRepository.paginateSlice(allItems, offset = off3, pageSize = VelaRepository.GALLERY_PAGE_SIZE)
+        assertTrue(pEnd.isEmpty())
+        assertFalse(moreEnd)
+
+        // 3. Multi-select numbered order preserves insertion order and re-indexes cleanly on deselect
+        var sel = emptyList<String>()
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "img_10")
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "vid_22")
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "img_35")
+        assertEquals(listOf("img_10", "vid_22", "img_35"), sel)
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "vid_22")
+        assertEquals(listOf("img_10", "img_35"), sel)
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "img_99")
+        assertEquals(listOf("img_10", "img_35", "img_99"), sel)
     }
 }

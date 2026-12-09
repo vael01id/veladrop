@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
@@ -75,6 +76,7 @@ import com.veladrop.app.data.AutoMinimizeGate
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.IncomingBeamState
 import com.veladrop.app.data.PassiveClipBanner
+import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.ProximityNearbyBanner
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.protocol.DeviceRecord
@@ -104,6 +106,7 @@ import com.veladrop.app.ui.components.SEND_IMPACT_INGEST_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_COLLAPSE_MS
 import com.veladrop.app.ui.components.SEND_PORTAL_HOLD_MS
 import com.veladrop.app.ui.components.SEND_VACUUM_TOTAL_MS
+import com.veladrop.app.ui.components.SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES
 import com.veladrop.app.ui.components.TopEdgeSuperPortal
 import com.veladrop.app.ui.components.archPocketClipShape
 import com.veladrop.app.ui.components.celestialIslandSurface
@@ -163,6 +166,7 @@ class TopEdgeOverlayController(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var dragRoot: FrameLayout? = null
+    private var dragComposeView: ComposeView? = null
     private var dragLifecycle: OverlayLifecycleOwner? = null
     private val dragBubbleCenters = ConcurrentHashMap<String, Float>()
     private var dragActive by mutableStateOf(false)
@@ -207,6 +211,10 @@ class TopEdgeOverlayController(
     private var pairView: ComposeView? = null
     private var pairLifecycle: OverlayLifecycleOwner? = null
     private var pairObserveJob: Job? = null
+
+    private var guestView: ComposeView? = null
+    private var guestLifecycle: OverlayLifecycleOwner? = null
+    private var guestObserveJob: Job? = null
 
     private var outgoingBatchView: ComposeView? = null
     private var outgoingBatchLifecycle: OverlayLifecycleOwner? = null
@@ -305,6 +313,12 @@ class TopEdgeOverlayController(
                 mainHandler.post { syncPairRequestOverlay(req) }
             }
         }
+        guestObserveJob?.cancel()
+        guestObserveJob = scope.launch {
+            app.repository.pendingGuestRequest.collectLatest { req ->
+                mainHandler.post { syncGuestRequestOverlay(req) }
+            }
+        }
     }
 
     fun refreshOverlayPermission() {
@@ -322,6 +336,7 @@ class TopEdgeOverlayController(
             syncPassiveClipPill(app.repository.passiveClipBanner.value)
             syncProximityNearbyPill(app.repository.proximityNearbyBanner.value)
             syncPairRequestOverlay(app.repository.pendingPairRequest.value)
+            syncGuestRequestOverlay(app.repository.pendingGuestRequest.value)
         }
     }
 
@@ -331,6 +346,7 @@ class TopEdgeOverlayController(
         clipObserveJob?.cancel()
         proximityObserveJob?.cancel()
         pairObserveJob?.cancel()
+        guestObserveJob?.cancel()
         autoDismissJob?.cancel()
         autoMinimizeJob?.cancel()
         outgoingAutoMinimizeJob?.cancel()
@@ -343,16 +359,47 @@ class TopEdgeOverlayController(
             removePassiveClipPill()
             removeProximityNearbyPill()
             removePairOverlay()
+            removeGuestOverlay()
         }
     }
 
     private fun canDraw(): Boolean = Settings.canDrawOverlays(app)
 
+    /**
+     * Zero-Compose Idle Drag Catcher:
+     * Mounts ONLY a lightweight native 18dp FrameLayout drag listener while idle (ZERO ComposeView,
+     * ZERO Recomposer, ZERO Skia/RenderThread overlay surface). The Compose portal is lazily attached
+     * on ACTION_DRAG_STARTED and disposed completely when drag collapses back to idle.
+     */
     private fun ensureGlobalDragCatcher() {
         if (!canDraw() || dragRoot != null) return
         runCatching {
             val density = app.resources.displayMetrics.density
+            val container = FrameLayout(app).apply {
+                setOnDragListener { view, event -> handleGlobalDragEvent(view, event) }
+            }
+            val params = buildOverlayLayoutParams(
+                width = WindowManager.LayoutParams.MATCH_PARENT,
+                height = (18 * density).toInt(),
+                touchable = true,
+            )
+            wm.addView(container, params)
+            dragRoot = container
+            Log.i(TAG, "Native zero-Compose top-edge drag catcher attached")
+        }.onFailure {
+            Log.w(TAG, "Failed attaching global drag catcher: ${it.message}")
+        }
+    }
+
+    private fun attachDragComposePortal() {
+        val container = dragRoot ?: return
+        if (dragComposeView != null) return
+        runCatching {
+            val density = app.resources.displayMetrics.density
             val owner = OverlayLifecycleOwner().apply { onCreate() }
+            container.setViewTreeLifecycleOwner(owner)
+            container.setViewTreeSavedStateRegistryOwner(owner)
+            container.setViewTreeViewModelStoreOwner(owner)
             val composeView = ComposeView(app).apply {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
                 setContent {
@@ -388,9 +435,6 @@ class TopEdgeOverlayController(
                                         animationSpec = tween(SEND_VACUUM_TOTAL_MS, easing = LinearEasing),
                                     )
                                 }
-                                // 3-Phase Causal Global Drag-Drop Send:
-                                // 0–70ms Anticipation + 70–520ms Exponential Vacuum + Cosine S-Curve Genie pinch
-                                // 280–980ms Delayed impact uIngest & silk rim sweep + 980–1380ms calm exhale pause
                                 delay(SEND_IMPACT_DELAY_MS)
                                 launch {
                                     impactPull.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
@@ -421,7 +465,6 @@ class TopEdgeOverlayController(
                                 .fillMaxSize()
                                 .onSizeChanged { overlaySize = it },
                         ) {
-                            // Pure floating Celestial Portal Dome + micro-stardust (zero dark rectangular scrim!)
                             TopEdgeSuperPortal(
                                 visible = (dragActive && dragPortalVisible) || dragDropAnim,
                                 devices = peers,
@@ -435,7 +478,6 @@ class TopEdgeOverlayController(
                                 },
                             )
 
-                            // 3-Phase Causal Bezier + Cosine S-Curve Genie ingestion clipped cleanly inside concave arch lip
                             if (dragDropAnim && suctionProgress.value < 0.998f && overlaySize.width > 4) {
                                 val archMetrics = computePortalArchMetrics(
                                     portalHeightPx = PORTAL_CANVAS_HEIGHT_DP * density,
@@ -546,28 +588,38 @@ class TopEdgeOverlayController(
                     }
                 }
             }
-
-            val container = FrameLayout(app).apply {
-                setViewTreeLifecycleOwner(owner)
-                setViewTreeSavedStateRegistryOwner(owner)
-                setViewTreeViewModelStoreOwner(owner)
-                addView(composeView)
-                setOnDragListener { view, event -> handleGlobalDragEvent(view, event) }
-            }
-
-            val params = buildOverlayLayoutParams(
-                width = WindowManager.LayoutParams.MATCH_PARENT,
-                height = (18 * density).toInt(),
-                touchable = true,
-            )
-            wm.addView(container, params)
+            container.addView(composeView)
             owner.onResume()
-            dragRoot = container
+            dragComposeView = composeView
             dragLifecycle = owner
-            Log.i(TAG, "Global top-edge drag catcher attached")
         }.onFailure {
-            Log.w(TAG, "Failed attaching global drag overlay: ${it.message}")
+            Log.w(TAG, "Failed attaching lazy drag Compose portal: ${it.message}")
         }
+    }
+
+    private fun detachDragComposePortal() {
+        dragDropThumb = null
+        dragBubbleCenters.clear()
+        dragComposeView?.let { v ->
+            runCatching { v.disposeComposition() }
+        }
+        dragRoot?.let { root ->
+            runCatching { root.removeAllViews() }
+            runCatching { root.setViewTreeLifecycleOwner(null) }
+            runCatching { root.setViewTreeSavedStateRegistryOwner(null) }
+            runCatching { root.setViewTreeViewModelStoreOwner(null) }
+        }
+        dragLifecycle?.onDestroy()
+        dragComposeView = null
+        dragLifecycle = null
+    }
+
+    private fun disposeComposeOverlay(view: ComposeView?, lifecycle: OverlayLifecycleOwner?) {
+        view?.let { v ->
+            runCatching { v.disposeComposition() }
+            runCatching { wm.removeViewImmediate(v) }
+        }
+        lifecycle?.onDestroy()
     }
 
     private fun handleGlobalDragEvent(view: View, event: DragEvent): Boolean {
@@ -583,6 +635,7 @@ class TopEdgeOverlayController(
                 dragPortalVisible = true
                 dragProximity = 0.22f
                 dragHoveredDeviceId = null
+                attachDragComposePortal()
                 app.haptics.portalPull()
                 val stripPx = (230 * density).toInt()
                 updateDragWindowBounds(
@@ -708,6 +761,7 @@ class TopEdgeOverlayController(
         dragPortalVisible = false
         dragProximity = 0f
         dragHoveredDeviceId = null
+        detachDragComposePortal()
         updateDragWindowBounds(
             width = WindowManager.LayoutParams.MATCH_PARENT,
             height = (18 * density).toInt(),
@@ -1136,6 +1190,9 @@ class TopEdgeOverlayController(
                                     onCopy = { s ->
                                         app.copyIncomingAction(s)
                                     },
+                                    onOpenLink = { url ->
+                                        app.openExternalLink(url)
+                                    },
                                     onCancelActive = { tid ->
                                         app.cancelActiveIncomingSingle(tid)
                                     },
@@ -1256,15 +1313,13 @@ class TopEdgeOverlayController(
     }
 
     private fun removePerimeterPillOverlay() {
-        perimeterPillView?.let { runCatching { wm.removeViewImmediate(it) } }
-        perimeterPillLifecycle?.onDestroy()
+        disposeComposeOverlay(perimeterPillView, perimeterPillLifecycle)
         perimeterPillView = null
         perimeterPillLifecycle = null
     }
 
     private fun removeIncomingViewOnly() {
-        incomingView?.let { runCatching { wm.removeViewImmediate(it) } }
-        incomingLifecycle?.onDestroy()
+        disposeComposeOverlay(incomingView, incomingLifecycle)
         incomingView = null
         incomingLifecycle = null
     }
@@ -1302,6 +1357,8 @@ class TopEdgeOverlayController(
 
     private fun scheduleOutgoingAutoMinimizeIfNeeded(batchId: String) {
         if (activeOutgoingDemoStage != null) return
+        val total = lastActiveOutgoingBatch?.totalBytes ?: 0L
+        if (total in 1L..SMALL_FILE_SEAMLESS_PORTAL_MAX_BYTES) return
         if (!outgoingMinimizeGate.tryArm(
                 activeId = batchId,
                 isActiveTransfer = true,
@@ -1406,15 +1463,13 @@ class TopEdgeOverlayController(
     }
 
     private fun removeOutgoingPerimeterPillOverlay() {
-        outgoingPerimeterPillView?.let { runCatching { wm.removeViewImmediate(it) } }
-        outgoingPerimeterPillLifecycle?.onDestroy()
+        disposeComposeOverlay(outgoingPerimeterPillView, outgoingPerimeterPillLifecycle)
         outgoingPerimeterPillView = null
         outgoingPerimeterPillLifecycle = null
     }
 
     private fun removeOutgoingBatchViewOnly() {
-        outgoingBatchView?.let { runCatching { wm.removeViewImmediate(it) } }
-        outgoingBatchLifecycle?.onDestroy()
+        disposeComposeOverlay(outgoingBatchView, outgoingBatchLifecycle)
         outgoingBatchView = null
         outgoingBatchLifecycle = null
     }
@@ -1615,17 +1670,15 @@ class TopEdgeOverlayController(
     }
 
     private fun removeProximityNearbyPill() {
-        proximityPillView?.let { runCatching { wm.removeViewImmediate(it) } }
-        proximityPillLifecycle?.onDestroy()
+        disposeComposeOverlay(proximityPillView, proximityPillLifecycle)
         proximityPillView = null
         proximityPillLifecycle = null
     }
 
     private fun removeDragOverlay() {
+        detachDragComposePortal()
         dragRoot?.let { runCatching { wm.removeViewImmediate(it) } }
-        dragLifecycle?.onDestroy()
         dragRoot = null
-        dragLifecycle = null
     }
 
     private fun removeEdgeBeamHandle() {
@@ -1870,15 +1923,140 @@ class TopEdgeOverlayController(
     }
 
     private fun removePairOverlay() {
-        pairView?.let { runCatching { wm.removeViewImmediate(it) } }
-        pairLifecycle?.onDestroy()
+        disposeComposeOverlay(pairView, pairLifecycle)
         pairView = null
         pairLifecycle = null
     }
 
+    private fun syncGuestRequestOverlay(req: PendingGuestRequest?) {
+        if (req == null || !canDraw()) {
+            removeGuestOverlay()
+            return
+        }
+        if (guestView != null) return
+        val density = app.resources.displayMetrics.density
+        runCatching {
+            val owner = OverlayLifecycleOwner().apply { onCreate() }
+            val view = ComposeView(app).apply {
+                setViewTreeLifecycleOwner(owner)
+                setViewTreeSavedStateRegistryOwner(owner)
+                setViewTreeViewModelStoreOwner(owner)
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+                setContent {
+                    VelaTheme {
+                        val cur by app.repository.pendingGuestRequest.collectAsState()
+                        cur?.let { pending ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .padding(top = 14.dp, start = 18.dp, end = 18.dp),
+                                contentAlignment = Alignment.TopCenter,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .widthIn(max = 324.dp)
+                                        .fillMaxWidth()
+                                        .shadow(20.dp, RoundedCornerShape(22.dp), ambientColor = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f))
+                                        .celestialIslandSurface(cornerRadius = 22.dp, rimBoost = 1.15f)
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(CelestialPalette.QuietButtonBg),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Link,
+                                                contentDescription = null,
+                                                tint = CelestialPalette.IceCyanLight,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${pending.fromName} (Guest)",
+                                                color = CelestialPalette.TextPrimary,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${pending.fileName} · ${NetworkUtils.formatBytes(pending.fileSize)}",
+                                                color = CelestialPalette.TextSecondary,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(CelestialPalette.PearlPillBg)
+                                                .clickable { app.respondGuestRequest(pending.transferId, true) }
+                                                .padding(vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.Check, null, tint = CelestialPalette.PearlPillInk, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Accept", color = CelestialPalette.PearlPillInk, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(CelestialPalette.QuietButtonBg)
+                                                .border(0.8.dp, CelestialPalette.QuietButtonBorder, RoundedCornerShape(99.dp))
+                                                .clickable { app.respondGuestRequest(pending.transferId, false) }
+                                                .padding(vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.Close, null, tint = CelestialPalette.QuietIcon, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Decline", color = CelestialPalette.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val params = buildOverlayLayoutParams(
+                width = WindowManager.LayoutParams.MATCH_PARENT,
+                height = (220 * density).toInt(),
+                touchable = true,
+            )
+            wm.addView(view, params)
+            owner.onResume()
+            guestView = view
+            guestLifecycle = owner
+        }.onFailure {
+            Log.w(TAG, "Failed adding guest request overlay: ${it.message}")
+        }
+    }
+
+    private fun removeGuestOverlay() {
+        disposeComposeOverlay(guestView, guestLifecycle)
+        guestView = null
+        guestLifecycle = null
+    }
+
     private fun removePassiveClipPill() {
-        clipPillView?.let { runCatching { wm.removeViewImmediate(it) } }
-        clipPillLifecycle?.onDestroy()
+        disposeComposeOverlay(clipPillView, clipPillLifecycle)
         clipPillView = null
         clipPillLifecycle = null
     }

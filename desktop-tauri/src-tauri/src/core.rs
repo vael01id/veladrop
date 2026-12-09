@@ -1,0 +1,3443 @@
+use crate::ble::{compute_device_id_hash_hex, BleEvent, BleService, EncodeBleBeaconOptions};
+use crate::config::{
+    detect_local_ips, is_tailscale_ip, load_config, load_paired_devices, save_paired_devices,
+    save_user_preference, DesktopConfig, StoredConfig,
+};
+use crate::discovery::{start_lan_discovery, LanDiscoveryHandle};
+use crate::mime::{is_image_mime, render_tray_rgba};
+use crate::prober::{fetch_auth_cert, fetch_health, PeerProber};
+use crate::protocol::*;
+use crate::receiver::{start_dual_servers, ReceiverEvent, ReceiverShared};
+use crate::sender::{BeamSender, PeerTlsInfo};
+use crate::state::{AppRuntimeState, PendingGuestEntry, PendingPairEntry, SharedState};
+use crate::tls::{ensure_tls_identity, send_http_request, sha256_hex, TlsIdentity};
+use crate::webdrop::WebDropManager;
+use crate::win32_native::{
+    self, ClipboardWatcherHandle, DragEdgeEvent, DragWatcherHandle, NativeDragProbeHandle,
+    NativeProbeEvent,
+};
+use bytes::Bytes;
+use hyper::Method;
+use rand::{Rng, RngCore};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tauri::image::Image as TauriImage;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tokio::sync::{mpsc, Notify};
+
+pub const OVERLAY_HEIGHT: i32 = 520;
+pub const PROBE_HEIGHT: i32 = 72;
+pub const POPOVER_WIDTH: f64 = 396.0;
+pub const POPOVER_HEIGHT: f64 = 560.0;
+
+pub struct VelaCore {
+    pub config: DesktopConfig,
+    pub tls_identity: TlsIdentity,
+    pub state: SharedState,
+    pub web_drop: Arc<WebDropManager>,
+    pub prober: Arc<PeerProber>,
+    pub receiver: Arc<ReceiverShared>,
+    pub sender: Arc<BeamSender>,
+    discovery: RwLock<Option<LanDiscoveryHandle>>,
+    ble_service: RwLock<Option<BleService>>,
+    drag_watcher: RwLock<Option<DragWatcherHandle>>,
+    native_probe: RwLock<Option<NativeDragProbeHandle>>,
+    clip_watcher: RwLock<Option<ClipboardWatcherHandle>>,
+    ble_probe_times: RwLock<HashMap<String, u64>>,
+    app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
+    tray_icon: RwLock<Option<TrayIcon>>,
+    hit_test_wake: Arc<Notify>,
+    overlay_sync_wake: Arc<Notify>,
+    escape_registered: AtomicBool,
+    arm_gen: Arc<AtomicU64>,
+    dismiss_gen: Arc<AtomicU64>,
+    idle_trim_gen: Arc<AtomicU64>,
+    idle_teardown_armed: Arc<AtomicBool>,
+    guest_gen: AtomicU64,
+}
+
+impl VelaCore {
+    pub fn initialize() -> (Arc<Self>, mpsc::UnboundedReceiver<ReceiverEvent>) {
+        let config = load_config();
+        let tls_identity = ensure_tls_identity(
+            &config.tls_cert_path,
+            &config.tls_key_path,
+            &config.device_id,
+        );
+        let paired_list = load_paired_devices(&config.paired_path);
+        let mut paired_map = HashMap::new();
+        for p in paired_list {
+            paired_map.insert(p.device_id.clone(), p);
+        }
+        let active_target = config
+            .active_target_id
+            .clone()
+            .filter(|id| paired_map.contains_key(id))
+            .or_else(|| paired_map.keys().next().cloned());
+
+        let self_device = DeviceRecord {
+            device_id: config.device_id.clone(),
+            name: config.name.clone(),
+            kind: DeviceKind::Pc,
+            online: true,
+            paired: Some(false),
+            always_on: Some(false),
+            lan_ip: config.lan_ip.clone(),
+            tailscale_ip: config.tailscale_ip.clone(),
+            http_port: config.http_port,
+            https_port: Some(config.https_port),
+            cert_fingerprint: Some(tls_identity.cert_fingerprint.clone()),
+            guest_mode: Some(false),
+            guest_expires_in_sec: None,
+            rtt_ms: Some(0),
+            last_seen: now_ms(),
+            accent_color: config.accent_color.clone(),
+        };
+
+        let dark = win32_native::is_system_dark_mode();
+        let state: SharedState = Arc::new(RwLock::new(AppRuntimeState {
+            discovery_active: false,
+            self_device,
+            discovered_peers: HashMap::new(),
+            paired_map,
+            enriched_devices: Vec::new(),
+            active_target_id: active_target,
+            pending_pair: None,
+            pending_guest: None,
+            web_drop_snapshot: WebDropSessionSnapshot::default(),
+            guest_mode_expires_at: None,
+            active_incoming: None,
+            active_incoming_batch: None,
+            active_outgoing: None,
+            active_outgoing_batch: None,
+            passive_notice: None,
+            history: Vec::new(),
+            drop_dir: config.drop_dir.to_string_lossy().into_owned(),
+            auto_clipboard_sync: config.auto_clipboard_sync,
+            auto_open_received: config.auto_open_received,
+            sort_by_category: config.sort_by_category,
+            ble_proximity_enabled: config.ble_proximity_enabled,
+            start_on_login: config.start_on_login,
+            ble_status: if config.ble_proximity_enabled {
+                BleProximityStatus::Unavailable
+            } else {
+                BleProximityStatus::Disabled
+            },
+            ble_status_detail: None,
+            proximity_locked_device_id: None,
+            overlay_mode: OverlayMode::Idle,
+            is_dark_theme: dark,
+            cursor_over_card: false,
+            incoming_closing: false,
+            incoming_auto_dismiss_ms: 4000,
+            interactive_rects: Vec::new(),
+            drag_armed: false,
+            portal_opened_by_drag: false,
+            dialog_open: false,
+            last_overlay_clickable: false,
+            last_incoming_clip_hash: String::new(),
+            last_observed_clip_hash: String::new(),
+            last_incoming_clip_at: 0,
+            last_observed_clip_img_hash: String::new(),
+            last_incoming_clip_img_hash: String::new(),
+            last_incoming_clip_img_at: 0,
+            cached_drag_paths: Vec::new(),
+            last_drop_dedupe: None,
+        }));
+
+        let app_handle: Arc<RwLock<Option<tauri::AppHandle>>> = Arc::new(RwLock::new(None));
+        let (event_tx, event_rx) = mpsc::unbounded_channel::<ReceiverEvent>();
+        let prober = Arc::new(PeerProber::new());
+        let hit_wake = Arc::new(Notify::new());
+        let overlay_sync_wake = Arc::new(Notify::new());
+
+        let state_for_wd = state.clone();
+        let cfg_for_wd = config.clone();
+        let app_for_wd = app_handle.clone();
+        let web_drop_holder: Arc<RwLock<Option<Arc<WebDropManager>>>> = Arc::new(RwLock::new(None));
+        let wd_holder_cb = web_drop_holder.clone();
+
+        let web_drop = Arc::new(WebDropManager::new(move || {
+            let Some(wd) = wd_holder_cb.read().unwrap().clone() else {
+                return;
+            };
+            let (live_lan, _) = detect_local_ips();
+            let host = if !live_lan.is_empty() {
+                live_lan
+            } else if !cfg_for_wd.lan_ip.is_empty() {
+                cfg_for_wd.lan_ip.clone()
+            } else {
+                "127.0.0.1".to_string()
+            };
+            let snap_wd = wd.get_snapshot(&host, cfg_for_wd.http_port);
+            let full_snap = {
+                let mut g = state_for_wd.write().unwrap();
+                g.web_drop_snapshot = snap_wd;
+                g.build_snapshot()
+            };
+            if let Some(app) = app_for_wd.read().unwrap().as_ref() {
+                let _ = app.emit("vela:state", &full_snap);
+            }
+        }));
+        *web_drop_holder.write().unwrap() = Some(web_drop.clone());
+
+        let st_by_id = state.clone();
+        let st_by_tok = state.clone();
+        let st_sort = state.clone();
+        let st_guest = state.clone();
+        let receiver = ReceiverShared::new(
+            config.clone(),
+            tls_identity.clone(),
+            web_drop.clone(),
+            event_tx,
+            move |id| st_by_id.read().unwrap().paired_map.get(id).cloned(),
+            move |tok| {
+                st_by_tok
+                    .read()
+                    .unwrap()
+                    .paired_map
+                    .values()
+                    .find(|p| crate::tls::safe_compare_str(&p.shared_secret, tok))
+                    .cloned()
+            },
+            move || st_sort.read().unwrap().sort_by_category,
+            move || st_guest.read().unwrap().guest_status(),
+        );
+
+        let st_sec = state.clone();
+        let st_tls = state.clone();
+        let st_tls_upd = state.clone();
+        let paired_path_upd = config.paired_path.clone();
+        let st_out = state.clone();
+        let st_out_b = state.clone();
+        let st_hist = state.clone();
+        let app_out = app_handle.clone();
+        let app_out_b = app_handle.clone();
+        let hit_out = hit_wake.clone();
+        let hit_out_b = hit_wake.clone();
+        let sync_out = overlay_sync_wake.clone();
+        let sync_out_b = overlay_sync_wake.clone();
+
+        let sender = BeamSender::new(
+            config.clone(),
+            move |id| {
+                st_sec
+                    .read()
+                    .unwrap()
+                    .paired_map
+                    .get(id)
+                    .map(|p| p.shared_secret.clone())
+            },
+            move |id| {
+                st_tls.read().unwrap().paired_map.get(id).and_then(|p| {
+                    let fp = normalize_cert_fingerprint(p.cert_fingerprint.as_deref());
+                    if fp.is_empty() {
+                        None
+                    } else {
+                        Some(PeerTlsInfo {
+                            https_port: p
+                                .https_port
+                                .filter(|&hp| hp > 0)
+                                .unwrap_or_else(|| p.http_port.saturating_add(ports::HTTPS_PORT_OFFSET)),
+                            cert_fingerprint: fp,
+                        })
+                    }
+                })
+            },
+            move |id, https_port, fp| {
+                let mut g = st_tls_upd.write().unwrap();
+                if let Some(p) = g.paired_map.get_mut(id) {
+                    p.https_port = Some(https_port);
+                    p.cert_fingerprint = Some(fp.to_string());
+                    let list: Vec<_> = g.paired_map.values().cloned().collect();
+                    save_paired_devices(&paired_path_upd, &list);
+                }
+            },
+            move |out_state| {
+                let snap = {
+                    let mut g = st_out.write().unwrap();
+                    g.active_outgoing = out_state;
+                    g.build_snapshot()
+                };
+                hit_out.notify_one();
+                sync_out.notify_one();
+                if let Some(app) = app_out.read().unwrap().as_ref() {
+                    let _ = app.emit("vela:state", &snap);
+                }
+            },
+            move |out_batch| {
+                let snap = {
+                    let mut g = st_out_b.write().unwrap();
+                    g.active_outgoing_batch = out_batch;
+                    g.build_snapshot()
+                };
+                hit_out_b.notify_one();
+                sync_out_b.notify_one();
+                if let Some(app) = app_out_b.read().unwrap().as_ref() {
+                    let _ = app.emit("vela:state", &snap);
+                }
+            },
+            move |hist_item| {
+                let mut g = st_hist.write().unwrap();
+                g.push_history(hist_item);
+            },
+        );
+
+        let core = Arc::new(Self {
+            config,
+            tls_identity,
+            state,
+            web_drop,
+            prober,
+            receiver,
+            sender,
+            discovery: RwLock::new(None),
+            ble_service: RwLock::new(None),
+            drag_watcher: RwLock::new(None),
+            native_probe: RwLock::new(None),
+            clip_watcher: RwLock::new(None),
+            ble_probe_times: RwLock::new(HashMap::new()),
+            app_handle,
+            tray_icon: RwLock::new(None),
+            hit_test_wake: hit_wake,
+            overlay_sync_wake,
+            escape_registered: AtomicBool::new(false),
+            arm_gen: Arc::new(AtomicU64::new(0)),
+            dismiss_gen: Arc::new(AtomicU64::new(0)),
+            idle_trim_gen: Arc::new(AtomicU64::new(0)),
+            idle_teardown_armed: Arc::new(AtomicBool::new(false)),
+            guest_gen: AtomicU64::new(0),
+        });
+
+        (core, event_rx)
+    }
+
+    pub fn start(
+        self: &Arc<Self>,
+        app: tauri::AppHandle,
+        mut event_rx: mpsc::UnboundedReceiver<ReceiverEvent>,
+    ) {
+        *self.app_handle.write().unwrap() = Some(app.clone());
+        self.recompute_devices();
+
+        // Install WM_MOUSEACTIVATE subclass + hide overlay click-through on startup
+        if let Some(ov) = app.get_webview_window("overlay") {
+            if let Some(hwnd) = window_hwnd(&ov) {
+                win32_native::install_overlay_noactivate_subclass(hwnd);
+                win32_native::hide_overlay_click_through(hwnd);
+            }
+            let _ = ov.hide();
+        }
+
+        // Build system tray icon + menu
+        self.setup_tray(&app);
+
+        // Register Ctrl+Shift+B global shortcut
+        let _ = app.global_shortcut().register("CommandOrControl+Shift+B");
+
+        // Start dual HTTP (:3102) + HTTPS (:3112) servers
+        let recv_clone = self.receiver.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = start_dual_servers(recv_clone).await {
+                eprintln!("[Vela] Dual server startup warning: {e}");
+            }
+        });
+
+        // Start UDP :3105 discovery
+        let st_guest = self.state.clone();
+        let core_disc = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let core_disc_cb = core_disc.clone();
+            let handle = start_lan_discovery(
+                core_disc.config.clone(),
+                core_disc.tls_identity.cert_fingerprint.clone(),
+                move || st_guest.read().unwrap().guest_status(),
+                move |peers, active| {
+                    {
+                        let mut g = core_disc_cb.state.write().unwrap();
+                        g.discovery_active = active;
+                        g.discovered_peers.clear();
+                        for p in peers {
+                            g.discovered_peers.insert(p.device_id.clone(), p);
+                        }
+                    }
+                    core_disc_cb.recompute_devices();
+                    let c = core_disc_cb.clone();
+                    tauri::async_runtime::spawn(async move {
+                        c.refresh_probes().await;
+                    });
+                },
+            );
+            *core_disc.discovery.write().unwrap() = Some(handle);
+        });
+
+        // Receiver event pump
+        let core_ev = self.clone();
+        tauri::async_runtime::spawn(async move {
+            while let Some(ev) = event_rx.recv().await {
+                core_ev.handle_receiver_event(ev).await;
+            }
+        });
+
+        // Periodic prober + theme refresh every 6s (very low idle CPU)
+        let core_probe = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            core_probe.refresh_probes().await;
+            let mut iv = tokio::time::interval(Duration::from_secs(6));
+            loop {
+                iv.tick().await;
+                let dark = win32_native::is_system_dark_mode();
+                let theme_changed = {
+                    let mut g = core_probe.state.write().unwrap();
+                    if g.is_dark_theme != dark {
+                        g.is_dark_theme = dark;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if theme_changed {
+                    core_probe.update_tray();
+                    core_probe.broadcast_state();
+                }
+                core_probe.refresh_probes().await;
+            }
+        });
+
+        // Demand-driven overlay sync wake (ensures lazy overlay spawns on outgoing transfers & tears down when cleared)
+        let core_ov_sync = self.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                core_ov_sync.overlay_sync_wake.notified().await;
+                core_ov_sync.sync_overlay_window();
+                let is_idle = !core_ov_sync
+                    .state
+                    .read()
+                    .unwrap()
+                    .has_visible_overlay_content();
+                if is_idle {
+                    core_ov_sync.schedule_idle_trim();
+                }
+            }
+        });
+
+        // Demand-driven 10ms overlay hit-tester (sleeps with 0% CPU when idle!)
+        let core_hit = self.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let needs = core_hit.state.read().unwrap().needs_interactive_hit_test();
+                if !needs {
+                    core_hit.hit_test_wake.notified().await;
+                    continue;
+                }
+                core_hit.poll_cursor_hit_test();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        // Native 0ms Win32 IDropTarget probe HWND (zero WebView2 spawned on non-file drags!)
+        let core_probe = self.clone();
+        let probe_handle = win32_native::start_native_drag_probe(move |ev| match ev {
+            NativeProbeEvent::FileEnter(paths) => {
+                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                if !paths.is_empty() {
+                    core_probe.set_cached_drag_paths(paths);
+                }
+                core_probe.open_portal(true);
+                let handoff = core_probe.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(140)).await;
+                    handoff.hide_native_probe();
+                });
+            }
+            NativeProbeEvent::FileDrop(paths) => {
+                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                core_probe.hide_native_probe();
+                core_probe.set_cached_drag_paths(Vec::new());
+                core_probe.close_portal();
+                if !paths.is_empty() {
+                    core_probe.send_dropped_files_direct(paths);
+                }
+            }
+            NativeProbeEvent::NotFiles | NativeProbeEvent::Leave => {
+                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                core_probe.hide_native_probe();
+                let mut g = core_probe.state.write().unwrap();
+                g.drag_armed = false;
+                g.last_overlay_clickable = false;
+            }
+        });
+        *self.native_probe.write().unwrap() = Some(probe_handle);
+
+        // Drag-edge background watcher
+        let core_drag = self.clone();
+        let drag_handle = win32_native::start_drag_edge_watcher(move |ev| match ev {
+            DragEdgeEvent::Arm => core_drag.arm_drag_probe(),
+            DragEdgeEvent::Leave => core_drag.disarm_drag_probe(),
+            DragEdgeEvent::End => {
+                core_drag.hide_native_probe();
+                core_drag.disarm_drag_probe();
+                let should_close = {
+                    let g = core_drag.state.read().unwrap();
+                    g.overlay_mode == OverlayMode::Portal && g.portal_opened_by_drag
+                };
+                if should_close {
+                    core_drag.close_portal();
+                }
+            }
+        });
+        *self.drag_watcher.write().unwrap() = Some(drag_handle);
+
+        // Clipboard watcher (passive sync)
+        if let Some(txt) = win32_native::read_clipboard_text() {
+            if !txt.is_empty() {
+                self.state.write().unwrap().last_observed_clip_hash = sha256_hex(txt.as_bytes());
+            }
+        }
+        let core_clip = self.clone();
+        let clip_handle = win32_native::start_clipboard_watcher(move |_seq| {
+            let c = core_clip.clone();
+            tauri::async_runtime::spawn(async move {
+                c.handle_local_clipboard_change().await;
+            });
+        });
+        *self.clip_watcher.write().unwrap() = Some(clip_handle);
+
+        // BLE proximity service
+        self.start_ble_if_enabled();
+
+        // Schedule initial idle working-set trim 3s after boot
+        self.schedule_idle_trim();
+    }
+
+    pub fn shutdown(&self) {
+        if let Some(h) = self.drag_watcher.write().unwrap().take() {
+            h.stop();
+        }
+        if let Some(p) = self.native_probe.write().unwrap().take() {
+            p.stop();
+        }
+        if let Some(h) = self.clip_watcher.write().unwrap().take() {
+            h.stop();
+        }
+        if let Some(b) = self.ble_service.write().unwrap().take() {
+            b.stop();
+        }
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(ov) = app.get_webview_window("overlay") {
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    win32_native::remove_overlay_noactivate_subclass(hwnd);
+                }
+            }
+            let _ = app.global_shortcut().unregister_all();
+        }
+    }
+
+    fn setup_tray(self: &Arc<Self>, app: &tauri::AppHandle) {
+        let dark = self.state.read().unwrap().is_dark_theme;
+        let rgba = render_tray_rgba(32, true, dark);
+        let icon = TauriImage::new_owned(rgba, 32, 32);
+        let menu = self.build_tray_menu(app);
+
+        let core_click = self.clone();
+        let core_menu = self.clone();
+        let mut builder = TrayIconBuilder::with_id("vela-tray")
+            .icon(icon)
+            .tooltip("Vela")
+            .show_menu_on_left_click(false)
+            .on_tray_icon_event(move |_tray, ev| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = ev
+                {
+                    core_click.toggle_popover();
+                }
+            })
+            .on_menu_event(move |app, ev| {
+                match ev.id().as_ref() {
+                    "open_portal" => core_menu.open_portal(false),
+                    "open_popover" => core_menu.show_popover(),
+                    "scan_nearby" => core_menu.refresh_discovery(),
+                    "auto_clip" => {
+                        let cur = core_menu.state.read().unwrap().auto_clipboard_sync;
+                        core_menu.set_auto_clipboard_sync(!cur);
+                    }
+                    "auto_open" => {
+                        let cur = core_menu.state.read().unwrap().auto_open_received;
+                        core_menu.set_auto_open_received(!cur);
+                    }
+                    "sort_cat" => {
+                        let cur = core_menu.state.read().unwrap().sort_by_category;
+                        core_menu.set_sort_by_category(!cur);
+                    }
+                    "ble_prox" => {
+                        let cur = core_menu.state.read().unwrap().ble_proximity_enabled;
+                        core_menu.set_ble_proximity_enabled(!cur);
+                    }
+                    "start_login" => {
+                        let cur = core_menu.state.read().unwrap().start_on_login;
+                        core_menu.set_start_on_login(!cur);
+                    }
+                    "open_drop" => {
+                        let _ = win32_native::open_path(&core_menu.config.drop_dir.to_string_lossy());
+                    }
+                    "quit" => {
+                        core_menu.shutdown();
+                        app.exit(0);
+                    }
+                    _ => {}
+                }
+            });
+
+        if let Ok(m) = menu {
+            builder = builder.menu(&m);
+        }
+        if let Ok(tray) = builder.build(app) {
+            *self.tray_icon.write().unwrap() = Some(tray);
+        }
+    }
+
+    fn build_tray_menu(&self, app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+        let (status_label, auto_clip, auto_open, sort_cat, ble_en, start_login) = {
+            let g = self.state.read().unwrap();
+            let paired_online = g
+                .enriched_devices
+                .iter()
+                .filter(|d| {
+                    d.device.paired.unwrap_or(false)
+                        && d.device.online
+                        && d.device.device_id != self.config.device_id
+                })
+                .count();
+            let nearby_unpaired = g
+                .enriched_devices
+                .iter()
+                .filter(|d| {
+                    !d.device.paired.unwrap_or(false)
+                        && d.device.online
+                        && d.device.device_id != self.config.device_id
+                })
+                .count();
+            let lbl = if paired_online > 0 {
+                format!("LAN Ready · {paired_online} paired online")
+            } else if nearby_unpaired > 0 {
+                format!("LAN Discovery · {nearby_unpaired} nearby (unpaired)")
+            } else {
+                "LAN Discovery Active · Waiting for devices".to_string()
+            };
+            (
+                lbl,
+                g.auto_clipboard_sync,
+                g.auto_open_received,
+                g.sort_by_category,
+                g.ble_proximity_enabled,
+                g.start_on_login,
+            )
+        };
+
+        let status = MenuItem::with_id(app, "status", status_label, false, None::<&str>)?;
+        let sep1 = PredefinedMenuItem::separator(app)?;
+        let open_portal = MenuItem::with_id(app, "open_portal", "Open Top Portal (Ctrl+Shift+B)", true, None::<&str>)?;
+        let open_popover = MenuItem::with_id(app, "open_popover", "Vela Panel & Pairing", true, None::<&str>)?;
+        let scan = MenuItem::with_id(app, "scan_nearby", "Scan Nearby Devices", true, None::<&str>)?;
+        let sep2 = PredefinedMenuItem::separator(app)?;
+        let c_clip = CheckMenuItem::with_id(app, "auto_clip", "Auto Clipboard Sync", true, auto_clip, None::<&str>)?;
+        let c_open = CheckMenuItem::with_id(app, "auto_open", "Auto-Open Saved Folder", true, auto_open, None::<&str>)?;
+        let c_sort = CheckMenuItem::with_id(app, "sort_cat", "Auto-Sort by File Category", true, sort_cat, None::<&str>)?;
+        let c_ble = CheckMenuItem::with_id(app, "ble_prox", "BLE Proximity", true, ble_en, None::<&str>)?;
+        let c_login = CheckMenuItem::with_id(app, "start_login", "Start on Windows Login", true, start_login, None::<&str>)?;
+        let open_drop = MenuItem::with_id(app, "open_drop", "Open Downloads Folder", true, None::<&str>)?;
+        let sep3 = PredefinedMenuItem::separator(app)?;
+        let quit = MenuItem::with_id(app, "quit", "Quit Vela", true, None::<&str>)?;
+
+        Menu::with_items(
+            app,
+            &[
+                &status,
+                &sep1,
+                &open_portal,
+                &open_popover,
+                &scan,
+                &sep2,
+                &c_clip,
+                &c_open,
+                &c_sort,
+                &c_ble,
+                &c_login,
+                &open_drop,
+                &sep3,
+                &quit,
+            ],
+        )
+    }
+
+    pub fn update_tray(&self) {
+        let Some(app) = self.app_handle.read().unwrap().clone() else {
+            return;
+        };
+        let Some(tray) = self.tray_icon.read().unwrap().clone() else {
+            return;
+        };
+        if let Ok(menu) = self.build_tray_menu(&app) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let (connected, dark) = {
+            let g = self.state.read().unwrap();
+            let paired_online = g.enriched_devices.iter().any(|d| {
+                d.device.paired.unwrap_or(false)
+                    && d.device.online
+                    && d.device.device_id != self.config.device_id
+            });
+            (paired_online || g.discovery_active, g.is_dark_theme)
+        };
+        let rgba = render_tray_rgba(32, connected, dark);
+        let _ = tray.set_icon(Some(TauriImage::new_owned(rgba, 32, 32)));
+    }
+
+    pub fn get_snapshot(&self) -> DesktopStateSnapshot {
+        self.state.read().unwrap().build_snapshot()
+    }
+
+    pub fn broadcast_state(&self) {
+        let (snap, is_idle) = {
+            let g = self.state.read().unwrap();
+            (g.build_snapshot(), !g.has_visible_overlay_content())
+        };
+        if !is_idle {
+            self.cancel_idle_teardown();
+        }
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            let _ = app.emit("vela:state", &snap);
+        }
+        if is_idle {
+            self.schedule_idle_trim();
+        }
+    }
+
+    fn cancel_idle_teardown(&self) {
+        self.idle_teardown_armed.store(false, Ordering::SeqCst);
+        self.idle_trim_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn schedule_idle_trim(&self) {
+        schedule_idle_teardown(
+            self.idle_trim_gen.clone(),
+            self.idle_teardown_armed.clone(),
+            self.state.clone(),
+            self.app_handle.clone(),
+        );
+    }
+
+    pub fn set_dialog_open(&self, open: bool) {
+        self.state.write().unwrap().dialog_open = open;
+    }
+
+    pub fn is_dialog_open(&self) -> bool {
+        self.state.read().unwrap().dialog_open
+    }
+
+    pub fn find_device(&self, device_id: &str) -> Option<DeviceRecord> {
+        let g = self.state.read().unwrap();
+        g.enriched_devices
+            .iter()
+            .find(|d| d.device.device_id == device_id)
+            .map(|d| d.device.clone())
+    }
+
+    fn merge_raw_devices(&self) -> Vec<DeviceRecord> {
+        let g = self.state.read().unwrap();
+        let mut by_id: HashMap<String, DeviceRecord> = HashMap::new();
+
+        for p in g.paired_map.values() {
+            by_id.insert(
+                p.device_id.clone(),
+                DeviceRecord {
+                    device_id: p.device_id.clone(),
+                    name: p.name.clone(),
+                    kind: p.kind,
+                    online: false,
+                    paired: Some(true),
+                    always_on: Some(false),
+                    lan_ip: p.lan_ip.clone(),
+                    tailscale_ip: p.tailscale_ip.clone(),
+                    http_port: p.http_port,
+                    https_port: p.https_port,
+                    cert_fingerprint: p.cert_fingerprint.clone(),
+                    guest_mode: Some(false),
+                    guest_expires_in_sec: None,
+                    rtt_ms: None,
+                    last_seen: p.paired_at,
+                    accent_color: p.accent_color.clone(),
+                },
+            );
+        }
+
+        for disc in g.discovered_peers.values() {
+            if disc.device_id == self.config.device_id {
+                continue;
+            }
+            if let Some(existing) = by_id.get_mut(&disc.device_id) {
+                existing.online = true;
+                existing.name = disc.name.clone();
+                if !disc.lan_ip.is_empty() {
+                    existing.lan_ip = disc.lan_ip.clone();
+                }
+                if !disc.tailscale_ip.is_empty() {
+                    existing.tailscale_ip = disc.tailscale_ip.clone();
+                }
+                existing.http_port = disc.http_port;
+                if disc.https_port.is_some() {
+                    existing.https_port = disc.https_port;
+                }
+                if disc.cert_fingerprint.is_some() && existing.cert_fingerprint.is_none() {
+                    existing.cert_fingerprint = disc.cert_fingerprint.clone();
+                }
+                existing.guest_mode = disc.guest_mode;
+                existing.guest_expires_in_sec = disc.guest_expires_in_sec;
+                existing.last_seen = disc.last_seen;
+            } else {
+                let mut d = disc.clone();
+                d.paired = Some(false);
+                by_id.insert(d.device_id.clone(), d);
+            }
+        }
+
+        let mut list: Vec<DeviceRecord> = by_id.into_values().collect();
+        list.sort_by(|a, b| {
+            let ap = a.paired.unwrap_or(false);
+            let bp = b.paired.unwrap_or(false);
+            bp.cmp(&ap)
+                .then_with(|| b.online.cmp(&a.online))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        list
+    }
+
+    pub fn recompute_devices(&self) {
+        let raw = self.merge_raw_devices();
+        let enriched = self.prober.enrich_cached(raw, &self.config.device_id);
+        {
+            let mut g = self.state.write().unwrap();
+            let (live_lan, live_ts) = detect_local_ips();
+            if !live_lan.is_empty() {
+                g.self_device.lan_ip = live_lan;
+            }
+            if !live_ts.is_empty() {
+                g.self_device.tailscale_ip = live_ts;
+            }
+            g.enriched_devices = enriched;
+            let active_valid = g
+                .active_target_id
+                .as_ref()
+                .map(|id| g.paired_map.contains_key(id))
+                .unwrap_or(false);
+            if !active_valid {
+                g.active_target_id = g
+                    .enriched_devices
+                    .iter()
+                    .find(|d| d.device.paired.unwrap_or(false) && d.device.online)
+                    .or_else(|| {
+                        g.enriched_devices
+                            .iter()
+                            .find(|d| d.device.paired.unwrap_or(false))
+                    })
+                    .map(|d| d.device.device_id.clone());
+            }
+        }
+        self.update_tray();
+        self.broadcast_state();
+    }
+
+    pub async fn refresh_probes(&self) {
+        let raw = self.merge_raw_devices();
+        let enriched = self
+            .prober
+            .probe_devices(raw, &self.config.device_id)
+            .await;
+
+        // Smooth TLS cert upgrade for any online paired peer missing cert_fingerprint
+        let need_upgrade: Vec<(String, String, u16, String)> = {
+            let g = self.state.read().unwrap();
+            enriched
+                .iter()
+                .filter(|d| d.device.paired.unwrap_or(false) && d.device.online)
+                .filter_map(|d| {
+                    let p = g.paired_map.get(&d.device.device_id)?;
+                    if p.cert_fingerprint
+                        .as_deref()
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false)
+                    {
+                        return None;
+                    }
+                    let host = if d.route == PeerRoute::Lan && !d.device.lan_ip.is_empty() {
+                        d.device.lan_ip.clone()
+                    } else {
+                        d.device.tailscale_ip.clone()
+                    };
+                    if host.is_empty() {
+                        return None;
+                    }
+                    Some((
+                        p.device_id.clone(),
+                        host,
+                        d.device.http_port,
+                        p.shared_secret.clone(),
+                    ))
+                })
+                .collect()
+        };
+
+        for (id, host, port, secret) in need_upgrade {
+            if let Some(cert) =
+                fetch_auth_cert(&host, port, &self.config.device_id, &secret, 1800).await
+            {
+                let fp = normalize_cert_fingerprint(Some(&cert.cert_fingerprint));
+                if !fp.is_empty() && cert.https_port > 0 {
+                    let mut g = self.state.write().unwrap();
+                    if let Some(p) = g.paired_map.get_mut(&id) {
+                        p.https_port = Some(cert.https_port);
+                        p.cert_fingerprint = Some(fp);
+                        let list: Vec<_> = g.paired_map.values().cloned().collect();
+                        save_paired_devices(&self.config.paired_path, &list);
+                    }
+                }
+            }
+        }
+
+        {
+            let mut g = self.state.write().unwrap();
+            g.enriched_devices = enriched;
+        }
+        self.update_tray();
+        self.broadcast_state();
+    }
+
+    pub fn refresh_discovery(self: &Arc<Self>) {
+        self.prober.clear_cache();
+        if let Some(ref disc) = *self.discovery.read().unwrap() {
+            disc.scan_now();
+        }
+        let c = self.clone();
+        tauri::async_runtime::spawn(async move {
+            c.refresh_probes().await;
+        });
+    }
+
+    // ==================== OVERLAY & POPOVER WINDOW LIFECYCLE ====================
+
+    pub fn get_cached_drag_paths(&self) -> Vec<String> {
+        self.state.read().unwrap().cached_drag_paths.clone()
+    }
+
+    pub fn set_cached_drag_paths(&self, paths: Vec<String>) {
+        self.state.write().unwrap().cached_drag_paths = paths;
+    }
+
+    pub fn hide_native_probe(&self) {
+        if let Some(ref p) = *self.native_probe.read().unwrap() {
+            p.hide();
+        }
+    }
+
+    /// 800ms dedupe guard preventing double-sends across native probe Drop, WebView2 Drop, and JS `vela_send_files`.
+    pub fn claim_drop_send(&self, paths: &[String]) -> bool {
+        let now = now_ms();
+        let mut g = self.state.write().unwrap();
+        if let Some((ts, ref prev)) = g.last_drop_dedupe {
+            if now.saturating_sub(ts) < 800 && prev.as_slice() == paths {
+                return false;
+            }
+        }
+        g.last_drop_dedupe = Some((now, paths.to_vec()));
+        true
+    }
+
+    fn is_drop_unclaimed(&self, paths: &[String]) -> bool {
+        let now = now_ms();
+        let g = self.state.read().unwrap();
+        if let Some((ts, ref prev)) = g.last_drop_dedupe {
+            if now.saturating_sub(ts) < 800 && prev.as_slice() == paths {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn send_dropped_files_direct(self: &Arc<Self>, paths: Vec<String>) {
+        let valid: Vec<String> = paths
+            .into_iter()
+            .filter(|p| !p.is_empty() && Path::new(p).exists())
+            .collect();
+        if valid.is_empty() || !self.claim_drop_send(&valid) {
+            return;
+        }
+        let target = {
+            let g = self.state.read().unwrap();
+            let active_id = g.active_target_id.clone();
+            active_id
+                .and_then(|id| {
+                    g.enriched_devices
+                        .iter()
+                        .find(|d| d.device.device_id == id && d.device.paired.unwrap_or(false))
+                        .map(|d| d.device.clone())
+                })
+                .or_else(|| {
+                    g.enriched_devices
+                        .iter()
+                        .find(|d| d.device.paired.unwrap_or(false) && d.device.online)
+                        .or_else(|| {
+                            g.enriched_devices
+                                .iter()
+                                .find(|d| d.device.paired.unwrap_or(false))
+                        })
+                        .map(|d| d.device.clone())
+                })
+        };
+        if let Some(t) = target {
+            let sender = self.sender.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = sender.send_batch(&t, &valid).await;
+            });
+        }
+    }
+
+    /// Lazily spawns the Overlay WebView2 window ONLY when needed (0 WebView2 processes at idle!).
+    /// Returns `(window, was_cold_created)`.
+    fn ensure_overlay_window(&self) -> Option<(WebviewWindow, bool)> {
+        self.cancel_idle_teardown();
+        let app = self.app_handle.read().unwrap().clone()?;
+        if let Some(existing) = app.get_webview_window("overlay") {
+            return Some((existing, false));
+        }
+
+        let mon = win32_native::primary_monitor_bounds();
+        let scale = (mon.scale_factor_x100.max(100) as f64) / 100.0;
+        let logical_x = mon.x as f64 / scale;
+        let logical_y = mon.y as f64 / scale;
+        let logical_w = (mon.width as f64 / scale).max(320.0);
+
+        let win = WebviewWindowBuilder::new(
+            &app,
+            "overlay",
+            WebviewUrl::App("index.html#overlay".into()),
+        )
+        .title("Vela Overlay")
+        .inner_size(logical_w, OVERLAY_HEIGHT as f64)
+        .position(logical_x, logical_y)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .visible(false)
+        .focused(false)
+        .build()
+        .ok()?;
+
+        if let Some(hwnd) = window_hwnd(&win) {
+            win32_native::install_overlay_noactivate_subclass(hwnd);
+        }
+
+        // Authoritative Rust-side WindowEvent::DragDrop handler (zero JS listener race!)
+        if let Some(core_arc) = app.try_state::<Arc<VelaCore>>().map(|s| s.inner().clone()) {
+            win.on_window_event(move |ev| {
+                if let tauri::WindowEvent::DragDrop(dde) = ev {
+                    match dde {
+                        tauri::DragDropEvent::Enter { paths, .. } => {
+                            let str_paths: Vec<String> = paths
+                                .iter()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if !str_paths.is_empty() {
+                                core_arc.set_cached_drag_paths(str_paths);
+                                core_arc.hide_native_probe();
+                                let already_portal = core_arc.state.read().unwrap().overlay_mode
+                                    == OverlayMode::Portal;
+                                if !already_portal {
+                                    core_arc.open_portal(true);
+                                }
+                            }
+                        }
+                        tauri::DragDropEvent::Drop { paths, .. } => {
+                            core_arc.hide_native_probe();
+                            let mut str_paths: Vec<String> = paths
+                                .iter()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if str_paths.is_empty() {
+                                str_paths = core_arc.get_cached_drag_paths();
+                            }
+                            if !str_paths.is_empty() {
+                                core_arc.set_cached_drag_paths(str_paths.clone());
+                                let c_fb = core_arc.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(450)).await;
+                                    if c_fb.is_drop_unclaimed(&str_paths) {
+                                        c_fb.send_dropped_files_direct(str_paths);
+                                        c_fb.close_portal();
+                                    }
+                                });
+                            }
+                        }
+                        tauri::DragDropEvent::Leave => {
+                            let is_portal = core_arc.state.read().unwrap().overlay_mode
+                                == OverlayMode::Portal;
+                            if !is_portal {
+                                core_arc.set_cached_drag_paths(Vec::new());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+
+        // Emit catch-up state pulses after cold spawn so React never misses initial transition
+        let st_pulse = self.state.clone();
+        let app_pulse = self.app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            for delay_ms in [120u64, 350u64] {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if let Some(a) = app_pulse.read().unwrap().as_ref() {
+                    if a.get_webview_window("overlay").is_some() {
+                        let snap = st_pulse.read().unwrap().build_snapshot();
+                        let _ = a.emit("vela:state", &snap);
+                    }
+                }
+            }
+        });
+
+        Some((win, true))
+    }
+
+    pub fn open_portal(&self, from_drag: bool) {
+        self.arm_gen.fetch_add(1, Ordering::SeqCst);
+        self.cancel_idle_teardown();
+        {
+            let mut g = self.state.write().unwrap();
+            g.drag_armed = false;
+            g.portal_opened_by_drag = from_drag;
+            g.overlay_mode = OverlayMode::Portal;
+            g.last_overlay_clickable = true;
+        }
+        if let Some((ov, _)) = self.ensure_overlay_window() {
+            let mon = win32_native::primary_monitor_bounds();
+            let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
+            let _ = ov.set_ignore_cursor_events(false);
+            if let Some(hwnd) = window_hwnd(&ov) {
+                win32_native::show_overlay_noactivate(
+                    hwnd,
+                    mon.x,
+                    mon.y,
+                    mon.width,
+                    scaled_h,
+                    false,
+                    false,
+                );
+            }
+        }
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if !self.escape_registered.swap(true, Ordering::SeqCst) {
+                let _ = app.global_shortcut().register("Escape");
+            }
+        }
+        self.broadcast_state();
+    }
+
+    pub fn close_portal(&self) {
+        self.arm_gen.fetch_add(1, Ordering::SeqCst);
+        self.hide_native_probe();
+        if self.escape_registered.swap(false, Ordering::SeqCst) {
+            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+                let _ = app.global_shortcut().unregister("Escape");
+            }
+        }
+        {
+            let mut g = self.state.write().unwrap();
+            g.drag_armed = false;
+            g.portal_opened_by_drag = false;
+            g.cached_drag_paths.clear();
+            if g.overlay_mode == OverlayMode::Portal {
+                g.overlay_mode =
+                    if g.active_incoming.is_some() || g.active_incoming_batch.is_some() {
+                        OverlayMode::Capsule
+                    } else {
+                        OverlayMode::Idle
+                    };
+            }
+            g.last_overlay_clickable = false;
+        }
+        self.sync_overlay_window();
+        self.broadcast_state();
+    }
+
+    pub fn arm_drag_probe(&self) {
+        let already_portal = self.state.read().unwrap().overlay_mode == OverlayMode::Portal;
+        if already_portal {
+            return;
+        }
+        let my_gen = self.arm_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut g = self.state.write().unwrap();
+            g.drag_armed = true;
+            g.last_overlay_clickable = true;
+        }
+
+        // Show native 0ms Win32 IDropTarget probe HWND ONLY (0 WebView2 spawned on non-file drags!)
+        let mon = win32_native::primary_monitor_bounds();
+        let probe_w = (mon.width as f64 * 0.70).round() as i32;
+        let probe_x = mon.x + (mon.width as f64 * 0.15).round() as i32;
+        let probe_h = scaled_px(PROBE_HEIGHT, mon);
+        if let Some(ref probe) = *self.native_probe.read().unwrap() {
+            probe.show(probe_x, mon.y, probe_w, probe_h);
+        }
+
+        // Safety auto-disarm after 1500ms if no FileEnter arrives
+        let state = self.state.clone();
+        let app_slot = self.app_handle.clone();
+        let arm_gen = self.arm_gen.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if arm_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let should_disarm = {
+                let g = state.read().unwrap();
+                g.drag_armed && g.overlay_mode != OverlayMode::Portal
+            };
+            if should_disarm {
+                {
+                    let mut g = state.write().unwrap();
+                    g.drag_armed = false;
+                    g.last_overlay_clickable = false;
+                }
+                if let Some(app) = app_slot.read().unwrap().as_ref() {
+                    if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
+                        core_arc.hide_native_probe();
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn disarm_drag_probe(&self) {
+        self.arm_gen.fetch_add(1, Ordering::SeqCst);
+        self.hide_native_probe();
+        let was_armed = {
+            let mut g = self.state.write().unwrap();
+            let w = g.drag_armed;
+            g.drag_armed = false;
+            g.last_overlay_clickable = false;
+            w
+        };
+        if was_armed {
+            self.sync_overlay_window();
+        }
+    }
+
+    pub fn confirm_file_drag(&self) {
+        self.open_portal(true);
+    }
+
+    pub fn notify_portal_drop(&self) {
+        self.state.write().unwrap().portal_opened_by_drag = false;
+    }
+
+    pub fn set_overlay_ignore_mouse(&self, ignore: bool) {
+        let (override_click, needs_hit) = {
+            let g = self.state.read().unwrap();
+            (
+                g.overlay_mode == OverlayMode::Portal || g.drag_armed,
+                g.needs_interactive_hit_test(),
+            )
+        };
+        if override_click {
+            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+                if let Some(ov) = app.get_webview_window("overlay") {
+                    if let Some(hwnd) = window_hwnd(&ov) {
+                        win32_native::configure_overlay_window_styles(hwnd, false, true);
+                    }
+                }
+            }
+            return;
+        }
+        if needs_hit {
+            self.poll_cursor_hit_test();
+            return;
+        }
+        self.state.write().unwrap().last_overlay_clickable = !ignore;
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(ov) = app.get_webview_window("overlay") {
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    win32_native::configure_overlay_window_styles(hwnd, ignore, true);
+                }
+            }
+        }
+    }
+
+    pub fn set_interactive_rects(&self, rects: Vec<InteractiveRect>) {
+        let needs_hit = {
+            let mut g = self.state.write().unwrap();
+            g.interactive_rects = rects;
+            g.needs_interactive_hit_test()
+        };
+        if needs_hit {
+            self.poll_cursor_hit_test();
+        }
+        self.hit_test_wake.notify_one();
+    }
+
+    pub fn sync_overlay_window(&self) {
+        let (mode, drag_armed, has_content, needs_hit, last_clickable) = {
+            let g = self.state.read().unwrap();
+            (
+                g.overlay_mode,
+                g.drag_armed,
+                g.has_visible_overlay_content(),
+                g.needs_interactive_hit_test(),
+                g.last_overlay_clickable,
+            )
+        };
+
+        if mode == OverlayMode::Portal {
+            if let Some((ov, _)) = self.ensure_overlay_window() {
+                let mon = win32_native::primary_monitor_bounds();
+                let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
+                let _ = ov.set_ignore_cursor_events(false);
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    win32_native::show_overlay_noactivate(
+                        hwnd,
+                        mon.x,
+                        mon.y,
+                        mon.width,
+                        scaled_h,
+                        false,
+                        false,
+                    );
+                }
+            }
+            return;
+        }
+
+        if drag_armed {
+            // Native 0ms IDropTarget probe handles armed edge without spawning WebView2
+            return;
+        }
+
+        if has_content {
+            if let Some((ov, _)) = self.ensure_overlay_window() {
+                let mon = win32_native::primary_monitor_bounds();
+                let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
+                let keep_clickable = last_clickable && mode != OverlayMode::Portal;
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    win32_native::show_overlay_noactivate(
+                        hwnd,
+                        mon.x,
+                        mon.y,
+                        mon.width,
+                        scaled_h,
+                        false,
+                        !keep_clickable,
+                    );
+                }
+                if needs_hit {
+                    self.poll_cursor_hit_test();
+                    self.hit_test_wake.notify_one();
+                }
+            }
+        } else {
+            self.state.write().unwrap().interactive_rects.clear();
+            self.state.write().unwrap().last_overlay_clickable = false;
+            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+                if let Some(ov) = app.get_webview_window("overlay") {
+                    let _ = ov.set_ignore_cursor_events(true);
+                    if let Some(hwnd) = window_hwnd(&ov) {
+                        win32_native::hide_overlay_click_through(hwnd);
+                    }
+                    let _ = ov.hide();
+                }
+            }
+            self.schedule_idle_trim();
+        }
+    }
+
+    fn poll_cursor_hit_test(&self) {
+        let Some(cursor) = win32_native::get_cursor_pos() else {
+            return;
+        };
+        let mon = win32_native::primary_monitor_bounds();
+        let scale = (mon.scale_factor_x100.max(100) as f64) / 100.0;
+        let cx = (cursor.x - mon.x) as f64 / scale;
+        let cy = (cursor.y - mon.y) as f64 / scale;
+        let logical_w = mon.width as f64 / scale;
+
+        let (inside, prev_click, prev_over, has_incoming_card, closing) = {
+            let g = self.state.read().unwrap();
+            if g.overlay_mode == OverlayMode::Portal || g.drag_armed {
+                return;
+            }
+            let mut rects: Vec<InteractiveRect> = g
+                .interactive_rects
+                .iter()
+                .copied()
+                .filter(|r| r.width >= 20.0 && r.height >= 16.0)
+                .collect();
+            if rects.is_empty() {
+                rects.push(InteractiveRect {
+                    x: (logical_w / 2.0 - 210.0).round(),
+                    y: 68.0,
+                    width: 420.0,
+                    height: 180.0,
+                });
+            }
+            if g.pending_pair
+                .as_ref()
+                .map(|p| p.request.direction == "incoming")
+                .unwrap_or(false)
+                || g.pending_guest.is_some()
+            {
+                rects.push(InteractiveRect {
+                    x: (logical_w / 2.0 - 176.0).round(),
+                    y: 74.0,
+                    width: 352.0,
+                    height: 156.0,
+                });
+            }
+            if !g.incoming_closing
+                && (g
+                    .active_incoming
+                    .as_ref()
+                    .map(|i| i.status != "receiving")
+                    .unwrap_or(false)
+                    || g.active_incoming_batch
+                        .as_ref()
+                        .map(|b| b.status != "receiving")
+                        .unwrap_or(false))
+            {
+                rects.push(InteractiveRect {
+                    x: (logical_w / 2.0 - 180.0).round(),
+                    y: 78.0,
+                    width: 360.0,
+                    height: 84.0,
+                });
+            }
+
+            let pad = 14.0;
+            let hit = rects.iter().any(|r| {
+                cx >= r.x - pad
+                    && cx <= r.x + r.width + pad
+                    && cy >= r.y - pad
+                    && cy <= r.y + r.height + pad
+            });
+            (
+                hit,
+                g.last_overlay_clickable,
+                g.cursor_over_card,
+                g.active_incoming.is_some() || g.active_incoming_batch.is_some(),
+                g.incoming_closing,
+            )
+        };
+
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(ov) = app.get_webview_window("overlay") {
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    let live_ct = win32_native::is_overlay_click_through(hwnd);
+                    if inside != prev_click || live_ct != !inside {
+                        self.state.write().unwrap().last_overlay_clickable = inside;
+                        let _ = ov.set_ignore_cursor_events(!inside);
+                        win32_native::set_overlay_interactive_hover(hwnd, inside);
+                    }
+                }
+            }
+        } else if inside != prev_click {
+            self.state.write().unwrap().last_overlay_clickable = inside;
+        }
+
+        let over_card = has_incoming_card && !closing && inside;
+        if over_card != prev_over {
+            self.state.write().unwrap().cursor_over_card = over_card;
+            if over_card {
+                // Pause auto-dismiss while hovering
+                self.dismiss_gen.fetch_add(1, Ordering::SeqCst);
+            } else {
+                self.schedule_incoming_auto_dismiss();
+            }
+            self.broadcast_state();
+        }
+    }
+
+    pub fn toggle_popover(self: &Arc<Self>) {
+        let Some(app) = self.app_handle.read().unwrap().clone() else {
+            return;
+        };
+        if app.get_webview_window("popover").is_some() {
+            self.destroy_popover();
+        } else {
+            self.show_popover();
+        }
+    }
+
+    /// Lazily creates the Popover WebView2 window on tray click (ZERO idle RAM at startup!).
+    pub fn show_popover(self: &Arc<Self>) {
+        let Some(app) = self.app_handle.read().unwrap().clone() else {
+            return;
+        };
+        self.cancel_idle_teardown();
+        if let Some(existing) = app.get_webview_window("popover") {
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            self.broadcast_state();
+            return;
+        }
+
+        let wa = win32_native::primary_work_area();
+        let scale = (wa.scale_factor_x100.max(100) as f64) / 100.0;
+        let x = ((wa.x + wa.width) as f64 / scale - POPOVER_WIDTH - 14.0).max(8.0);
+        let y = ((wa.y + wa.height) as f64 / scale - POPOVER_HEIGHT - 12.0).max(8.0);
+
+        let builder = WebviewWindowBuilder::new(
+            &app,
+            "popover",
+            WebviewUrl::App("index.html#popover".into()),
+        )
+        .title("Vela")
+        .inner_size(POPOVER_WIDTH, POPOVER_HEIGHT)
+        .position(x, y)
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .visible(true)
+        .focused(true);
+
+        if let Ok(win) = builder.build() {
+            let core_blur = self.clone();
+            win.on_window_event(move |ev| {
+                if let tauri::WindowEvent::Focused(false) = ev {
+                    if !core_blur.is_dialog_open() {
+                        core_blur.destroy_popover();
+                    }
+                }
+            });
+            self.broadcast_state();
+        }
+    }
+
+    /// Destroys the Popover WebView2 window completely so idle RAM stays <= 55 MB!
+    pub fn destroy_popover(&self) {
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(win) = app.get_webview_window("popover") {
+                let _ = win.destroy();
+            }
+        }
+        self.schedule_idle_trim();
+    }
+
+    // ==================== INCOMING DISMISS / CANCEL ====================
+
+    fn schedule_incoming_auto_dismiss(&self) {
+        let target: Option<(String, u64)> = {
+            let g = self.state.read().unwrap();
+            if let Some(ref b) = g.active_incoming_batch {
+                if b.status == "complete" || b.status == "cancelled" || b.status == "error" {
+                    let dur = if b.status == "cancelled" { 2000 } else { 4500 };
+                    Some((b.batch_id.clone(), dur))
+                } else {
+                    None
+                }
+            } else if let Some(ref inc) = g.active_incoming {
+                if inc.status == "complete" || inc.status == "error" {
+                    let dur = if inc.status == "error" {
+                        5000
+                    } else if g.auto_open_received {
+                        2400
+                    } else {
+                        4000
+                    };
+                    Some((inc.transfer_id.clone(), dur))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        let Some((tid, dur)) = target else {
+            return;
+        };
+        let my_gen = self.dismiss_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut g = self.state.write().unwrap();
+            g.incoming_auto_dismiss_ms = dur;
+            g.incoming_closing = false;
+            if g.cursor_over_card {
+                return;
+            }
+        }
+        let state = self.state.clone();
+        let app_slot = self.app_handle.clone();
+        let dismiss_gen = self.dismiss_gen.clone();
+        let idle_gen = self.idle_trim_gen.clone();
+        let idle_armed = self.idle_teardown_armed.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(dur)).await;
+            if dismiss_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let should_close = {
+                let mut g = state.write().unwrap();
+                let active_id = g
+                    .active_incoming_batch
+                    .as_ref()
+                    .map(|b| b.batch_id.clone())
+                    .or_else(|| g.active_incoming.as_ref().map(|i| i.transfer_id.clone()));
+                if active_id.as_deref() == Some(tid.as_str())
+                    && !g.cursor_over_card
+                    && !g.incoming_closing
+                {
+                    g.incoming_closing = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !should_close {
+                return;
+            }
+            if let Some(app) = app_slot.read().unwrap().as_ref() {
+                let snap = state.read().unwrap().build_snapshot();
+                let _ = app.emit("vela:state", &snap);
+            }
+            tokio::time::sleep(Duration::from_millis(560)).await;
+            let hide = {
+                let mut g = state.write().unwrap();
+                if g.active_incoming_batch
+                    .as_ref()
+                    .map(|b| b.batch_id == tid)
+                    .unwrap_or(false)
+                {
+                    g.active_incoming_batch = None;
+                }
+                if g.active_incoming
+                    .as_ref()
+                    .map(|i| i.transfer_id == tid)
+                    .unwrap_or(false)
+                {
+                    g.active_incoming = None;
+                }
+                g.incoming_closing = false;
+                g.cursor_over_card = false;
+                if g.overlay_mode == OverlayMode::Capsule
+                    && g.active_incoming.is_none()
+                    && g.active_incoming_batch.is_none()
+                {
+                    g.overlay_mode = OverlayMode::Idle;
+                }
+                !g.has_visible_overlay_content()
+            };
+            if let Some(app) = app_slot.read().unwrap().as_ref() {
+                let snap = state.read().unwrap().build_snapshot();
+                let _ = app.emit("vela:state", &snap);
+                if hide {
+                    if let Some(ov) = app.get_webview_window("overlay") {
+                        if let Some(hwnd) = window_hwnd(&ov) {
+                            win32_native::hide_overlay_click_through(hwnd);
+                        }
+                        let _ = ov.hide();
+                    }
+                }
+            }
+            if hide {
+                schedule_idle_teardown(idle_gen, idle_armed, state, app_slot);
+            }
+        });
+    }
+
+    pub fn begin_incoming_close(&self, target_id: Option<&str>) {
+        let active_single_receiving = {
+            let g = self.state.read().unwrap();
+            if g.active_incoming_batch.is_none() {
+                g.active_incoming
+                    .as_ref()
+                    .filter(|i| i.status == "receiving")
+                    .map(|i| i.transfer_id.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(tid) = active_single_receiving {
+            if target_id.map(|t| t == tid).unwrap_or(true) {
+                let _ = self.cancel_incoming_single(&tid, true);
+                return;
+            }
+        }
+        self.dismiss_gen.fetch_add(1, Ordering::SeqCst);
+        let active_id = {
+            let mut g = self.state.write().unwrap();
+            let id = g
+                .active_incoming_batch
+                .as_ref()
+                .map(|b| b.batch_id.clone())
+                .or_else(|| g.active_incoming.as_ref().map(|i| i.transfer_id.clone()));
+            if let Some(ref aid) = id {
+                if target_id.map(|t| t != aid).unwrap_or(false) {
+                    return;
+                }
+                g.incoming_closing = true;
+                g.cursor_over_card = false;
+            }
+            id
+        };
+        if let Some(aid) = active_id {
+            self.broadcast_state();
+            let state = self.state.clone();
+            let app_slot = self.app_handle.clone();
+            let idle_gen = self.idle_trim_gen.clone();
+            let idle_armed = self.idle_teardown_armed.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(560)).await;
+                let hide = {
+                    let mut g = state.write().unwrap();
+                    if g.active_incoming_batch
+                        .as_ref()
+                        .map(|b| b.batch_id == aid)
+                        .unwrap_or(false)
+                    {
+                        g.active_incoming_batch = None;
+                    }
+                    if g.active_incoming
+                        .as_ref()
+                        .map(|i| i.transfer_id == aid)
+                        .unwrap_or(false)
+                    {
+                        g.active_incoming = None;
+                    }
+                    g.incoming_closing = false;
+                    if g.overlay_mode == OverlayMode::Capsule
+                        && g.active_incoming.is_none()
+                        && g.active_incoming_batch.is_none()
+                    {
+                        g.overlay_mode = OverlayMode::Idle;
+                    }
+                    !g.has_visible_overlay_content()
+                };
+                if let Some(app) = app_slot.read().unwrap().as_ref() {
+                    let snap = state.read().unwrap().build_snapshot();
+                    let _ = app.emit("vela:state", &snap);
+                    if hide {
+                        if let Some(ov) = app.get_webview_window("overlay") {
+                            if let Some(hwnd) = window_hwnd(&ov) {
+                                win32_native::hide_overlay_click_through(hwnd);
+                            }
+                            let _ = ov.hide();
+                        }
+                    }
+                }
+                if hide {
+                    schedule_idle_teardown(idle_gen, idle_armed, state, app_slot);
+                }
+            });
+        }
+    }
+
+    pub fn dismiss_capsule(&self, target_id: Option<&str>) {
+        self.dismiss_gen.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut g = self.state.write().unwrap();
+            if let Some(tid) = target_id {
+                if g.active_incoming
+                    .as_ref()
+                    .map(|i| i.transfer_id == tid)
+                    .unwrap_or(false)
+                {
+                    g.active_incoming = None;
+                }
+                if g.active_incoming_batch
+                    .as_ref()
+                    .map(|b| b.batch_id == tid)
+                    .unwrap_or(false)
+                {
+                    g.active_incoming_batch = None;
+                }
+            } else {
+                g.active_incoming = None;
+                g.active_incoming_batch = None;
+            }
+            g.incoming_closing = false;
+            g.cursor_over_card = false;
+            if g.overlay_mode == OverlayMode::Capsule
+                && g.active_incoming.is_none()
+                && g.active_incoming_batch.is_none()
+            {
+                g.overlay_mode = OverlayMode::Idle;
+            }
+        }
+        self.sync_overlay_window();
+        self.broadcast_state();
+    }
+
+    pub fn skip_incoming_batch_item(
+        &self,
+        batch_id: &str,
+        transfer_id: &str,
+        notify_peer: bool,
+    ) -> OkResult {
+        self.receiver.mark_transfer_skipped(transfer_id);
+        let peer_id = {
+            let mut g = self.state.write().unwrap();
+            if let Some(ref mut b) = g.active_incoming_batch {
+                if b.batch_id == batch_id {
+                    for it in &mut b.items {
+                        if it.transfer_id == transfer_id {
+                            it.status = BatchItemStatus::Skipped;
+                        }
+                    }
+                    b.skipped_count = Some(
+                        b.items
+                            .iter()
+                            .filter(|i| i.status == BatchItemStatus::Skipped)
+                            .count(),
+                    );
+                    Some(b.from_id.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if notify_peer {
+            if let Some(pid) = peer_id {
+                if let Some(target) = self.find_device(&pid) {
+                    let sender = self.sender.clone();
+                    let payload = BatchCancelPayload {
+                        batch_id: Some(batch_id.to_string()),
+                        from_id: self.config.device_id.clone(),
+                        scope: Some("item".to_string()),
+                        transfer_id: Some(transfer_id.to_string()),
+                        reason: Some("receiver_skipped".to_string()),
+                    };
+                    tauri::async_runtime::spawn(async move {
+                        let _ = sender.send_batch_cancel_to_peer(&target, &payload).await;
+                    });
+                }
+            }
+        }
+        self.broadcast_state();
+        OkResult { ok: true, error: None }
+    }
+
+    pub fn cancel_incoming_batch(&self, batch_id: &str, notify_peer: bool) -> OkResult {
+        self.receiver.mark_batch_cancelled(batch_id);
+        let peer_id = {
+            let mut g = self.state.write().unwrap();
+            if let Some(ref mut b) = g.active_incoming_batch {
+                if b.batch_id == batch_id {
+                    b.status = "cancelled".to_string();
+                    b.completed_at = Some(now_ms());
+                    for it in &mut b.items {
+                        if matches!(it.status, BatchItemStatus::Queued | BatchItemStatus::Receiving) {
+                            it.status = BatchItemStatus::Cancelled;
+                        }
+                    }
+                    Some(b.from_id.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if notify_peer {
+            if let Some(pid) = peer_id {
+                if let Some(target) = self.find_device(&pid) {
+                    let sender = self.sender.clone();
+                    let payload = BatchCancelPayload {
+                        batch_id: Some(batch_id.to_string()),
+                        from_id: self.config.device_id.clone(),
+                        scope: Some("all".to_string()),
+                        transfer_id: None,
+                        reason: Some("receiver_cancelled".to_string()),
+                    };
+                    tauri::async_runtime::spawn(async move {
+                        let _ = sender.send_batch_cancel_to_peer(&target, &payload).await;
+                    });
+                }
+            }
+        }
+        self.schedule_incoming_auto_dismiss();
+        self.broadcast_state();
+        OkResult { ok: true, error: None }
+    }
+
+    pub fn cancel_incoming_single(&self, transfer_id: &str, notify_peer: bool) -> OkResult {
+        self.receiver.mark_transfer_aborted(transfer_id);
+        let peer_id = {
+            let mut g = self.state.write().unwrap();
+            if let Some(ref mut inc) = g.active_incoming {
+                if inc.transfer_id == transfer_id {
+                    let pid = inc.from_id.clone();
+                    inc.status = "error".to_string();
+                    inc.error = Some("Cancelled".to_string());
+                    inc.completed_at = Some(now_ms());
+                    Some(pid)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if notify_peer {
+            if let Some(pid) = peer_id {
+                if let Some(target) = self.find_device(&pid) {
+                    let sender = self.sender.clone();
+                    let payload = BatchCancelPayload {
+                        batch_id: None,
+                        from_id: self.config.device_id.clone(),
+                        scope: Some("all".to_string()),
+                        transfer_id: Some(transfer_id.to_string()),
+                        reason: Some("receiver_cancelled".to_string()),
+                    };
+                    tauri::async_runtime::spawn(async move {
+                        let _ = sender.send_batch_cancel_to_peer(&target, &payload).await;
+                    });
+                }
+            }
+        }
+        self.dismiss_capsule(Some(transfer_id));
+        OkResult { ok: true, error: None }
+    }
+
+    // ==================== PAIRING & GUEST & WEB DROP ====================
+
+    pub async fn request_pair(&self, device_id: &str) -> RequestPairResult {
+        let Some(target) = self.find_device(device_id) else {
+            return RequestPairResult {
+                ok: false,
+                code: None,
+                error: Some("Device not found".to_string()),
+            };
+        };
+        let code = format!("{:06}", rand::thread_rng().gen_range(100_000..1_000_000));
+        let mut sec_bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut sec_bytes);
+        let secret = hex::encode(sec_bytes);
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let (live_lan, live_ts) = detect_local_ips();
+        let lan_ip = if !live_lan.is_empty() {
+            live_lan
+        } else {
+            self.config.lan_ip.clone()
+        };
+        let ts_ip = if !live_ts.is_empty() {
+            live_ts
+        } else {
+            self.config.tailscale_ip.clone()
+        };
+
+        let payload = PairRequestPayload {
+            request_id: request_id.clone(),
+            from_id: self.config.device_id.clone(),
+            from_name: self.config.name.clone(),
+            from_kind: DeviceKind::Pc,
+            from_lan_ip: lan_ip,
+            from_tailscale_ip: ts_ip,
+            from_http_port: self.config.http_port,
+            from_https_port: Some(self.config.https_port),
+            https_port: Some(self.config.https_port),
+            cert_fingerprint: Some(self.tls_identity.cert_fingerprint.clone()),
+            accent_color: self.config.accent_color.clone(),
+            code: code.clone(),
+            secret: secret.clone(),
+        };
+
+        match self
+            .sender
+            .post_json_to_peer(&target, paths::PAIR_REQUEST, &payload, 5000, false)
+            .await
+        {
+            Ok((200..=299, resp_text)) => {
+                let mut peer_https = target.https_port;
+                let mut peer_fp = target.cert_fingerprint.clone();
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&resp_text) {
+                    if let Some(hp) = v.get("httpsPort").and_then(|x| x.as_u64()) {
+                        if hp > 0 {
+                            peer_https = Some(hp as u16);
+                        }
+                    }
+                    if let Some(fp) = v.get("certFingerprint").and_then(|x| x.as_str()) {
+                        let norm = normalize_cert_fingerprint(Some(fp));
+                        if !norm.is_empty() {
+                            peer_fp = Some(norm);
+                        }
+                    }
+                }
+                self.state.write().unwrap().pending_pair = Some(PendingPairEntry {
+                    request: PendingPairRequest {
+                        request_id,
+                        direction: "outgoing".to_string(),
+                        peer_id: target.device_id.clone(),
+                        peer_name: target.name.clone(),
+                        peer_kind: target.kind,
+                        peer_lan_ip: target.lan_ip.clone(),
+                        peer_tailscale_ip: target.tailscale_ip.clone(),
+                        peer_http_port: target.http_port,
+                        peer_https_port: peer_https,
+                        peer_cert_fingerprint: peer_fp,
+                        accent_color: target.accent_color.clone(),
+                        code: code.clone(),
+                        created_at: now_ms(),
+                    },
+                    secret,
+                    remote_ip: if !target.lan_ip.is_empty() {
+                        target.lan_ip
+                    } else {
+                        target.tailscale_ip
+                    },
+                    remote_is_ts: false,
+                });
+                self.broadcast_state();
+                RequestPairResult {
+                    ok: true,
+                    code: Some(code),
+                    error: None,
+                }
+            }
+            Ok((st, _)) => RequestPairResult {
+                ok: false,
+                code: None,
+                error: Some(format!("Peer rejected pairing (HTTP {st})")),
+            },
+            Err(e) => RequestPairResult {
+                ok: false,
+                code: None,
+                error: Some(e),
+            },
+        }
+    }
+
+    pub async fn pair_by_ip(&self, raw_address: &str) -> PairByIpResult {
+        let clean = raw_address
+            .trim()
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if clean.is_empty() {
+            return PairByIpResult {
+                ok: false,
+                code: None,
+                peer_name: None,
+                already_paired: None,
+                message: None,
+                error: Some("Enter an IP address (e.g. 192.168.0.100 or 100.x.x.x)".to_string()),
+            };
+        }
+        let (host, explicit_port): (String, Option<u16>) = if let Some((h, p)) = clean.rsplit_once(':') {
+            (h.to_string(), p.parse::<u16>().ok())
+        } else {
+            (clean.to_string(), None)
+        };
+        let ports_to_try: Vec<u16> = match explicit_port {
+            Some(p) => vec![p],
+            None => vec![ports::ANDROID, ports::DESKTOP],
+        };
+
+        let mut probed: Option<(u16, crate::prober::HealthResponse)> = None;
+        for port in ports_to_try {
+            if let Some(h) = fetch_health(&host, port, 3000).await {
+                if h.ok == Some(true) && h.device_id.is_some() {
+                    probed = Some((port, h));
+                    break;
+                }
+            }
+        }
+        let Some((http_port, health)) = probed else {
+            return PairByIpResult {
+                ok: false,
+                code: None,
+                peer_name: None,
+                already_paired: None,
+                message: None,
+                error: Some(format!("Could not reach Vela at {host}")),
+            };
+        };
+
+        let dev_id = health.device_id.unwrap_or_default();
+        if dev_id == self.config.device_id {
+            return PairByIpResult {
+                ok: false,
+                code: None,
+                peer_name: None,
+                already_paired: None,
+                message: None,
+                error: Some("That address belongs to this PC".to_string()),
+            };
+        }
+        let dev_name = health.name.unwrap_or_else(|| dev_id.clone());
+        let is_ts = is_tailscale_ip(&host);
+        let lan_ip = health
+            .lan_ip
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| if is_ts { String::new() } else { host.clone() });
+        let ts_ip = health
+            .tailscale_ip
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| if is_ts { host.clone() } else { String::new() });
+        let fp = normalize_cert_fingerprint(health.cert_fingerprint.as_deref());
+
+        let already = {
+            let mut g = self.state.write().unwrap();
+            if let Some(existing) = g.paired_map.get_mut(&dev_id) {
+                if !lan_ip.is_empty() {
+                    existing.lan_ip = lan_ip.clone();
+                }
+                if !ts_ip.is_empty() {
+                    existing.tailscale_ip = ts_ip.clone();
+                }
+                existing.http_port = http_port;
+                if health.https_port.is_some() {
+                    existing.https_port = health.https_port;
+                }
+                if !fp.is_empty() {
+                    existing.cert_fingerprint = Some(fp.clone());
+                }
+                let list: Vec<_> = g.paired_map.values().cloned().collect();
+                save_paired_devices(&self.config.paired_path, &list);
+                true
+            } else {
+                g.discovered_peers.insert(
+                    dev_id.clone(),
+                    DeviceRecord {
+                        device_id: dev_id.clone(),
+                        name: dev_name.clone(),
+                        kind: if http_port == ports::ANDROID {
+                            DeviceKind::Phone
+                        } else {
+                            DeviceKind::Pc
+                        },
+                        online: true,
+                        paired: Some(false),
+                        always_on: Some(false),
+                        lan_ip,
+                        tailscale_ip: ts_ip,
+                        http_port,
+                        https_port: health.https_port,
+                        cert_fingerprint: if fp.is_empty() { None } else { Some(fp) },
+                        guest_mode: health.guest_mode,
+                        guest_expires_in_sec: health.guest_expires_in_sec,
+                        rtt_ms: None,
+                        last_seen: now_ms(),
+                        accent_color: "#0A59F7".to_string(),
+                    },
+                );
+                false
+            }
+        };
+
+        self.recompute_devices();
+        if already {
+            return PairByIpResult {
+                ok: true,
+                code: None,
+                peer_name: Some(dev_name.clone()),
+                already_paired: Some(true),
+                message: Some(format!("Updated route to {dev_name}")),
+                error: None,
+            };
+        }
+
+        let req_res = self.request_pair(&dev_id).await;
+        PairByIpResult {
+            ok: req_res.ok,
+            code: req_res.code,
+            peer_name: Some(dev_name),
+            already_paired: Some(false),
+            message: None,
+            error: req_res.error,
+        }
+    }
+
+    pub async fn respond_pair(&self, request_id: &str, accepted: bool) -> OkResult {
+        let entry = {
+            let mut g = self.state.write().unwrap();
+            let matches = g
+                .pending_pair
+                .as_ref()
+                .map(|p| p.request.request_id == request_id)
+                .unwrap_or(false);
+            if matches {
+                g.pending_pair.take()
+            } else {
+                None
+            }
+        };
+        let Some(entry) = entry else {
+            return OkResult {
+                ok: false,
+                error: Some("No matching pairing request".to_string()),
+            };
+        };
+
+        let (live_lan, live_ts) = detect_local_ips();
+        let payload = PairRespondPayload {
+            request_id: request_id.to_string(),
+            from_id: self.config.device_id.clone(),
+            from_name: self.config.name.clone(),
+            from_kind: DeviceKind::Pc,
+            from_lan_ip: if !live_lan.is_empty() {
+                live_lan
+            } else {
+                self.config.lan_ip.clone()
+            },
+            from_tailscale_ip: if !live_ts.is_empty() {
+                live_ts
+            } else {
+                self.config.tailscale_ip.clone()
+            },
+            from_http_port: self.config.http_port,
+            from_https_port: Some(self.config.https_port),
+            https_port: Some(self.config.https_port),
+            cert_fingerprint: Some(self.tls_identity.cert_fingerprint.clone()),
+            accent_color: self.config.accent_color.clone(),
+            accepted,
+        };
+
+        let body = Bytes::from(serde_json::to_vec(&payload).unwrap_or_default());
+        let headers = vec![("content-type".to_string(), "application/json".to_string())];
+        let hosts = [
+            entry.request.peer_lan_ip.clone(),
+            entry.request.peer_tailscale_ip.clone(),
+            entry.remote_ip.clone(),
+        ];
+        for h in hosts {
+            if h.is_empty() {
+                continue;
+            }
+            if send_http_request(
+                &h,
+                entry.request.peer_http_port,
+                Method::POST,
+                paths::PAIR_RESPOND,
+                &headers,
+                body.clone(),
+                None,
+                4000,
+            )
+            .await
+            .is_ok()
+            {
+                break;
+            }
+        }
+
+        if accepted {
+            let rec = PairedDeviceRecord {
+                device_id: entry.request.peer_id.clone(),
+                name: entry.request.peer_name.clone(),
+                kind: entry.request.peer_kind,
+                shared_secret: entry.secret,
+                lan_ip: entry.request.peer_lan_ip,
+                tailscale_ip: entry.request.peer_tailscale_ip,
+                http_port: entry.request.peer_http_port,
+                https_port: entry.request.peer_https_port,
+                cert_fingerprint: entry.request.peer_cert_fingerprint,
+                accent_color: entry.request.accent_color,
+                paired_at: now_ms(),
+            };
+            {
+                let mut g = self.state.write().unwrap();
+                g.paired_map.insert(rec.device_id.clone(), rec.clone());
+                g.active_target_id = Some(rec.device_id.clone());
+                let list: Vec<_> = g.paired_map.values().cloned().collect();
+                save_paired_devices(&self.config.paired_path, &list);
+                save_user_preference(
+                    &self.config.config_path,
+                    StoredConfig {
+                        active_target_id: Some(rec.device_id),
+                        ..Default::default()
+                    },
+                );
+            }
+            self.recompute_devices();
+        } else {
+            self.sync_overlay_window();
+            self.broadcast_state();
+        }
+        OkResult { ok: true, error: None }
+    }
+
+    pub async fn unpair_device(&self, device_id: &str) -> OkResult {
+        if let Some(target) = self.find_device(device_id) {
+            let _ = self
+                .sender
+                .post_json_to_peer(
+                    &target,
+                    paths::PAIR_UNPAIR,
+                    &serde_json::json!({ "fromId": self.config.device_id }),
+                    2000,
+                    false,
+                )
+                .await;
+        }
+        {
+            let mut g = self.state.write().unwrap();
+            g.paired_map.remove(device_id);
+            if g.active_target_id.as_deref() == Some(device_id) {
+                g.active_target_id = g.paired_map.keys().next().cloned();
+            }
+            let list: Vec<_> = g.paired_map.values().cloned().collect();
+            save_paired_devices(&self.config.paired_path, &list);
+        }
+        self.recompute_devices();
+        OkResult { ok: true, error: None }
+    }
+
+    pub fn set_active_target(&self, device_id: &str) {
+        let updated = {
+            let mut g = self.state.write().unwrap();
+            if g.paired_map.contains_key(device_id) {
+                g.active_target_id = Some(device_id.to_string());
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            save_user_preference(
+                &self.config.config_path,
+                StoredConfig {
+                    active_target_id: Some(device_id.to_string()),
+                    ..Default::default()
+                },
+            );
+            self.broadcast_state();
+        }
+    }
+
+    pub fn set_auto_clipboard_sync(&self, enabled: bool) -> bool {
+        {
+            let mut g = self.state.write().unwrap();
+            g.auto_clipboard_sync = enabled;
+            if enabled {
+                if let Some(txt) = win32_native::read_clipboard_text() {
+                    if !txt.is_empty() {
+                        g.last_observed_clip_hash = sha256_hex(txt.as_bytes());
+                    }
+                }
+            }
+        }
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                auto_clipboard_sync: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.update_tray();
+        self.broadcast_state();
+        enabled
+    }
+
+    pub fn set_auto_open_received(&self, enabled: bool) -> bool {
+        self.state.write().unwrap().auto_open_received = enabled;
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                auto_open_received: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.update_tray();
+        self.broadcast_state();
+        enabled
+    }
+
+    pub fn set_sort_by_category(&self, enabled: bool) -> bool {
+        self.state.write().unwrap().sort_by_category = enabled;
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                sort_by_category: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.update_tray();
+        self.broadcast_state();
+        enabled
+    }
+
+    pub fn set_ble_proximity_enabled(&self, enabled: bool) -> bool {
+        {
+            let mut g = self.state.write().unwrap();
+            g.ble_proximity_enabled = enabled;
+            if !enabled {
+                g.ble_status = BleProximityStatus::Disabled;
+                g.ble_status_detail = Some("disabled_by_user".to_string());
+                g.proximity_locked_device_id = None;
+            }
+        }
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                ble_proximity_enabled: Some(enabled),
+                ..Default::default()
+            },
+        );
+        if enabled {
+            self.start_ble_if_enabled();
+        } else if let Some(b) = self.ble_service.write().unwrap().take() {
+            b.stop();
+        }
+        self.update_tray();
+        self.broadcast_state();
+        enabled
+    }
+
+    pub fn set_start_on_login(&self, enabled: bool) -> bool {
+        self.state.write().unwrap().start_on_login = enabled;
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                start_on_login: Some(enabled),
+                ..Default::default()
+            },
+        );
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = win32_native::set_start_on_login(enabled, &exe.to_string_lossy());
+        }
+        self.update_tray();
+        self.broadcast_state();
+        enabled
+    }
+
+    pub fn web_drop_snapshot(&self) -> WebDropSessionSnapshot {
+        let (live_lan, _) = detect_local_ips();
+        let host = if !live_lan.is_empty() {
+            live_lan
+        } else if !self.config.lan_ip.is_empty() {
+            self.config.lan_ip.clone()
+        } else {
+            "127.0.0.1".to_string()
+        };
+        self.web_drop.get_snapshot(&host, self.config.http_port)
+    }
+
+    pub fn start_web_drop(&self) -> WebDropSessionSnapshot {
+        self.web_drop.start(WEB_DROP_DURATION_MS);
+        self.web_drop_snapshot()
+    }
+
+    pub fn stop_web_drop(&self) -> WebDropSessionSnapshot {
+        self.web_drop.stop();
+        self.web_drop_snapshot()
+    }
+
+    pub fn set_guest_mode(&self, enabled: bool) -> GuestModeResult {
+        let gen = self.guest_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let expires_at = if enabled {
+            Some(now_ms() + GUEST_MODE_DURATION_MS)
+        } else {
+            None
+        };
+        {
+            let mut g = self.state.write().unwrap();
+            g.guest_mode_expires_at = expires_at;
+            g.self_device.guest_mode = Some(enabled);
+            g.self_device.guest_expires_in_sec = if enabled {
+                Some(GUEST_MODE_DURATION_MS / 1000)
+            } else {
+                None
+            };
+        }
+        if enabled {
+            let st = self.state.clone();
+            let app_slot = self.app_handle.clone();
+            let _ = gen;
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(GUEST_MODE_DURATION_MS)).await;
+                let changed = {
+                    let mut g = st.write().unwrap();
+                    if g.guest_mode_expires_at.map(|e| now_ms() >= e).unwrap_or(false) {
+                        g.guest_mode_expires_at = None;
+                        g.self_device.guest_mode = Some(false);
+                        g.self_device.guest_expires_in_sec = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    if let Some(app) = app_slot.read().unwrap().as_ref() {
+                        let snap = st.read().unwrap().build_snapshot();
+                        let _ = app.emit("vela:state", &snap);
+                    }
+                }
+            });
+        }
+        self.broadcast_state();
+        GuestModeResult {
+            active: enabled,
+            expires_at,
+        }
+    }
+
+    pub fn resolve_pending_guest(&self, accepted: bool, request_id: Option<&str>) -> bool {
+        let entry = {
+            let mut g = self.state.write().unwrap();
+            let matches = g
+                .pending_guest
+                .as_ref()
+                .map(|p| request_id.map(|r| p.request.request_id == r).unwrap_or(true))
+                .unwrap_or(false);
+            if matches {
+                g.pending_guest.take()
+            } else {
+                None
+            }
+        };
+        let Some(mut entry) = entry else {
+            return false;
+        };
+        if let Some(tx) = entry.responder.take() {
+            let _ = tx.send(accepted);
+        }
+        self.sync_overlay_window();
+        self.broadcast_state();
+        true
+    }
+
+    fn probe_ble_beacon_peer(
+        self: &Arc<Self>,
+        device_id_hash: String,
+        lan_ip: String,
+        http_port: u16,
+        open_popover_if_unpaired: bool,
+    ) {
+        if lan_ip.is_empty() || lan_ip == "0.0.0.0" || http_port == 0 {
+            return;
+        }
+        let now = now_ms();
+        if !open_popover_if_unpaired {
+            let mut times = self.ble_probe_times.write().unwrap();
+            if let Some(&last) = times.get(&device_id_hash) {
+                if now.saturating_sub(last) < 8_000 {
+                    return;
+                }
+            }
+            times.insert(device_id_hash.clone(), now);
+        }
+
+        let core = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let Some(health) = fetch_health(&lan_ip, http_port, 2500).await else {
+                return;
+            };
+            if health.ok != Some(true) {
+                return;
+            }
+            let Some(dev_id) = health.device_id.filter(|s| !s.is_empty()) else {
+                return;
+            };
+            if dev_id == core.config.device_id {
+                return;
+            }
+            let dev_name = health
+                .name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| dev_id.clone());
+            let clean_lan = health
+                .lan_ip
+                .filter(|s| !s.is_empty() && s != "0.0.0.0")
+                .unwrap_or_else(|| lan_ip.clone());
+            let clean_ts = health.tailscale_ip.unwrap_or_default();
+            let fp = normalize_cert_fingerprint(health.cert_fingerprint.as_deref());
+            let kind = if http_port == ports::ANDROID {
+                DeviceKind::Phone
+            } else {
+                DeviceKind::Pc
+            };
+
+            let should_open_popover = {
+                let mut g = core.state.write().unwrap();
+                let is_paired = g.paired_map.contains_key(&dev_id);
+                g.discovered_peers.insert(
+                    dev_id.clone(),
+                    DeviceRecord {
+                        device_id: dev_id.clone(),
+                        name: dev_name.chars().take(48).collect(),
+                        kind,
+                        online: true,
+                        paired: Some(is_paired),
+                        always_on: Some(false),
+                        lan_ip: clean_lan,
+                        tailscale_ip: clean_ts,
+                        http_port,
+                        https_port: health.https_port,
+                        cert_fingerprint: if fp.is_empty() { None } else { Some(fp) },
+                        guest_mode: health.guest_mode,
+                        guest_expires_in_sec: health.guest_expires_in_sec,
+                        rtt_ms: None,
+                        last_seen: now_ms(),
+                        accent_color: "#0A59F7".to_string(),
+                    },
+                );
+                if open_popover_if_unpaired && !is_paired {
+                    g.proximity_locked_device_id = Some(dev_id.clone());
+                    g.pending_pair.is_none()
+                } else {
+                    false
+                }
+            };
+
+            core.recompute_devices();
+            if should_open_popover {
+                core.show_popover();
+            }
+        });
+    }
+
+    fn start_ble_if_enabled(&self) {
+        if !self.state.read().unwrap().ble_proximity_enabled {
+            return;
+        }
+        let st = self.state.clone();
+        let app_slot = self.app_handle.clone();
+        let svc = BleService::new(self.config.device_id.clone(), move |ev| match ev {
+            BleEvent::Status { status, detail } => {
+                {
+                    let mut g = st.write().unwrap();
+                    g.ble_status = status;
+                    g.ble_status_detail = Some(detail);
+                }
+                if let Some(app) = app_slot.read().unwrap().as_ref() {
+                    let snap = st.read().unwrap().build_snapshot();
+                    let _ = app.emit("vela:state", &snap);
+                }
+            }
+            BleEvent::ProximityLocked {
+                device_id_hash,
+                beacon,
+                ..
+            } => {
+                let matched_id = {
+                    let mut g = st.write().unwrap();
+                    let id = g
+                        .paired_map
+                        .keys()
+                        .find(|id| compute_device_id_hash_hex(id) == device_id_hash)
+                        .cloned();
+                    if let Some(ref mid) = id {
+                        g.proximity_locked_device_id = Some(mid.clone());
+                        g.active_target_id = Some(mid.clone());
+                    }
+                    id
+                };
+                if matched_id.is_some() {
+                    if let Some(app) = app_slot.read().unwrap().as_ref() {
+                        let snap = st.read().unwrap().build_snapshot();
+                        let _ = app.emit("vela:state", &snap);
+                    }
+                } else if beacon.has_valid_lan_ipv4
+                    && !beacon.lan_ip.is_empty()
+                    && beacon.lan_ip != "0.0.0.0"
+                    && beacon.http_port > 0
+                {
+                    if let Some(app) = app_slot.read().unwrap().as_ref() {
+                        if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
+                            core_arc.inner().probe_ble_beacon_peer(
+                                device_id_hash,
+                                beacon.lan_ip,
+                                beacon.http_port,
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+            BleEvent::Seen { beacon, .. } => {
+                if beacon.has_valid_lan_ipv4
+                    && !beacon.lan_ip.is_empty()
+                    && beacon.lan_ip != "0.0.0.0"
+                    && beacon.http_port > 0
+                {
+                    if let Some(app) = app_slot.read().unwrap().as_ref() {
+                        if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
+                            core_arc.inner().probe_ble_beacon_peer(
+                                beacon.device_id_hash,
+                                beacon.lan_ip,
+                                beacon.http_port,
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+        let (lan_ip, has_paired) = {
+            let g = self.state.read().unwrap();
+            (
+                if g.self_device.lan_ip.is_empty() {
+                    None
+                } else {
+                    Some(g.self_device.lan_ip.clone())
+                },
+                !g.paired_map.is_empty(),
+            )
+        };
+        svc.start(EncodeBleBeaconOptions {
+            device_id: self.config.device_id.clone(),
+            is_pc: true,
+            has_paired_peers: has_paired,
+            lan_ip,
+            http_port: self.config.http_port,
+            tx_power: None,
+            nonce: None,
+        });
+        *self.ble_service.write().unwrap() = Some(svc);
+    }
+
+    async fn handle_local_clipboard_change(&self) {
+        let enabled = self.state.read().unwrap().auto_clipboard_sync;
+        if !enabled {
+            return;
+        }
+        let targets: Vec<DeviceRecord> = {
+            let g = self.state.read().unwrap();
+            g.enriched_devices
+                .iter()
+                .filter(|d| d.device.paired.unwrap_or(false) && d.device.online)
+                .map(|d| d.device.clone())
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+
+        // Check text first
+        if let Some(text) = win32_native::read_clipboard_text() {
+            if !text.trim().is_empty() && text.len() <= 512 * 1024 {
+                let hash = sha256_hex(text.as_bytes());
+                let should_send = {
+                    let mut g = self.state.write().unwrap();
+                    let recently_received = g.last_incoming_clip_hash == hash
+                        && now_ms().saturating_sub(g.last_incoming_clip_at) < 4000;
+                    if g.last_observed_clip_hash == hash || recently_received {
+                        false
+                    } else {
+                        g.last_observed_clip_hash = hash;
+                        true
+                    }
+                };
+                if should_send {
+                    for t in &targets {
+                        let _ = self.sender.send_clipboard(t, &text, true).await;
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Check image PNG
+        if let Some(png) = win32_native::read_clipboard_image_png() {
+            if !png.is_empty() && png.len() <= MAX_CLIPBOARD_IMAGE_BYTES {
+                let hash = sha256_hex(&png);
+                let should_send = {
+                    let mut g = self.state.write().unwrap();
+                    let recently_received = g.last_incoming_clip_img_hash == hash
+                        && now_ms().saturating_sub(g.last_incoming_clip_img_at) < 4000;
+                    if g.last_observed_clip_img_hash == hash || recently_received {
+                        false
+                    } else {
+                        g.last_observed_clip_img_hash = hash.clone();
+                        true
+                    }
+                };
+                if should_send {
+                    for t in &targets {
+                        let _ = self
+                            .sender
+                            .send_passive_clipboard_image(t, &png, &hash)
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+
+    // ==================== RECEIVER EVENT HANDLER ====================
+
+    async fn handle_receiver_event(&self, ev: ReceiverEvent) {
+        match ev {
+            ReceiverEvent::UploadStart {
+                transfer_id,
+                from_id,
+                from_name,
+                filename,
+                mime,
+                kind,
+                size_bytes,
+                via,
+                batch,
+            } => {
+                let sender_name = from_name.unwrap_or_else(|| {
+                    self.state
+                        .read()
+                        .unwrap()
+                        .paired_map
+                        .get(&from_id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| from_id.clone())
+                });
+                {
+                    let mut g = self.state.write().unwrap();
+                    g.incoming_closing = false;
+                    g.overlay_mode = OverlayMode::Capsule;
+                    if let Some(ref bm) = batch {
+                        if let Some(ref mut b) = g.active_incoming_batch {
+                            if b.batch_id == bm.batch_id {
+                                b.current_index = bm.index;
+                                if let Some(it) = b.items.iter_mut().find(|i| i.transfer_id == transfer_id) {
+                                    it.status = BatchItemStatus::Receiving;
+                                }
+                            }
+                        }
+                    } else {
+                        g.active_incoming = Some(IncomingCapsuleState {
+                            transfer_id,
+                            from_id,
+                            from_name: sender_name,
+                            kind,
+                            filename,
+                            mime,
+                            size_bytes,
+                            received_bytes: 0,
+                            pct: 0,
+                            via,
+                            thumb_base64: None,
+                            saved_path: None,
+                            saved_folder: None,
+                            text_preview: None,
+                            full_text: None,
+                            status: "receiving".to_string(),
+                            error: None,
+                            started_at: now_ms(),
+                            completed_at: None,
+                        });
+                    }
+                }
+                self.sync_overlay_window();
+                self.broadcast_state();
+            }
+            ReceiverEvent::UploadProgress {
+                transfer_id,
+                received_bytes,
+                size_bytes,
+                pct,
+                batch_id,
+            } => {
+                {
+                    let mut g = self.state.write().unwrap();
+                    if let Some(ref bid) = batch_id {
+                        if let Some(ref mut b) = g.active_incoming_batch {
+                            if &b.batch_id == bid {
+                                if let Some(it) = b.items.iter_mut().find(|i| i.transfer_id == transfer_id) {
+                                    it.received_bytes = received_bytes;
+                                    it.pct = pct;
+                                    it.status = BatchItemStatus::Receiving;
+                                }
+                                let sum: u64 = b.items.iter().map(|i| i.received_bytes).sum();
+                                b.received_bytes = sum;
+                                if b.total_bytes > 0 {
+                                    b.pct = ((sum as f64 / b.total_bytes as f64) * 100.0).min(99.0) as u8;
+                                }
+                                let elapsed_s = (now_ms().saturating_sub(b.started_at) as f64 / 1000.0).max(0.05);
+                                b.speed_mbps = (((sum as f64 / (1024.0 * 1024.0)) / elapsed_s) * 10.0).round() / 10.0;
+                            }
+                        }
+                    } else if let Some(ref mut inc) = g.active_incoming {
+                        if inc.transfer_id == transfer_id {
+                            inc.received_bytes = received_bytes;
+                            inc.size_bytes = size_bytes;
+                            inc.pct = pct;
+                        }
+                    }
+                }
+                self.broadcast_state();
+            }
+            ReceiverEvent::UploadComplete {
+                transfer_id,
+                from_id,
+                from_name,
+                filename,
+                mime,
+                kind,
+                size_bytes,
+                saved_path,
+                saved_folder,
+                thumb_base64,
+                via,
+                batch,
+            } => {
+                let sender_name = from_name.unwrap_or_else(|| {
+                    self.state
+                        .read()
+                        .unwrap()
+                        .paired_map
+                        .get(&from_id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| from_id.clone())
+                });
+
+                // Refresh Explorer parent dir
+                if let Some(parent) = Path::new(&saved_path).parent() {
+                    win32_native::refresh_explorer(&parent.to_string_lossy());
+                }
+                // Auto-copy received image to clipboard if single image
+                if batch.is_none() && (kind == TransferKind::Image || is_image_mime(&mime, &filename)) {
+                    let _ = win32_native::write_clipboard_image_file(&saved_path);
+                }
+
+                let (batch_finished, should_auto_open) = {
+                    let mut g = self.state.write().unwrap();
+                    let auto_open = g.auto_open_received;
+                    g.push_history(TransferHistoryItem {
+                        id: transfer_id.clone(),
+                        direction: "in".to_string(),
+                        peer_id: from_id.clone(),
+                        peer_name: sender_name.clone(),
+                        kind,
+                        filename: filename.clone(),
+                        size_bytes,
+                        via,
+                        saved_path: Some(saved_path.clone()),
+                        saved_folder: Some(saved_folder.clone()),
+                        text_preview: None,
+                        thumb_base64: thumb_base64.clone(),
+                        ok: true,
+                        error: None,
+                        timestamp: now_ms(),
+                    });
+
+                    if let Some(ref bm) = batch {
+                        let mut done = false;
+                        if let Some(ref mut b) = g.active_incoming_batch {
+                            if b.batch_id == bm.batch_id {
+                                if let Some(it) = b.items.iter_mut().find(|i| i.transfer_id == transfer_id) {
+                                    it.received_bytes = size_bytes;
+                                    it.pct = 100;
+                                    it.saved_path = Some(saved_path.clone());
+                                    it.saved_folder = Some(saved_folder.clone());
+                                    if thumb_base64.is_some() {
+                                        it.thumb_base64 = thumb_base64;
+                                    }
+                                    it.status = BatchItemStatus::Complete;
+                                }
+                                b.completed_count = b
+                                    .items
+                                    .iter()
+                                    .filter(|i| i.status == BatchItemStatus::Complete)
+                                    .count();
+                                let terminal = b
+                                    .items
+                                    .iter()
+                                    .filter(|i| {
+                                        matches!(
+                                            i.status,
+                                            BatchItemStatus::Complete
+                                                | BatchItemStatus::Skipped
+                                                | BatchItemStatus::Error
+                                                | BatchItemStatus::Cancelled
+                                        )
+                                    })
+                                    .count();
+                                let sum: u64 = b.items.iter().map(|i| i.received_bytes).sum();
+                                b.received_bytes = sum;
+                                if terminal >= b.total_files {
+                                    b.pct = 100;
+                                    b.status = "complete".to_string();
+                                    b.completed_at = Some(now_ms());
+                                    done = true;
+                                }
+                            }
+                        }
+                        (done, auto_open && done)
+                    } else {
+                        g.overlay_mode = OverlayMode::Capsule;
+                        g.active_incoming = Some(IncomingCapsuleState {
+                            transfer_id,
+                            from_id,
+                            from_name: sender_name,
+                            kind,
+                            filename,
+                            mime,
+                            size_bytes,
+                            received_bytes: size_bytes,
+                            pct: 100,
+                            via,
+                            thumb_base64,
+                            saved_path: Some(saved_path.clone()),
+                            saved_folder: Some(saved_folder),
+                            text_preview: None,
+                            full_text: None,
+                            status: "complete".to_string(),
+                            error: None,
+                            started_at: now_ms(),
+                            completed_at: Some(now_ms()),
+                        });
+                        (true, auto_open)
+                    }
+                };
+
+                if should_auto_open {
+                    if let Some(parent) = Path::new(&saved_path).parent() {
+                        let _ = win32_native::open_path(&parent.to_string_lossy());
+                    }
+                }
+                self.sync_overlay_window();
+                if batch_finished {
+                    self.schedule_incoming_auto_dismiss();
+                }
+                self.broadcast_state();
+            }
+            ReceiverEvent::UploadError {
+                transfer_id,
+                error,
+                batch_id,
+            } => {
+                {
+                    let mut g = self.state.write().unwrap();
+                    if let Some(ref bid) = batch_id {
+                        if let Some(ref mut b) = g.active_incoming_batch {
+                            if &b.batch_id == bid {
+                                if let Some(it) = b.items.iter_mut().find(|i| i.transfer_id == transfer_id) {
+                                    it.status = BatchItemStatus::Error;
+                                    it.error = Some(error);
+                                }
+                                b.failed_count += 1;
+                            }
+                        }
+                    } else if let Some(ref mut inc) = g.active_incoming {
+                        if inc.transfer_id == transfer_id {
+                            inc.status = "error".to_string();
+                            inc.error = Some(error);
+                            inc.completed_at = Some(now_ms());
+                        }
+                    }
+                }
+                self.schedule_incoming_auto_dismiss();
+                self.broadcast_state();
+            }
+            ReceiverEvent::BatchAnnounce { payload, via } => {
+                let items: Vec<IncomingBatchItemState> = payload
+                    .items
+                    .into_iter()
+                    .map(|it| IncomingBatchItemState {
+                        index: it.index,
+                        transfer_id: it.transfer_id,
+                        filename: it.filename,
+                        mime: it.mime,
+                        kind: it.kind,
+                        size_bytes: it.size_bytes,
+                        received_bytes: 0,
+                        pct: 0,
+                        thumb_base64: it.thumb_base64,
+                        saved_path: None,
+                        saved_folder: None,
+                        status: BatchItemStatus::Queued,
+                        error: None,
+                    })
+                    .collect();
+                {
+                    let mut g = self.state.write().unwrap();
+                    g.overlay_mode = OverlayMode::Capsule;
+                    g.incoming_closing = false;
+                    g.active_incoming = None;
+                    g.active_incoming_batch = Some(IncomingBatchState {
+                        batch_id: payload.batch_id,
+                        from_id: payload.from_id,
+                        from_name: payload.from_name,
+                        via,
+                        total_files: payload.total_files,
+                        total_bytes: payload.total_bytes,
+                        received_bytes: 0,
+                        pct: 0,
+                        speed_mbps: 0.0,
+                        current_index: 0,
+                        completed_count: 0,
+                        skipped_count: Some(0),
+                        failed_count: 0,
+                        save_dir: self.config.drop_dir.to_string_lossy().into_owned(),
+                        status: "receiving".to_string(),
+                        items,
+                        started_at: now_ms(),
+                        completed_at: None,
+                    });
+                }
+                self.sync_overlay_window();
+                self.broadcast_state();
+            }
+            ReceiverEvent::BatchCancel(payload) => {
+                let handled_out = self.sender.handle_remote_batch_cancel(&payload);
+                if !handled_out {
+                    if payload.scope.as_deref() == Some("item") {
+                        if let (Some(bid), Some(tid)) = (&payload.batch_id, &payload.transfer_id) {
+                            let _ = self.skip_incoming_batch_item(bid, tid, false);
+                        }
+                    } else if let Some(ref bid) = payload.batch_id {
+                        let _ = self.cancel_incoming_batch(bid, false);
+                    } else if let Some(ref tid) = payload.transfer_id {
+                        let _ = self.cancel_incoming_single(tid, false);
+                    }
+                }
+            }
+            ReceiverEvent::PairRequest {
+                payload,
+                remote_ip,
+                remote_is_ts,
+            } => {
+                self.state.write().unwrap().pending_pair = Some(PendingPairEntry {
+                    request: PendingPairRequest {
+                        request_id: payload.request_id,
+                        direction: "incoming".to_string(),
+                        peer_id: payload.from_id,
+                        peer_name: payload.from_name,
+                        peer_kind: payload.from_kind,
+                        peer_lan_ip: payload.from_lan_ip,
+                        peer_tailscale_ip: payload.from_tailscale_ip,
+                        peer_http_port: payload.from_http_port,
+                        peer_https_port: payload.https_port,
+                        peer_cert_fingerprint: payload.cert_fingerprint,
+                        accent_color: payload.accent_color,
+                        code: payload.code,
+                        created_at: now_ms(),
+                    },
+                    secret: payload.secret,
+                    remote_ip,
+                    remote_is_ts,
+                });
+                self.sync_overlay_window();
+                self.broadcast_state();
+            }
+            ReceiverEvent::PairRespond { payload, .. } => {
+                let pending = {
+                    let mut g = self.state.write().unwrap();
+                    if g.pending_pair
+                        .as_ref()
+                        .map(|p| p.request.request_id == payload.request_id)
+                        .unwrap_or(false)
+                    {
+                        g.pending_pair.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(entry) = pending {
+                    if payload.accepted {
+                        let rec = PairedDeviceRecord {
+                            device_id: payload.from_id.clone(),
+                            name: payload.from_name.clone(),
+                            kind: payload.from_kind,
+                            shared_secret: entry.secret,
+                            lan_ip: if !payload.from_lan_ip.is_empty() {
+                                payload.from_lan_ip
+                            } else {
+                                entry.request.peer_lan_ip
+                            },
+                            tailscale_ip: if !payload.from_tailscale_ip.is_empty() {
+                                payload.from_tailscale_ip
+                            } else {
+                                entry.request.peer_tailscale_ip
+                            },
+                            http_port: payload.from_http_port,
+                            https_port: payload.https_port.or(entry.request.peer_https_port),
+                            cert_fingerprint: payload
+                                .cert_fingerprint
+                                .or(entry.request.peer_cert_fingerprint),
+                            accent_color: payload.accent_color,
+                            paired_at: now_ms(),
+                        };
+                        {
+                            let mut g = self.state.write().unwrap();
+                            g.paired_map.insert(rec.device_id.clone(), rec.clone());
+                            g.active_target_id = Some(rec.device_id.clone());
+                            let list: Vec<_> = g.paired_map.values().cloned().collect();
+                            save_paired_devices(&self.config.paired_path, &list);
+                            save_user_preference(
+                                &self.config.config_path,
+                                StoredConfig {
+                                    active_target_id: Some(rec.device_id),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        self.recompute_devices();
+                        return;
+                    }
+                }
+                self.broadcast_state();
+            }
+            ReceiverEvent::PairUnpair(sender_id) => {
+                {
+                    let mut g = self.state.write().unwrap();
+                    g.paired_map.remove(&sender_id);
+                    if g.active_target_id.as_deref() == Some(sender_id.as_str()) {
+                        g.active_target_id = g.paired_map.keys().next().cloned();
+                    }
+                    let list: Vec<_> = g.paired_map.values().cloned().collect();
+                    save_paired_devices(&self.config.paired_path, &list);
+                }
+                self.recompute_devices();
+            }
+            ReceiverEvent::Clipboard {
+                transfer_id,
+                from_id,
+                from_name,
+                text,
+                passive,
+                hash,
+                via,
+            } => {
+                let h = hash.unwrap_or_else(|| sha256_hex(text.as_bytes()));
+                let is_link = extract_single_handoff_url(&text).is_some();
+                {
+                    let mut g = self.state.write().unwrap();
+                    g.last_incoming_clip_hash = h.clone();
+                    g.last_observed_clip_hash = h;
+                    g.last_incoming_clip_at = now_ms();
+                }
+                let _ = win32_native::write_clipboard_text(&text);
+
+                let sender_name = self
+                    .state
+                    .read()
+                    .unwrap()
+                    .paired_map
+                    .get(&from_id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or(from_name);
+                let preview: String = text.trim().chars().take(120).collect();
+
+                if passive && !is_link {
+                    let nid = uuid::Uuid::new_v4().to_string();
+                    self.state.write().unwrap().passive_notice = Some(PassiveNotice {
+                        id: nid.clone(),
+                        text: format!("Clipboard synced from {sender_name}"),
+                    });
+                    self.sync_overlay_window();
+                    self.broadcast_state();
+                    let st = self.state.clone();
+                    let app_slot = self.app_handle.clone();
+                    let idle_gen = self.idle_trim_gen.clone();
+                    let idle_armed = self.idle_teardown_armed.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(2200)).await;
+                        let hide = {
+                            let mut g = st.write().unwrap();
+                            if g.passive_notice.as_ref().map(|n| n.id == nid).unwrap_or(false) {
+                                g.passive_notice = None;
+                            }
+                            !g.has_visible_overlay_content()
+                        };
+                        if let Some(app) = app_slot.read().unwrap().as_ref() {
+                            let snap = st.read().unwrap().build_snapshot();
+                            let _ = app.emit("vela:state", &snap);
+                            if hide {
+                                if let Some(ov) = app.get_webview_window("overlay") {
+                                    if let Some(hwnd) = window_hwnd(&ov) {
+                                        win32_native::hide_overlay_click_through(hwnd);
+                                    }
+                                    let _ = ov.hide();
+                                }
+                            }
+                        }
+                        if hide {
+                            schedule_idle_teardown(idle_gen, idle_armed, st, app_slot);
+                        }
+                    });
+                } else {
+                    {
+                        let mut g = self.state.write().unwrap();
+                        g.overlay_mode = OverlayMode::Capsule;
+                        g.incoming_closing = false;
+                        g.active_incoming = Some(IncomingCapsuleState {
+                            transfer_id: transfer_id.clone(),
+                            from_id: from_id.clone(),
+                            from_name: sender_name.clone(),
+                            kind: TransferKind::Clipboard,
+                            filename: if is_link {
+                                "Link".to_string()
+                            } else {
+                                "Clipboard".to_string()
+                            },
+                            mime: "text/plain".to_string(),
+                            size_bytes: text.len() as u64,
+                            received_bytes: text.len() as u64,
+                            pct: 100,
+                            via,
+                            thumb_base64: None,
+                            saved_path: None,
+                            saved_folder: None,
+                            text_preview: Some(preview.clone()),
+                            full_text: Some(text.clone()),
+                            status: "complete".to_string(),
+                            error: None,
+                            started_at: now_ms(),
+                            completed_at: Some(now_ms()),
+                        });
+                        g.push_history(TransferHistoryItem {
+                            id: transfer_id,
+                            direction: "in".to_string(),
+                            peer_id: from_id,
+                            peer_name: sender_name,
+                            kind: TransferKind::Clipboard,
+                            filename: if is_link {
+                                "Link".to_string()
+                            } else {
+                                "Clipboard".to_string()
+                            },
+                            size_bytes: text.len() as u64,
+                            via,
+                            saved_path: None,
+                            saved_folder: None,
+                            text_preview: Some(preview),
+                            thumb_base64: None,
+                            ok: true,
+                            error: None,
+                            timestamp: now_ms(),
+                        });
+                    }
+                    self.sync_overlay_window();
+                    self.schedule_incoming_auto_dismiss();
+                    self.broadcast_state();
+                }
+            }
+            ReceiverEvent::ClipboardImage {
+                hash,
+                computed_hash,
+                bytes,
+                ..
+            } => {
+                {
+                    let mut g = self.state.write().unwrap();
+                    g.last_incoming_clip_img_hash = hash;
+                    g.last_observed_clip_img_hash = computed_hash;
+                    g.last_incoming_clip_img_at = now_ms();
+                }
+                let _ = win32_native::write_clipboard_image_png(&bytes);
+            }
+            ReceiverEvent::GuestPrompt { request, responder } => {
+                self.state.write().unwrap().pending_guest = Some(PendingGuestEntry {
+                    request,
+                    responder: Some(responder),
+                });
+                self.sync_overlay_window();
+                self.broadcast_state();
+            }
+        }
+    }
+}
+
+fn scaled_px(logical: i32, mon: win32_native::ScreenBounds) -> i32 {
+    let scale = (mon.scale_factor_x100.max(100) as f64) / 100.0;
+    (logical as f64 * scale).round() as i32
+}
+
+#[cfg(windows)]
+fn window_hwnd(win: &WebviewWindow) -> Option<isize> {
+    win.hwnd().ok().map(|h| h.0 as isize)
+}
+
+#[cfg(not(windows))]
+fn window_hwnd(_win: &WebviewWindow) -> Option<isize> {
+    None
+}
+
+/// Cancellable 6-second idle teardown: destroys `overlay` WebView2 cleanly once idle
+/// so ALL `msedgewebview2.exe` child processes (`gpu-process`, `renderer`, `browser`, `utility`)
+/// terminate and total Private Commit drops straight back to ~12 MB!
+fn schedule_idle_teardown(
+    idle_gen: Arc<AtomicU64>,
+    idle_armed: Arc<AtomicBool>,
+    state: SharedState,
+    app_slot: Arc<RwLock<Option<tauri::AppHandle>>>,
+) {
+    let has_overlay = app_slot
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|a| a.get_webview_window("overlay").is_some())
+        .unwrap_or(false);
+    if !has_overlay {
+        // No overlay WebView2 alive -> lightweight working-set trim only if popover also absent
+        let popover_gone = app_slot
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|a| a.get_webview_window("popover").is_none())
+            .unwrap_or(true);
+        if popover_gone {
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                win32_native::trim_process_working_set();
+            });
+        }
+        return;
+    }
+
+    // Do NOT reset an already-running 6s countdown on periodic probe broadcasts!
+    if idle_armed
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let my_gen = idle_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        if idle_gen.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
+        let still_idle = !state.read().unwrap().has_visible_overlay_content();
+        if !still_idle {
+            idle_armed.store(false, Ordering::SeqCst);
+            return;
+        }
+        if let Some(app) = app_slot.read().unwrap().as_ref() {
+            if let Some(ov) = app.get_webview_window("overlay") {
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    win32_native::hide_overlay_click_through(hwnd);
+                    win32_native::remove_overlay_noactivate_subclass(hwnd);
+                }
+                let _ = ov.destroy();
+            }
+        }
+        idle_armed.store(false, Ordering::SeqCst);
+
+        // Trim host working set 1s after WebView2 teardown settles
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if idle_gen.load(Ordering::SeqCst) == my_gen {
+            win32_native::trim_process_working_set();
+        }
+    });
+}

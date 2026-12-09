@@ -1714,12 +1714,13 @@ body,
 }
 
 /* =========================================================
-   v12 CELESTIAL PERIMETER PILL (LEFT-OF-CENTER 26px MINIMIZED CAPSULE)
+   v12 CELESTIAL PERIMETER PILL (CENTERED 26px MINIMIZED CAPSULE)
    ========================================================= */
 .celestial-perimeter-pill {
   position: fixed;
   top: 10px;
-  left: 20%;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 7;
   height: 26px;
   min-width: 78px;
@@ -1744,24 +1745,24 @@ body,
 }
 
 .celestial-perimeter-pill:hover {
-  transform: scale(1.035);
+  transform: translateX(-50%) scale(1.035);
   box-shadow:
     0 12px 30px rgba(0, 0, 0, 0.58),
     0 0 14px rgba(186, 230, 253, 0.24);
 }
 
 .celestial-perimeter-pill:active {
-  transform: scale(0.97);
+  transform: translateX(-50%) scale(0.97);
 }
 
 @keyframes perimeterPillPop {
   from {
     opacity: 0;
-    transform: translateY(-10px) scale(0.84);
+    transform: translate(-50%, -10px) scale(0.84);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate(-50%, 0) scale(1);
   }
 }
 
@@ -2346,6 +2347,18 @@ body,
   border-color: var(--pop-border-strong);
 }
 
+.pop-btn-quiet.is-sm {
+  height: 26px;
+  padding: 0 9.5px;
+  font-size: 11px;
+  gap: 4px;
+}
+
+.pop-btn-quiet:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .pop-micro-btn {
   width: 25px;
   height: 25px;
@@ -2675,6 +2688,13 @@ body,
 
 .pop-dropzone-copy {
   min-width: 0;
+}
+
+.pop-dropzone-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .pop-dropzone-main {
@@ -3073,4 +3093,168 @@ body,
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+/* Zero-Install Offline Web Drop & QR Panel */
+.pop-webdrop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: var(--pop-surface);
+  border: 1px solid var(--pop-border-strong);
+  box-shadow: var(--pop-top-specular);
+}
+
+.pop-webdrop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pop-webdrop-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pop-webdrop-title {
+  font-size: 12px;
+  font-weight: 610;
+  color: var(--pop-text);
+}
+
+.pop-webdrop-timer {
+  font-size: 10.5px;
+  color: var(--pop-accent-bright);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--pop-accent-soft);
+  border: 1px solid var(--pop-accent-border);
+}
+
+.pop-webdrop-sub {
+  font-size: 11px;
+  line-height: 1.42;
+  color: var(--pop-text-muted);
+}
+
+.pop-webdrop-grid {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.pop-webdrop-qr {
+  width: 96px;
+  height: 96px;
+  border-radius: 11px;
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid var(--pop-border-strong);
+  background: #f4faff;
+}
+
+.pop-webdrop-qr svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pop-webdrop-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pop-webdrop-pin-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.pop-webdrop-pin {
+  font-size: 16px;
+  font-weight: 680;
+  letter-spacing: 0.08em;
+  color: var(--pop-text);
+}
+
+.pop-webdrop-url {
+  font-size: 10.5px;
+  color: var(--pop-accent-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pop-webdrop-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.pop-webdrop-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 7px;
+  border-top: 1px solid var(--pop-divider);
+}
+
+.pop-webdrop-file-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4.5px 7px;
+  border-radius: 9px;
+  background: var(--pop-surface-inset);
+  border: 1px solid var(--pop-border);
+}
+
+.pop-webdrop-file-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--pop-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pop-webdrop-file-size {
+  font-size: 10px;
+  color: var(--pop-text-muted);
+  flex-shrink: 0;
+}
+
+.pop-webdrop-rm {
+  width: 19px;
+  height: 19px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--pop-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pop-webdrop-rm:hover {
+  background: var(--pop-danger-bg);
+  color: var(--pop-danger-ink);
+}
+
+.pop-guest-countdown {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pop-accent-bright);
 }

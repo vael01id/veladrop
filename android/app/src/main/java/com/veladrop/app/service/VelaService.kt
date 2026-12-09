@@ -105,6 +105,9 @@ class VelaService : Service() {
         app.wsClient.start()
         app.clipboardSync.start()
         app.bleProximity.startOrRefresh()
+        if (app.config.wifiDirectEnabled) {
+            app.wifiDirectManager.setEnabled(true)
+        }
         registerNetworkChangeCallback()
         serviceScope.launch(Dispatchers.IO) {
             delay(500L)
@@ -441,6 +444,7 @@ class VelaService : Service() {
         networkCallback = null
         connectivityManager = null
         app.bleProximity.stop()
+        app.wifiDirectManager.stop()
         app.clipboardSync.stop()
         overlayController.stop()
         app.discoveryManager.stop()

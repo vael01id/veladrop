@@ -8,21 +8,47 @@ object ProtocolConstants {
     const val HEADER_TOKEN = "X-Vela-Token"
     const val HEADER_TRANSFER_ID = "X-Vela-Transfer-Id"
     const val HEADER_FILENAME = "X-Vela-Filename"
+    const val HEADER_FILE_NAME = "X-Vela-File-Name"
+    const val HEADER_REL_PATH = "X-Vela-Rel-Path"
     const val HEADER_SENDER_ID = "X-Vela-Sender"
     const val HEADER_SENDER_ID_ALIAS = "X-Vela-Sender-Id"
     const val HEADER_TARGET_ID = "X-Vela-Target"
     const val HEADER_MIME = "X-Vela-Mime"
+    const val HEADER_MIME_TYPE = "X-Vela-Mime-Type"
     const val HEADER_CLIP_HASH = "X-Vela-Clip-Hash"
     const val HEADER_BATCH_ID = "X-Vela-Batch-Id"
     const val HEADER_BATCH_INDEX = "X-Vela-Batch-Index"
     const val HEADER_BATCH_TOTAL = "X-Vela-Batch-Total"
     const val HEADER_BATCH_TOTAL_BYTES = "X-Vela-Batch-Total-Bytes"
+    const val HEADER_TOTAL_SIZE = "X-Vela-Total-Size"
+    const val HEADER_CHUNK_OFFSET = "X-Vela-Chunk-Offset"
+    const val HEADER_CHUNK_LENGTH = "X-Vela-Chunk-Length"
+    const val HEADER_CHUNK_SHA256 = "X-Vela-Chunk-Sha256"
+    const val HEADER_RECEIVED_BYTES = "X-Vela-Received-Bytes"
+    const val HEADER_DROP_TOKEN = "X-Vela-Drop-Token"
+
+    const val HTTPS_PORT_OFFSET = 10
+    const val CHUNK_THRESHOLD_BYTES = 25L * 1024L * 1024L
+    const val CHUNK_SIZE_BYTES = 4 * 1024 * 1024
+    const val GUEST_MODE_DURATION_MS = 10L * 60L * 1000L
 
     const val PATH_WS = "/ws/beam"
     const val PATH_HEALTH = "/health"
+    const val PATH_AUTH_CERT = "/auth/cert"
+    const val PATH_DROP = "/drop"
+    const val PATH_DROP_AUTH = "/drop/auth"
+    const val PATH_DROP_FILES = "/drop/files"
+    const val PATH_DROP_DOWNLOAD = "/drop/download"
+    const val PATH_DROP_UPLOAD = "/drop/upload"
+    const val PATH_GUEST_REQUEST = "/guest/request"
     const val PATH_PEER_UPLOAD = "/beam/upload"
+    const val PATH_UPLOAD_STATUS = "/beam/upload-status"
+    const val PATH_UPLOAD_CHUNK = "/beam/upload-chunk"
+    const val PATH_BEAM_CANCEL = "/beam/cancel"
     const val PATH_PEER_CLIPBOARD = "/beam/clipboard"
+    const val PATH_CLIPBOARD_SYNC = "/clipboard/sync"
     const val PATH_PEER_CLIPBOARD_IMAGE = "/beam/clipboard-image"
+    const val PATH_CLIPBOARD_IMAGE = "/clipboard/image"
     const val PATH_BATCH_ANNOUNCE = "/beam/batch-announce"
     const val PATH_BATCH_CANCEL = "/beam/batch-cancel"
     const val PATH_VAULT_UPLOAD = "/api/vault/upload"
@@ -61,6 +87,10 @@ data class DeviceRecord(
     val lanIp: String = "",
     val tailscaleIp: String = "",
     val httpPort: Int = 0,
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
+    val guestMode: Boolean = false,
+    val guestExpiresInSec: Int = 0,
     val rttMs: Long? = null,
     val route: String = "",
     val lastSeen: Long = 0L,
@@ -79,6 +109,8 @@ data class PairedDeviceRecord(
     val lanIp: String = "",
     val tailscaleIp: String = "",
     val httpPort: Int = 3102,
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
     val accentColor: String = "#0A59F7",
     val pairedAt: Long = System.currentTimeMillis(),
 )
@@ -92,6 +124,10 @@ data class DiscoveryBeacon(
     val lanIp: String = "",
     val tailscaleIp: String = "",
     val httpPort: Int = 3103,
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
+    val guestMode: Boolean = false,
+    val guestExpiresInSec: Int = 0,
     val accentColor: String = "#0A59F7",
     val ts: Long = System.currentTimeMillis(),
 )
@@ -105,11 +141,18 @@ data class PairRequestPayload(
     val fromLanIp: String = "",
     val fromTailscaleIp: String = "",
     val fromHttpPort: Int = 3102,
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
+    val fromHttpsPort: Int = 0,
+    val fromCertFingerprint: String = "",
     val accentColor: String = "#0A59F7",
     val code: String,
     val secret: String,
     val nfcVerified: Boolean = false,
-)
+) {
+    fun resolvedHttpsPort(): Int = httpsPort.takeIf { it > 0 } ?: fromHttpsPort.takeIf { it > 0 } ?: 0
+    fun resolvedCertFingerprint(): String = certFingerprint.ifBlank { fromCertFingerprint }
+}
 
 @Serializable
 data class PairRespondPayload(
@@ -120,9 +163,16 @@ data class PairRespondPayload(
     val fromLanIp: String = "",
     val fromTailscaleIp: String = "",
     val fromHttpPort: Int = 3102,
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
+    val fromHttpsPort: Int = 0,
+    val fromCertFingerprint: String = "",
     val accentColor: String = "#0A59F7",
     val accepted: Boolean,
-)
+) {
+    fun resolvedHttpsPort(): Int = httpsPort.takeIf { it > 0 } ?: fromHttpsPort.takeIf { it > 0 } ?: 0
+    fun resolvedCertFingerprint(): String = certFingerprint.ifBlank { fromCertFingerprint }
+}
 
 @Serializable
 data class PairUnpairPayload(
@@ -138,6 +188,8 @@ data class PendingPairRequest(
     val peerLanIp: String,
     val peerTailscaleIp: String,
     val peerHttpPort: Int,
+    val peerHttpsPort: Int = 0,
+    val peerCertFingerprint: String = "",
     val accentColor: String,
     val code: String,
     val secret: String,
@@ -274,6 +326,65 @@ data class HealthResponse(
     val service: String = "vela-android",
     val lanIp: String = "",
     val tailscaleIp: String = "",
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
+    val guestMode: Boolean = false,
+    val guestExpiresInSec: Int = 0,
+)
+
+@Serializable
+data class GuestRequestPayload(
+    val transferId: String,
+    val fromDeviceId: String,
+    val fromName: String,
+    val fromPlatform: String = "android",
+    val fileName: String,
+    val fileSize: Long = 0L,
+    val mimeType: String = "application/octet-stream",
+)
+
+@Serializable
+data class GuestRequestResponse(
+    val ok: Boolean,
+    val accepted: Boolean = false,
+    val guestToken: String = "",
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
+    val error: String? = null,
+)
+
+@Serializable
+data class AuthCertResponse(
+    val ok: Boolean = true,
+    val deviceId: String = "",
+    val httpsPort: Int = 0,
+    val certFingerprint: String = "",
+)
+
+@Serializable
+data class UploadStatusResponse(
+    val ok: Boolean = true,
+    val transferId: String = "",
+    val receivedBytes: Long = 0L,
+    val totalSize: Long = 0L,
+    val completed: Boolean = false,
+    val error: String? = null,
+)
+
+@Serializable
+data class UploadChunkResponse(
+    val ok: Boolean = true,
+    val transferId: String = "",
+    val receivedBytes: Long = 0L,
+    val totalSize: Long = 0L,
+    val completed: Boolean = false,
+    val filename: String = "",
+    val savedPath: String = "",
+    val savedFolder: String? = null,
+    val autoOpened: Boolean? = null,
+    val sizeBytes: Long = 0L,
+    val via: String = ProtocolConstants.VIA_DIRECT_LAN,
+    val error: String? = null,
 )
 
 object BatchItemStatus {
@@ -294,6 +405,7 @@ data class BatchAnnounceItem(
     val kind: String,
     val sizeBytes: Long,
     val thumbBase64: String? = null,
+    val relPath: String? = null,
 )
 
 @Serializable

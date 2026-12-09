@@ -1,7 +1,9 @@
 package com.veladrop.app.data
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import android.provider.MediaStore
 import com.veladrop.app.net.BleBeaconCodec
 import com.veladrop.app.net.NetworkUtils
@@ -15,6 +17,7 @@ import com.veladrop.app.protocol.OutgoingBatchState
 import com.veladrop.app.protocol.PairedDeviceRecord
 import com.veladrop.app.protocol.PendingPairRequest
 import com.veladrop.app.protocol.ProtocolConstants
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +27,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 
 sealed interface ConnectionStatus {
@@ -70,6 +75,117 @@ data class ProximityNearbyBanner(
     val kind: String = "pc",
     val timestamp: Long = System.currentTimeMillis(),
 )
+
+data class PendingGuestRequest(
+    val transferId: String,
+    val fromDeviceId: String,
+    val fromName: String,
+    val fromPlatform: String,
+    val fileName: String,
+    val fileSize: Long,
+    val mimeType: String,
+    val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+data class EphemeralGuestGrant(
+    val transferId: String,
+    val fromDeviceId: String,
+    val fromName: String,
+    val expiresAtMs: Long,
+)
+
+/**
+ * In-memory ephemeral guest mode & single-use token store (NEVER persisted to paired peers).
+ * Each minted guest token is strictly bound to one transferId and consumed immediately on completion.
+ */
+class GuestTokenStore {
+    private val rng = SecureRandom()
+    private val lock = Any()
+    private var guestModeExpiresAtMs: Long = 0L
+    private val grants = LinkedHashMap<String, EphemeralGuestGrant>()
+
+    fun setGuestMode(enabled: Boolean, nowMs: Long = System.currentTimeMillis()): Long = synchronized(lock) {
+        guestModeExpiresAtMs = if (enabled) nowMs + ProtocolConstants.GUEST_MODE_DURATION_MS else 0L
+        if (!enabled) grants.clear()
+        guestModeExpiresAtMs
+    }
+
+    fun expiresAtMs(): Long = synchronized(lock) { guestModeExpiresAtMs }
+
+    fun isGuestModeActive(nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        if (guestModeExpiresAtMs <= 0L) return false
+        if (nowMs >= guestModeExpiresAtMs) {
+            guestModeExpiresAtMs = 0L
+            return false
+        }
+        true
+    }
+
+    fun guestExpiresInSec(nowMs: Long = System.currentTimeMillis()): Int = synchronized(lock) {
+        if (!isGuestModeActive(nowMs)) 0 else ((guestModeExpiresAtMs - nowMs) / 1000L).coerceAtLeast(0L).toInt()
+    }
+
+    fun mintSingleUseToken(
+        transferId: String,
+        fromDeviceId: String,
+        fromName: String,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = 5L * 60L * 1000L,
+    ): String = synchronized(lock) {
+        pruneExpiredLocked(nowMs)
+        val bytes = ByteArray(24).also { rng.nextBytes(it) }
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        grants[token] = EphemeralGuestGrant(
+            transferId = transferId,
+            fromDeviceId = fromDeviceId,
+            fromName = fromName,
+            expiresAtMs = nowMs + ttlMs,
+        )
+        token
+    }
+
+    fun validateGuestToken(
+        token: String?,
+        transferId: String?,
+        consume: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ): EphemeralGuestGrant? = synchronized(lock) {
+        pruneExpiredLocked(nowMs)
+        if (token.isNullOrBlank()) return null
+        val tokBytes = token.trim().toByteArray(Charsets.UTF_8)
+        val matchedKey = grants.keys.firstOrNull { k ->
+            MessageDigest.isEqual(k.toByteArray(Charsets.UTF_8), tokBytes)
+        } ?: return null
+        val grant = grants[matchedKey] ?: return null
+        if (!transferId.isNullOrBlank() && grant.transferId != transferId) return null
+        if (consume) {
+            grants.remove(matchedKey)
+        }
+        grant
+    }
+
+    fun consumeToken(token: String?) = synchronized(lock) {
+        if (token.isNullOrBlank()) return@synchronized
+        val tokBytes = token.trim().toByteArray(Charsets.UTF_8)
+        val matchedKey = grants.keys.firstOrNull { k ->
+            MessageDigest.isEqual(k.toByteArray(Charsets.UTF_8), tokBytes)
+        }
+        if (matchedKey != null) grants.remove(matchedKey)
+    }
+
+    fun activeGrantCount(nowMs: Long = System.currentTimeMillis()): Int = synchronized(lock) {
+        pruneExpiredLocked(nowMs)
+        grants.size
+    }
+
+    private fun pruneExpiredLocked(nowMs: Long) {
+        val it = grants.entries.iterator()
+        while (it.hasNext()) {
+            if (nowMs >= it.next().value.expiresAtMs) it.remove()
+        }
+    }
+}
 
 /**
  * Bounded TTL guard (default 64 IDs / 2-minute TTL) preventing aborted transfers from reviving
@@ -191,6 +307,28 @@ data class QuickBeamItem(
     val text: String? = null,
     val mime: String = "application/octet-stream",
     val sizeBytes: Long = 0L,
+    val bucketName: String = "",
+    val dateModifiedSec: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
+enum class MediaFilterKind {
+    ALL,
+    PHOTOS,
+    VIDEOS,
+    ALBUM,
+}
+
+data class MediaAlbumBucket(
+    val name: String,
+    val count: Int,
+    val latestModifiedSec: Long,
+)
+
+data class QuickGalleryPage(
+    val items: List<QuickBeamItem>,
+    val nextOffset: Int,
+    val hasMore: Boolean,
 )
 
 class VelaRepository(
@@ -219,6 +357,14 @@ class VelaRepository(
 
     private val _pendingPairRequest = MutableStateFlow<PendingPairRequest?>(null)
     val pendingPairRequest: StateFlow<PendingPairRequest?> = _pendingPairRequest.asStateFlow()
+
+    val guestTokenStore = GuestTokenStore()
+
+    private val _guestModeExpiresAtMs = MutableStateFlow(0L)
+    val guestModeExpiresAtMs: StateFlow<Long> = _guestModeExpiresAtMs.asStateFlow()
+
+    private val _pendingGuestRequest = MutableStateFlow<PendingGuestRequest?>(null)
+    val pendingGuestRequest: StateFlow<PendingGuestRequest?> = _pendingGuestRequest.asStateFlow()
 
     private val _activeIncoming = MutableStateFlow<IncomingBeamState?>(null)
     val activeIncoming: StateFlow<IncomingBeamState?> = _activeIncoming.asStateFlow()
@@ -307,6 +453,7 @@ class VelaRepository(
                         lanIp = p.lanIp,
                         tailscaleIp = p.tailscaleIp.ifBlank { existing.tailscaleIp },
                         httpPort = p.httpPort,
+                        httpsPort = p.httpsPort.takeIf { it > 0 } ?: existing.httpsPort,
                     )
                     pairedMap[p.deviceId] = updated
                     pruneDuplicatePeers(updated, forceEvictOlder = false)
@@ -462,7 +609,72 @@ class VelaRepository(
         _pendingPairRequest.value = request
     }
 
+    fun setGuestModeEnabled(enabled: Boolean): Long {
+        val exp = guestTokenStore.setGuestMode(enabled)
+        _guestModeExpiresAtMs.value = exp
+        return exp
+    }
+
+    fun isGuestModeActive(): Boolean {
+        val active = guestTokenStore.isGuestModeActive()
+        if (!active && _guestModeExpiresAtMs.value != 0L) {
+            _guestModeExpiresAtMs.value = 0L
+        }
+        return active
+    }
+
+    fun guestExpiresInSec(): Int = guestTokenStore.guestExpiresInSec()
+
+    fun setPendingGuestRequest(request: PendingGuestRequest?) {
+        _pendingGuestRequest.value = request
+    }
+
+    fun resolvePendingGuestRequest(transferId: String, accepted: Boolean) {
+        val cur = _pendingGuestRequest.value
+        if (cur != null && cur.transferId == transferId) {
+            cur.decision.complete(accepted)
+            _pendingGuestRequest.value = null
+        }
+    }
+
     fun resolvePeerSecret(deviceId: String): String? = pairedMap[deviceId]?.sharedSecret
+
+    fun findPairedByToken(token: String): PairedDeviceRecord? {
+        if (token.isBlank()) return null
+        val targetBytes = token.toByteArray(Charsets.UTF_8)
+        return pairedMap.values.firstOrNull { peer ->
+            peer.sharedSecret.isNotBlank() &&
+                MessageDigest.isEqual(peer.sharedSecret.toByteArray(Charsets.UTF_8), targetBytes)
+        }
+    }
+
+    /**
+     * Smoothly locks an unpinned peer's TLS certFingerprint + httpsPort once verified via authenticated
+     * GET /auth/cert + HTTPS handshake. NEVER overwrites an already-pinned non-empty fingerprint.
+     */
+    fun lockPeerTlsPin(deviceId: String, httpsPort: Int, certFingerprint: String): Boolean {
+        val existing = pairedMap[deviceId] ?: return false
+        val normalized = com.veladrop.app.net.VelaTlsManager.normalizeFingerprint(certFingerprint)
+        if (!com.veladrop.app.net.VelaTlsManager.isValidFingerprint(normalized)) return false
+        if (existing.certFingerprint.isNotBlank() &&
+            !existing.certFingerprint.equals(normalized, ignoreCase = true)
+        ) {
+            return false
+        }
+        val nextPort = httpsPort.takeIf { it in 1..65535 }
+            ?: existing.httpsPort.takeIf { it in 1..65535 }
+            ?: (existing.httpPort + ProtocolConstants.HTTPS_PORT_OFFSET)
+        val updated = existing.copy(
+            httpsPort = nextPort,
+            certFingerprint = normalized,
+        )
+        if (updated != existing) {
+            pairedMap[deviceId] = updated
+            persistPaired()
+            rebuildDevices()
+        }
+        return true
+    }
 
     fun isPaired(deviceId: String): Boolean = pairedMap.containsKey(deviceId)
 
@@ -1006,6 +1218,202 @@ class VelaRepository(
             result
         }
 
+    suspend fun loadMediaAlbums(): List<MediaAlbumBucket> = withContext(Dispatchers.IO) {
+        val rawEntries = ArrayList<Pair<String, Long>>(128)
+        val uris = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        )
+        val projection = arrayOf(
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+        )
+        for (uri in uris) {
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    projection,
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
+                )?.use { cursor ->
+                    val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    if (bucketCol < 0) return@use
+                    while (cursor.moveToNext()) {
+                        val b = cursor.getString(bucketCol)?.trim().orEmpty()
+                        if (b.isNotEmpty()) {
+                            val mod = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                            rawEntries += b to mod
+                        }
+                    }
+                }
+            }
+        }
+        aggregateAndSortAlbums(rawEntries)
+    }
+
+    suspend fun loadQuickGalleryPage(
+        clipboardText: String?,
+        filterKind: MediaFilterKind,
+        bucketName: String? = null,
+        offset: Int = 0,
+        pageSize: Int = GALLERY_PAGE_SIZE,
+    ): QuickGalleryPage = withContext(Dispatchers.IO) {
+        val safeOffset = offset.coerceAtLeast(0)
+        val safePage = pageSize.coerceIn(1, 200)
+        val bucketFilter = if (filterKind == MediaFilterKind.ALBUM) bucketName?.trim()?.takeIf { it.isNotEmpty() } else null
+
+        val pageMedia: List<QuickBeamItem>
+        val hasMore: Boolean
+
+        when (filterKind) {
+            MediaFilterKind.PHOTOS -> {
+                val rows = queryMediaStoreSlice(
+                    uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    isVideo = false,
+                    bucketName = null,
+                    offset = safeOffset,
+                    limit = safePage + 1,
+                )
+                hasMore = rows.size > safePage
+                pageMedia = if (hasMore) rows.take(safePage) else rows
+            }
+            MediaFilterKind.VIDEOS -> {
+                val rows = queryMediaStoreSlice(
+                    uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    isVideo = true,
+                    bucketName = null,
+                    offset = safeOffset,
+                    limit = safePage + 1,
+                )
+                hasMore = rows.size > safePage
+                pageMedia = if (hasMore) rows.take(safePage) else rows
+            }
+            MediaFilterKind.ALL,
+            MediaFilterKind.ALBUM,
+            -> {
+                val fetchLimit = safeOffset + safePage + 1
+                val imgs = queryMediaStoreSlice(
+                    uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    isVideo = false,
+                    bucketName = bucketFilter,
+                    offset = 0,
+                    limit = fetchLimit,
+                )
+                val vids = queryMediaStoreSlice(
+                    uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    isVideo = true,
+                    bucketName = bucketFilter,
+                    offset = 0,
+                    limit = fetchLimit,
+                )
+                val merged = (imgs + vids).sortedWith(
+                    compareByDescending<QuickBeamItem> { it.dateModifiedSec }
+                        .thenByDescending { it.id },
+                )
+                val (slice, _, more) = paginateSlice(merged, safeOffset, safePage)
+                pageMedia = slice
+                hasMore = more
+            }
+        }
+
+        val items = ArrayList<QuickBeamItem>(pageMedia.size + 1)
+        if (safeOffset == 0 && filterKind == MediaFilterKind.ALL && !clipboardText.isNullOrBlank()) {
+            items += QuickBeamItem(
+                id = "clip_${clipboardText.hashCode()}",
+                label = "Clipboard",
+                subtitle = clipboardText.trim().replace('\n', ' ').take(44),
+                kind = "clipboard",
+                text = clipboardText,
+                mime = "text/plain",
+                sizeBytes = clipboardText.toByteArray().size.toLong(),
+            )
+        }
+        items += pageMedia
+        QuickGalleryPage(
+            items = items,
+            nextOffset = safeOffset + pageMedia.size,
+            hasMore = hasMore,
+        )
+    }
+
+    private fun queryMediaStoreSlice(
+        uri: Uri,
+        isVideo: Boolean,
+        bucketName: String?,
+        offset: Int,
+        limit: Int,
+    ): List<QuickBeamItem> {
+        val out = ArrayList<QuickBeamItem>(limit.coerceAtMost(128))
+        val projection = if (isVideo) {
+            arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.SIZE,
+                MediaStore.Video.Media.MIME_TYPE,
+                MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+                MediaStore.Video.Media.DATE_MODIFIED,
+                MediaStore.Video.Media.DURATION,
+            )
+        } else {
+            arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.SIZE,
+                MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+                MediaStore.Images.Media.DATE_MODIFIED,
+            )
+        }
+        val queryArgs = Bundle().apply {
+            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns._ID))
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+            putInt(ContentResolver.QUERY_ARG_OFFSET, offset)
+            if (!bucketName.isNullOrBlank()) {
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME} = ?")
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(bucketName))
+            }
+        }
+        runCatching {
+            context.contentResolver.query(uri, projection, queryArgs, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val durCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
+                while (cursor.moveToNext() && out.size < limit) {
+                    val id = cursor.getLong(idCol)
+                    val defaultName = if (isVideo) "VID_$id.mp4" else "IMG_$id.jpg"
+                    val name = (if (nameCol >= 0) cursor.getString(nameCol) else null)?.takeIf { it.isNotBlank() } ?: defaultName
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val defaultMime = if (isVideo) "video/mp4" else "image/jpeg"
+                    val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)?.takeIf { it.isNotBlank() } ?: defaultMime
+                    val bucket = if (bucketCol >= 0) cursor.getString(bucketCol)?.trim().orEmpty() else ""
+                    val dateMod = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                    val durMs = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
+                    val itemUri = Uri.withAppendedPath(uri, id.toString())
+                    out += QuickBeamItem(
+                        id = if (isVideo) "vid_$id" else "img_$id",
+                        label = name,
+                        subtitle = NetworkUtils.formatBytes(size),
+                        kind = if (isVideo) "video" else "image",
+                        uri = itemUri,
+                        mime = mime,
+                        sizeBytes = size,
+                        bucketName = bucket,
+                        dateModifiedSec = dateMod,
+                        durationMs = durMs,
+                    )
+                }
+            }
+        }
+        return out
+    }
+
     data class PolledPeerState(
         val online: Boolean,
         val rttMs: Long?,
@@ -1014,6 +1422,56 @@ class VelaRepository(
     )
 
     companion object {
+        const val GALLERY_PAGE_SIZE = 60
+
+        fun aggregateAndSortAlbums(entries: List<Pair<String, Long>>): List<MediaAlbumBucket> {
+            if (entries.isEmpty()) return emptyList()
+            val counts = HashMap<String, Int>()
+            val latest = HashMap<String, Long>()
+            for ((rawName, modSec) in entries) {
+                val name = rawName.trim()
+                if (name.isEmpty()) continue
+                counts[name] = (counts[name] ?: 0) + 1
+                val prev = latest[name] ?: Long.MIN_VALUE
+                if (modSec > prev) latest[name] = modSec
+            }
+            return counts.entries.map { (name, count) ->
+                MediaAlbumBucket(
+                    name = name,
+                    count = count,
+                    latestModifiedSec = latest[name] ?: 0L,
+                )
+            }.sortedWith(
+                compareByDescending<MediaAlbumBucket> { it.latestModifiedSec }
+                    .thenByDescending { it.count }
+                    .thenBy { it.name.lowercase(java.util.Locale.US) },
+            )
+        }
+
+        fun <T> paginateSlice(
+            allItems: List<T>,
+            offset: Int,
+            pageSize: Int = GALLERY_PAGE_SIZE,
+        ): Triple<List<T>, Int, Boolean> {
+            val safeOffset = offset.coerceAtLeast(0)
+            val safePage = pageSize.coerceAtLeast(1)
+            if (safeOffset >= allItems.size) {
+                return Triple(emptyList(), safeOffset, false)
+            }
+            val end = (safeOffset + safePage).coerceAtMost(allItems.size)
+            val slice = allItems.subList(safeOffset, end)
+            return Triple(slice, safeOffset + slice.size, end < allItems.size)
+        }
+
+        fun toggleMultiSelectOrder(currentOrder: List<String>, itemId: String): List<String> {
+            if (itemId.isBlank()) return currentOrder
+            return if (itemId in currentOrder) {
+                currentOrder.filterNot { it == itemId }
+            } else {
+                currentOrder + itemId
+            }
+        }
+
         fun isStaleDuplicatePeer(
             candidate: PairedDeviceRecord,
             incoming: PairedDeviceRecord,
@@ -1122,6 +1580,8 @@ class VelaRepository(
                     lanIp = p.lanIp,
                     tailscaleIp = p.tailscaleIp,
                     httpPort = p.httpPort,
+                    httpsPort = p.httpsPort,
+                    certFingerprint = p.certFingerprint,
                     rttMs = if (poll?.online == true) poll.rttMs else null,
                     route = route,
                     lastSeen = if (poll?.online == true) poll.updatedAt else p.pairedAt,
@@ -1135,6 +1595,8 @@ class VelaRepository(
                     paired = pairedIds.contains(srv.deviceId),
                     lanIp = srv.lanIp.ifBlank { prev?.lanIp.orEmpty() },
                     tailscaleIp = srv.tailscaleIp.ifBlank { prev?.tailscaleIp.orEmpty() },
+                    httpsPort = prev?.httpsPort?.takeIf { it > 0 } ?: srv.httpsPort,
+                    certFingerprint = prev?.certFingerprint?.takeIf { it.isNotBlank() } ?: srv.certFingerprint,
                     route = srv.route.ifBlank { prev?.route.orEmpty() },
                 )
             }
@@ -1146,6 +1608,8 @@ class VelaRepository(
                     paired = pairedIds.contains(disc.deviceId),
                     lanIp = disc.lanIp.ifBlank { prev?.lanIp.orEmpty() },
                     tailscaleIp = disc.tailscaleIp.ifBlank { prev?.tailscaleIp.orEmpty() },
+                    httpsPort = prev?.httpsPort?.takeIf { it > 0 } ?: disc.httpsPort,
+                    certFingerprint = prev?.certFingerprint?.takeIf { it.isNotBlank() } ?: disc.certFingerprint,
                     route = ProtocolConstants.VIA_DIRECT_LAN,
                 )
             }

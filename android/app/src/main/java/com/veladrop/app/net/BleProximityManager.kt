@@ -194,11 +194,11 @@ object BleBeaconCodec {
 }
 
 /**
- * Pure 4-State Anti-False-Trigger Proximity Machine (identical thresholds on PC & Android):
- *   IDLE -> DETECTED -> APPROACHING (+8.0 dBm within 2.0s & EMA >= -62 dBm)
- *        -> PROXIMITY_LOCKED (EMA >= -48 dBm continuously for >= 450 ms)
- *        -> COOLDOWN (60_000 ms per deviceIdHash)
- * A phone resting statically next to a laptop at -45 dBm NEVER triggers because upward delta < +8.0 dBm.
+ * Pure 4-State Proximity Machine (identical realistic thresholds on PC & Android):
+ *   1) Approach gesture: IDLE -> DETECTED -> APPROACHING (+8.0 dBm within 2.0s & EMA >= -62 dBm)
+ *      -> PROXIMITY_LOCKED (EMA >= -58 dBm continuously for >= 450 ms) -> COOLDOWN (60s)
+ *   2) Direct sustained ultra-close placement (delta == 0):
+ *      EMA >= -56 dBm continuously for >= 800 ms -> PROXIMITY_LOCKED -> COOLDOWN (60s)
  */
 class BleProximityStateMachine(
     private val ownDeviceIdHashHex: String = "",
@@ -210,6 +210,7 @@ class BleProximityStateMachine(
         var ema: Double = -100.0
         var lastSeenMs: Long = 0L
         var lockStartMs: Long = -1L
+        var closeStartMs: Long = -1L
         var cooldownUntilMs: Long = 0L
         val window = ArrayDeque<EmaSample>()
     }
@@ -232,12 +233,14 @@ class BleProximityStateMachine(
             tracker.phase = ProximityPeerPhase.IDLE
             tracker.window.clear()
             tracker.lockStartMs = -1L
+            tracker.closeStartMs = -1L
         }
 
         if (tracker.lastSeenMs > 0L && nowMs - tracker.lastSeenMs > SILENCE_TIMEOUT_MS) {
             tracker.phase = ProximityPeerPhase.IDLE
             tracker.window.clear()
             tracker.lockStartMs = -1L
+            tracker.closeStartMs = -1L
         }
 
         tracker.ema = if (tracker.window.isEmpty()) {
@@ -278,15 +281,7 @@ class BleProximityStateMachine(
                     if (tracker.lockStartMs < 0L) {
                         tracker.lockStartMs = nowMs
                     } else if (nowMs - tracker.lockStartMs >= LOCK_HOLD_MS) {
-                        tracker.phase = ProximityPeerPhase.COOLDOWN
-                        tracker.cooldownUntilMs = nowMs + COOLDOWN_MS
-                        tracker.lockStartMs = -1L
-                        tracker.window.clear()
-                        return ProximityLockEvent(
-                            beacon = beacon,
-                            emaRssi = tracker.ema,
-                            timestampMs = nowMs,
-                        )
+                        return enterCooldownAndLock(tracker, beacon, nowMs)
                     }
                 } else {
                     tracker.lockStartMs = -1L
@@ -297,7 +292,36 @@ class BleProximityStateMachine(
             ProximityPeerPhase.COOLDOWN,
             -> Unit
         }
+
+        // Direct sustained ultra-close placement (e.g. phone placed right next to peer with delta == 0)
+        if (tracker.ema >= DIRECT_CLOSE_MIN_EMA_DBM) {
+            if (tracker.closeStartMs < 0L) {
+                tracker.closeStartMs = nowMs
+            } else if (nowMs - tracker.closeStartMs >= DIRECT_CLOSE_HOLD_MS) {
+                return enterCooldownAndLock(tracker, beacon, nowMs)
+            }
+        } else {
+            tracker.closeStartMs = -1L
+        }
+
         return null
+    }
+
+    private fun enterCooldownAndLock(
+        tracker: PeerTracker,
+        beacon: BleBeaconPayload,
+        nowMs: Long,
+    ): ProximityLockEvent {
+        tracker.phase = ProximityPeerPhase.COOLDOWN
+        tracker.cooldownUntilMs = nowMs + COOLDOWN_MS
+        tracker.lockStartMs = -1L
+        tracker.closeStartMs = -1L
+        tracker.window.clear()
+        return ProximityLockEvent(
+            beacon = beacon,
+            emaRssi = tracker.ema,
+            timestampMs = nowMs,
+        )
     }
 
     fun triggerCooldown(deviceIdHashHex: String, nowMs: Long) = synchronized(lock) {
@@ -306,6 +330,7 @@ class BleProximityStateMachine(
         tracker.phase = ProximityPeerPhase.COOLDOWN
         tracker.cooldownUntilMs = nowMs + COOLDOWN_MS
         tracker.lockStartMs = -1L
+        tracker.closeStartMs = -1L
         tracker.window.clear()
     }
 
@@ -350,9 +375,42 @@ class BleProximityStateMachine(
         const val SILENCE_TIMEOUT_MS = 6_000L
         const val APPROACH_DELTA_DBM = 8.0
         const val APPROACH_MIN_EMA_DBM = -62.0
-        const val LOCK_MIN_EMA_DBM = -48.0
+        const val LOCK_MIN_EMA_DBM = -58.0
         const val LOCK_HOLD_MS = 450L
+        const val DIRECT_CLOSE_MIN_EMA_DBM = -56.0
+        const val DIRECT_CLOSE_HOLD_MS = 800L
         const val COOLDOWN_MS = 60_000L
+    }
+}
+
+/**
+ * Pure JVM-testable per-deviceIdHash rate limiter (default 8s) for BLE beacon discovery probes.
+ */
+class BleBeaconSeenThrottle(
+    private val minIntervalMs: Long = DEFAULT_INTERVAL_MS,
+) {
+    private val lock = Any()
+    private val lastSeenByHash = HashMap<String, Long>()
+
+    fun shouldEmit(deviceIdHashHex: String, nowMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        if (deviceIdHashHex.isBlank()) return false
+        val prev = lastSeenByHash[deviceIdHashHex]
+        if (prev != null && nowMs - prev < minIntervalMs) {
+            return false
+        }
+        lastSeenByHash[deviceIdHashHex] = nowMs
+        if (lastSeenByHash.size > 64) {
+            val cutoff = nowMs - minIntervalMs * 4L
+            val iter = lastSeenByHash.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().value < cutoff) iter.remove()
+            }
+        }
+        true
+    }
+
+    companion object {
+        const val DEFAULT_INTERVAL_MS = 8_000L
     }
 }
 
@@ -366,9 +424,12 @@ class BleProximityManager(
     private val scope: CoroutineScope,
     private val hasPairedPeersProvider: () -> Boolean,
     private val onProximityLocked: (ProximityLockEvent) -> Unit,
+    private val onBeaconSeen: ((deviceIdHash: String, lanIp: String, httpPort: Int, rssi: Int) -> Unit)? = null,
 ) {
     private val rng = SecureRandom()
-    private val stateMachine = BleProximityStateMachine(BleBeaconCodec.hashDeviceIdHex(config.deviceId))
+    private val ownDeviceIdHashHex = BleBeaconCodec.hashDeviceIdHex(config.deviceId)
+    private val stateMachine = BleProximityStateMachine(ownDeviceIdHashHex)
+    private val beaconSeenThrottle = BleBeaconSeenThrottle()
 
     private val _status = MutableStateFlow(BleProximityStatus.PAUSED)
     val status: StateFlow<BleProximityStatus> = _status.asStateFlow()
@@ -594,7 +655,14 @@ class BleProximityManager(
     private fun handleScanResult(result: ScanResult) {
         val raw = result.scanRecord?.getManufacturerSpecificData(ProtocolConstants.BLE_COMPANY_ID) ?: return
         val beacon = BleBeaconCodec.decode(raw) ?: return
-        val event = stateMachine.onSample(beacon, result.rssi, System.currentTimeMillis()) ?: return
+        if (beacon.deviceIdHashHex.isBlank() || beacon.deviceIdHashHex == ownDeviceIdHashHex) return
+        val nowMs = System.currentTimeMillis()
+        if (beacon.hasValidLanIpv4 && beacon.lanIp.isNotBlank() && beacon.httpPort in 1..65535) {
+            if (beaconSeenThrottle.shouldEmit(beacon.deviceIdHashHex, nowMs)) {
+                onBeaconSeen?.invoke(beacon.deviceIdHashHex, beacon.lanIp, beacon.httpPort, result.rssi)
+            }
+        }
+        val event = stateMachine.onSample(beacon, result.rssi, nowMs) ?: return
         Log.i(TAG, "BLE PROXIMITY_LOCKED peerHash=${beacon.deviceIdHashHex} ip=${beacon.lanIp}:${beacon.httpPort} ema=${"%.1f".format(event.emaRssi)}")
         onProximityLocked(event)
     }

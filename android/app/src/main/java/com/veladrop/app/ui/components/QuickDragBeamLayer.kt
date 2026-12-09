@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,12 +31,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.North
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,10 +89,16 @@ import kotlin.math.abs
 import kotlin.math.pow
 
 object ThumbMemoryCache {
-    private val cache = object : LruCache<String, Bitmap>(24) {}
+    private val cache = object : LruCache<String, Bitmap>(2048) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bmp: Bitmap) {
         cache.put(key, bmp)
+    }
+    fun clear() {
+        cache.evictAll()
     }
 }
 
@@ -96,7 +107,7 @@ fun rememberMediaThumbnail(uri: Uri?, kind: String): Bitmap? {
     val context = LocalContext.current
     val key = uri?.toString()
     val state by produceState<Bitmap?>(initialValue = key?.let { ThumbMemoryCache.get(it) }, key, kind) {
-        if (uri == null || kind != "image") {
+        if (uri == null || (kind != "image" && kind != "video")) {
             value = null
             return@produceState
         }
@@ -107,7 +118,7 @@ fun rememberMediaThumbnail(uri: Uri?, kind: String): Bitmap? {
         }
         value = withContext(Dispatchers.IO) {
             runCatching {
-                context.contentResolver.loadThumbnail(uri, Size(240, 240), null)
+                context.contentResolver.loadThumbnail(uri, Size(168, 168), null)
             }.getOrNull()?.also { ThumbMemoryCache.put(uri.toString(), it) }
         }
     }
@@ -120,11 +131,14 @@ data class ActiveSuctionAnim(
     val originPx: Offset,
     val targetPx: Offset,
     val thumb: Bitmap?,
+    val count: Int = 1,
 )
 
 class DragPortalState {
     var draggedItem by mutableStateOf<QuickBeamItem?>(null)
     var draggedThumb by mutableStateOf<Bitmap?>(null)
+    var draggedCount by mutableIntStateOf(1)
+    var draggedStackThumbs by mutableStateOf<List<Bitmap>>(emptyList())
     var pointerRoot by mutableStateOf(Offset.Zero)
     var hoveredDeviceId by mutableStateOf<String?>(null)
     var rootSize by mutableStateOf(IntSize(1080, 2400))
@@ -281,13 +295,15 @@ fun QuickDragBeamHost(
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
-        // Liquid Glass dragged card tracking finger with refined proximity taper near the top portal
+        // Liquid Glass dragged card (or sleek stacked preview for multi-select) tracking finger
         val curDragged = state.draggedItem
         if (curDragged != null) {
             val tensionWarp = ((dragProx - 0.45f) / 0.55f).coerceIn(0f, 1f) *
                 (if (state.hoveredDeviceId != null) 0.34f else 0.22f)
             val dragScale = if (state.hoveredDeviceId != null) 0.88f else (1.02f - dragProx * 0.06f)
             val cardShape = RoundedCornerShape(22.dp)
+            val stackCount = state.draggedCount.coerceAtLeast(1)
+            val stackThumbs = state.draggedStackThumbs
             Box(
                 modifier = Modifier
                     .graphicsLayer {
@@ -296,46 +312,123 @@ fun QuickDragBeamHost(
                         scaleX = dragScale * (1f - tensionWarp * 0.14f)
                         scaleY = dragScale * (1f - tensionWarp * 0.08f)
                         rotationZ = ((state.pointerRoot.x / state.rootSize.width.coerceAtLeast(1)) - 0.5f) * 6f
-                    }
-                    .portalCardWarp(
-                        warp = tensionWarp,
-                        anchorX = focusX,
-                        timeProvider = { shaderTime.value },
-                    )
-                    .size(94.dp)
-                    .shadow(16.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.36f))
-                    .celestialIslandSurface(
-                        cornerRadius = 22.dp,
-                        rimBoost = if (state.hoveredDeviceId != null) 1.35f else 0.90f,
-                    ),
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = state.draggedThumb
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = curDragged.label,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(8.dp),
+                if (stackCount > 2) {
+                    Box(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                translationX = -10f
+                                translationY = -7f
+                                rotationZ = -7f
+                                alpha = 0.72f
+                            }
+                            .size(90.dp)
+                            .celestialIslandSurface(cornerRadius = 21.dp, rimBoost = 0.7f),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = if (curDragged.kind == "clipboard") Icons.Rounded.ContentPaste else Icons.Rounded.Description,
-                            contentDescription = null,
-                            tint = CelestialPalette.IceCyanLight,
-                            modifier = Modifier.size(28.dp),
+                        stackThumbs.getOrNull(2)?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(21.dp)),
+                            )
+                        }
+                    }
+                }
+                if (stackCount > 1) {
+                    Box(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                translationX = 9f
+                                translationY = -5f
+                                rotationZ = 6f
+                                alpha = 0.86f
+                            }
+                            .size(92.dp)
+                            .celestialIslandSurface(cornerRadius = 21.dp, rimBoost = 0.85f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        stackThumbs.getOrNull(1)?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(21.dp)),
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .portalCardWarp(
+                            warp = tensionWarp,
+                            anchorX = focusX,
+                            timeProvider = { shaderTime.value },
                         )
-                        Spacer(Modifier.height(4.dp))
+                        .size(94.dp)
+                        .shadow(16.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.36f))
+                        .celestialIslandSurface(
+                            cornerRadius = 22.dp,
+                            rimBoost = if (state.hoveredDeviceId != null) 1.35f else 0.90f,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = state.draggedThumb
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = curDragged.label,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = when (curDragged.kind) {
+                                    "clipboard" -> Icons.Rounded.ContentPaste
+                                    "video" -> Icons.Rounded.Videocam
+                                    else -> Icons.Rounded.Description
+                                },
+                                contentDescription = null,
+                                tint = CelestialPalette.IceCyanLight,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = curDragged.label,
+                                color = CelestialPalette.TextPrimary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (stackCount > 1) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .graphicsLayer {
+                                translationX = 12f
+                                translationY = -10f
+                            }
+                            .shadow(8.dp, RoundedCornerShape(99.dp))
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(CelestialPalette.PearlPillBg)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
                         Text(
-                            text = curDragged.label,
-                            color = CelestialPalette.TextPrimary,
-                            fontSize = 10.sp,
+                            text = "$stackCount items",
+                            color = CelestialPalette.PearlPillInk,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -415,6 +508,23 @@ fun QuickDragBeamHost(
                                 tint = CelestialPalette.IceCyanLight,
                                 modifier = Modifier.size(26.dp),
                             )
+                        }
+                        if (suction.count > 1) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(CelestialPalette.PearlPillBg)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "${suction.count}",
+                                    color = CelestialPalette.PearlPillInk,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                         if (pose.glowAlpha > 0.01f) {
                             Box(
@@ -508,6 +618,8 @@ private fun QuickDragItemCard(
                         haptics.portalPull()
                         portalState.draggedItem = item
                         portalState.draggedThumb = thumb
+                        portalState.draggedCount = 1
+                        portalState.draggedStackThumbs = emptyList()
                         portalState.pointerRoot = cardRootOrigin + localOffset
                         portalState.hoveredDeviceId = null
                     },
@@ -533,6 +645,8 @@ private fun QuickDragItemCard(
                         val target = if (targetId != null) devices.firstOrNull { it.deviceId == targetId } else null
                         portalState.draggedItem = null
                         portalState.draggedThumb = null
+                        portalState.draggedCount = 1
+                        portalState.draggedStackThumbs = emptyList()
                         portalState.hoveredDeviceId = null
                         if (inCommitZone && target != null) {
                             onDropToTarget(item, target, releasePos, thumb)
@@ -541,6 +655,8 @@ private fun QuickDragItemCard(
                     onDragCancel = {
                         portalState.draggedItem = null
                         portalState.draggedThumb = null
+                        portalState.draggedCount = 1
+                        portalState.draggedStackThumbs = emptyList()
                         portalState.hoveredDeviceId = null
                     },
                 )
@@ -594,6 +710,231 @@ private fun QuickDragItemCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+fun QuickDragGalleryTile(
+    item: QuickBeamItem,
+    devices: List<DeviceRecord>,
+    portalState: DragPortalState,
+    haptics: VelaHaptics,
+    multiSelectActive: Boolean,
+    selectionIndex: Int, // 1-based when selected, 0 when unselected
+    isSingleFocused: Boolean,
+    stackCountForDrag: Int,
+    stackThumbsProvider: () -> List<Bitmap>,
+    onTap: () -> Unit,
+    onDropToTarget: (QuickBeamItem, DeviceRecord, Offset, Bitmap?) -> Unit,
+) {
+    val palette = HmosTheme.colors
+    val thumb = rememberMediaThumbnail(item.uri, item.kind)
+    var tileRootOrigin by remember { mutableStateOf(Offset.Zero) }
+    val selected = selectionIndex > 0
+    val tileShape = RoundedCornerShape(16.dp)
+    val rimColor = when {
+        selected -> Color(0xCCBAE6FD)
+        isSingleFocused -> Color(0x66BAE6FD)
+        else -> Color(0x20E2F0FF)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .graphicsLayer {
+                val sc = if (selected) 0.96f else 1f
+                scaleX = sc
+                scaleY = sc
+            }
+            .clip(tileShape)
+            .background(Color(0xFF0A101D))
+            .border(if (selected) 1.5.dp else 0.75.dp, rimColor, tileShape)
+            .onGloballyPositioned { coords ->
+                tileRootOrigin = coords.positionInRoot()
+            }
+            .pointerInput(item.id, devices, selected, stackCountForDrag) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localOffset ->
+                        haptics.portalPull()
+                        val effectiveCount = if (selected && stackCountForDrag > 1) stackCountForDrag else 1
+                        portalState.draggedItem = item
+                        portalState.draggedThumb = thumb
+                        portalState.draggedCount = effectiveCount
+                        portalState.draggedStackThumbs = if (effectiveCount > 1) stackThumbsProvider() else emptyList()
+                        portalState.pointerRoot = tileRootOrigin + localOffset
+                        portalState.hoveredDeviceId = null
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        val nextPos = portalState.pointerRoot + dragAmount
+                        portalState.pointerRoot = nextPos
+                        val newHover = if (portalState.isInCommitZone() && devices.isNotEmpty()) {
+                            findNearestDevice(nextPos, devices, portalState.bubbleCenters, portalState.rootSize.width)
+                        } else null
+                        if (newHover != portalState.hoveredDeviceId) {
+                            portalState.hoveredDeviceId = newHover
+                            if (newHover != null) haptics.hoverTick()
+                        }
+                    },
+                    onDragEnd = {
+                        val inCommitZone = portalState.isInCommitZone()
+                        val targetId = if (inCommitZone) portalState.hoveredDeviceId else null
+                        val releasePos = portalState.pointerRoot
+                        val target = if (targetId != null) devices.firstOrNull { it.deviceId == targetId } else null
+                        portalState.draggedItem = null
+                        portalState.draggedThumb = null
+                        portalState.draggedCount = 1
+                        portalState.draggedStackThumbs = emptyList()
+                        portalState.hoveredDeviceId = null
+                        if (inCommitZone && target != null) {
+                            onDropToTarget(item, target, releasePos, thumb)
+                        }
+                    },
+                    onDragCancel = {
+                        portalState.draggedItem = null
+                        portalState.draggedThumb = null
+                        portalState.draggedCount = 1
+                        portalState.draggedStackThumbs = emptyList()
+                        portalState.hoveredDeviceId = null
+                    },
+                )
+            }
+            .clickable(onClick = onTap),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (thumb != null) {
+            Image(
+                bitmap = thumb.asImageBitmap(),
+                contentDescription = item.label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x2805070D)),
+                )
+            }
+        } else if (item.kind == "clipboard") {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xFF131D31), Color(0xFF090E18))))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentPaste,
+                    contentDescription = "Clipboard",
+                    tint = CelestialPalette.IceCyanLight,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column {
+                    Text(
+                        text = "Clipboard",
+                        color = palette.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = item.subtitle,
+                        color = palette.textSecondary,
+                        fontSize = 9.5.sp,
+                        lineHeight = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(8.dp),
+            ) {
+                Icon(
+                    imageVector = when (item.kind) {
+                        "video" -> Icons.Rounded.Videocam
+                        "image" -> Icons.Rounded.Image
+                        else -> Icons.Rounded.Description
+                    },
+                    contentDescription = item.label,
+                    tint = CelestialPalette.IceCyanLight,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = item.label,
+                    color = palette.textSecondary,
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Video duration micro-pill
+        if (item.kind == "video") {
+            val totalSec = (item.durationMs / 1000L).coerceAtLeast(0L)
+            val durLabel = "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0xB8070B14))
+                    .border(0.6.dp, Color(0x2CE2F0FF), RoundedCornerShape(99.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = CelestialPalette.Starlight,
+                    modifier = Modifier.size(11.dp),
+                )
+                Text(
+                    text = durLabel,
+                    color = CelestialPalette.Starlight,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        // Multi-select numbered Lunar Pearl badge (or subtle ring when select mode active)
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .shadow(4.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(CelestialPalette.PearlPillBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "$selectionIndex",
+                    color = CelestialPalette.PearlPillInk,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        } else if (multiSelectActive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x70070B14))
+                    .border(1.2.dp, Color(0x90E2F0FF), CircleShape),
+            )
+        }
     }
 }
 

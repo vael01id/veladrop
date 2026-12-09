@@ -1,0 +1,131 @@
+pub mod ble;
+pub mod commands;
+pub mod config;
+pub mod core;
+pub mod discovery;
+pub mod mime;
+pub mod prober;
+pub mod protocol;
+pub mod receiver;
+pub mod sender;
+pub mod state;
+pub mod tls;
+pub mod webdrop;
+pub mod win32_native;
+
+#[cfg(test)]
+mod tests;
+
+use crate::commands::*;
+use crate::core::VelaCore;
+use crate::protocol::OverlayMode;
+use std::sync::Arc;
+use tauri::Manager;
+use tauri_plugin_global_shortcut::{Code, Modifiers, ShortcutState};
+
+pub fn run() {
+    crate::tls::init_crypto_provider();
+    let (core, event_rx) = VelaCore::initialize();
+    let event_rx_slot = std::sync::Mutex::new(Some(event_rx));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(core) = app.try_state::<Arc<VelaCore>>() {
+                core.show_popover();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let Some(core) = app.try_state::<Arc<VelaCore>>() else {
+                        return;
+                    };
+                    if shortcut.key == Code::Escape {
+                        core.close_portal();
+                    } else if shortcut.key == Code::KeyB
+                        && shortcut.mods.contains(Modifiers::SHIFT)
+                        && (shortcut.mods.contains(Modifiers::CONTROL)
+                            || shortcut.mods.contains(Modifiers::SUPER))
+                    {
+                        let is_portal =
+                            core.state.read().unwrap().overlay_mode == OverlayMode::Portal;
+                        if is_portal {
+                            core.close_portal();
+                        } else {
+                            core.open_portal(false);
+                        }
+                    }
+                })
+                .build(),
+        )
+        .manage(core.clone())
+        .invoke_handler(tauri::generate_handler![
+            vela_get_state,
+            vela_overlay_ignore_mouse,
+            vela_set_interactive_rects,
+            vela_confirm_file_drag,
+            vela_close_portal,
+            vela_open_portal,
+            vela_begin_incoming_close,
+            vela_dismiss_capsule,
+            vela_get_cached_drag_paths,
+            vela_portal_drop,
+            vela_send_files,
+            vela_pick_and_send_files,
+            vela_pick_and_send_folder,
+            vela_skip_incoming_batch_item,
+            vela_cancel_incoming_batch,
+            vela_cancel_incoming_single,
+            vela_skip_outgoing_batch_item,
+            vela_cancel_outgoing_batch,
+            vela_cancel_outgoing_single,
+            vela_send_clipboard,
+            vela_request_pair,
+            vela_pair_by_ip,
+            vela_respond_pair,
+            vela_unpair_device,
+            vela_set_active_target,
+            vela_refresh_discovery,
+            vela_set_auto_clipboard_sync,
+            vela_set_auto_open_received,
+            vela_set_sort_by_category,
+            vela_set_ble_proximity_enabled,
+            vela_set_start_on_login,
+            vela_get_clipboard_preview,
+            vela_copy_file,
+            vela_copy_item,
+            vela_open_path,
+            vela_open_external_url,
+            vela_reveal_in_folder,
+            vela_open_drop_folder,
+            vela_start_web_drop,
+            vela_stop_web_drop,
+            vela_pick_web_drop_files,
+            vela_remove_web_drop_file,
+            vela_set_guest_mode,
+            vela_respond_guest_request,
+            vela_pick_and_send_guest_file,
+            vela_start_drag,
+            vela_hide_popover,
+        ])
+        .setup(move |app| {
+            let core_state = app.state::<Arc<VelaCore>>();
+            if let Some(rx) = event_rx_slot.lock().unwrap().take() {
+                core_state.start(app.handle().clone(), rx);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Vela Tauri application")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
+}

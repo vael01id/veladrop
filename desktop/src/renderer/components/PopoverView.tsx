@@ -19,7 +19,9 @@ import {
   Moon,
   Music,
   Power,
+  QrCode,
   Radar,
+  Radio,
   RefreshCw,
   Smartphone,
   Sun,
@@ -91,20 +93,33 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
   const [ipPairing, setIpPairing] = useState(false);
   const [ipStatus, setIpStatus] = useState<{ text: string; isError: boolean } | null>(null);
   const [copiedTsIp, setCopiedTsIp] = useState(false);
+  const [showWebDrop, setShowWebDrop] = useState(false);
+  const [copiedDropUrl, setCopiedDropUrl] = useState(false);
+  const [guestSendingId, setGuestSendingId] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const noticeTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const tsTimerRef = useRef<number | null>(null);
+  const dropCopyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', resolvedTheme);
   }, [resolvedTheme]);
 
   useEffect(() => {
+    if (!state.guestModeExpiresAt && !state.webDrop?.expiresAt) return;
+    setNowTick(Date.now());
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [state.guestModeExpiresAt, state.webDrop?.expiresAt]);
+
+  useEffect(() => {
     return () => {
       if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
       if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
       if (tsTimerRef.current) window.clearTimeout(tsTimerRef.current);
+      if (dropCopyTimerRef.current) window.clearTimeout(dropCopyTimerRef.current);
     };
   }, []);
 
@@ -234,6 +249,15 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
     }
   };
 
+  const handleSendFolderTo = async (target: EnrichedDevice) => {
+    const res = await window.vela.pickAndSendFolder(target.deviceId);
+    if (res.ok) {
+      flashNotice(`Sent folder to ${target.name}`);
+    } else if (res.error && res.error !== 'Cancelled') {
+      flashNotice(res.error);
+    }
+  };
+
   const handleSendClipboardTo = async (target: EnrichedDevice) => {
     const res = await window.vela.sendClipboard(target.deviceId);
     flashNotice(res.ok ? `Clipboard sent to ${target.name}` : res.error || 'Clipboard empty');
@@ -260,6 +284,49 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
       flashNotice('Item no longer available to copy');
     }
   };
+
+  const handleCopyWebDropUrl = async () => {
+    const url = state.webDrop?.url;
+    if (!url) return;
+    const ok = await window.vela.copyItem({ kind: 'clipboard', text: url });
+    if (ok) {
+      setCopiedDropUrl(true);
+      if (dropCopyTimerRef.current) window.clearTimeout(dropCopyTimerRef.current);
+      dropCopyTimerRef.current = window.setTimeout(() => {
+        dropCopyTimerRef.current = null;
+        setCopiedDropUrl(false);
+      }, 1700);
+    }
+  };
+
+  const handleGuestSendTo = async (dev: EnrichedDevice) => {
+    setGuestSendingId(dev.deviceId);
+    try {
+      const res = await window.vela.pickAndSendGuestFile(dev.deviceId);
+      if (res.ok) {
+        flashNotice(`Guest file sent to ${dev.name}`);
+      } else if (res.error && res.error !== 'Cancelled') {
+        flashNotice(res.error);
+      }
+    } finally {
+      setGuestSendingId(null);
+    }
+  };
+
+  const formatCountdown = (expiresAt: number | null | undefined): string => {
+    if (!expiresAt) return '';
+    const remSec = Math.max(0, Math.ceil((expiresAt - nowTick) / 1000));
+    const m = Math.floor(remSec / 60);
+    const s = remSec % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  const guestActive = Boolean(state.guestModeExpiresAt && state.guestModeExpiresAt > nowTick);
+  const guestCountdown = guestActive ? formatCountdown(state.guestModeExpiresAt) : '';
+  const webDrop = state.webDrop;
+  const webDropActive = Boolean(webDrop?.active && (!webDrop.expiresAt || webDrop.expiresAt > nowTick));
+  const webDropCountdown = webDropActive ? formatCountdown(webDrop.expiresAt) : '';
+  const pendingGuest = state.pendingGuestRequest;
 
   const pairedOnlineCount = pairedDevices.filter((d) => d.online).length;
   const pendingPair = state.pendingPairRequest;
@@ -456,6 +523,43 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
           );
         })()}
 
+        {/* Pending Guest Share Banner */}
+        {pendingGuest && (
+          <section className="popover-pair-banner">
+            <div className="popover-pair-banner-top">
+              <div className="popover-pair-icon">
+                <Radio size={14} />
+              </div>
+              <div className="popover-pair-info">
+                <div className="popover-pair-heading">
+                  {pendingGuest.fromName} wants to send (Guest)
+                </div>
+                <div className="popover-pair-code-line">
+                  {pendingGuest.fileName} · {formatBytes(pendingGuest.fileSize)}
+                </div>
+              </div>
+            </div>
+            <div className="popover-pair-btn-row">
+              <button
+                type="button"
+                className="pop-btn-pearl"
+                onClick={() => void window.vela.respondGuestRequest(pendingGuest.requestId, true)}
+              >
+                <Check size={13} strokeWidth={2.3} />
+                <span>Accept</span>
+              </button>
+              <button
+                type="button"
+                className="pop-btn-quiet"
+                onClick={() => void window.vela.respondGuestRequest(pendingGuest.requestId, false)}
+              >
+                <X size={13} />
+                <span>Decline</span>
+              </button>
+            </div>
+          </section>
+        )}
+
         {/* Paired Devices */}
         <section className="popover-section">
           <div className="popover-section-row">
@@ -568,34 +672,56 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
               onClick={() => void handleSendFilesTo(selectedTarget)}
             >
               <div className="pop-dropzone-copy">
-                <div className="pop-dropzone-main">Drop files for {selectedTarget.name}</div>
+                <div className="pop-dropzone-main">Drop files or folders for {selectedTarget.name}</div>
                 <div className="pop-dropzone-sub">
                   {selectedTarget.online
                     ? 'Or drag straight into the top Celestial Portal'
                     : 'Waiting for LAN or Tailscale connection'}
                 </div>
               </div>
-              <button
-                type="button"
-                className="pop-btn-pearl is-sm"
-                disabled={!selectedTarget.online}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleSendFilesTo(selectedTarget);
-                }}
-              >
-                <Upload size={12} />
-                <span>Send</span>
-              </button>
+              <div className="pop-dropzone-actions">
+                <button
+                  type="button"
+                  className="pop-micro-btn"
+                  title={`Send folder to ${selectedTarget.name}`}
+                  disabled={!selectedTarget.online}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSendFolderTo(selectedTarget);
+                  }}
+                >
+                  <FolderOpen size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="pop-btn-pearl is-sm"
+                  disabled={!selectedTarget.online}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSendFilesTo(selectedTarget);
+                  }}
+                >
+                  <Upload size={12} />
+                  <span>Send</span>
+                </button>
+              </div>
             </div>
           )}
         </section>
 
-        {/* Nearby & Pair via IP / Tailscale */}
+        {/* Nearby, Web Drop / QR & Pair via IP / Tailscale */}
         <section className="popover-section">
           <div className="popover-section-row">
             <span className="popover-section-label">Nearby</span>
             <div className="popover-section-tools">
+              <button
+                type="button"
+                className={`pop-ip-toggle ${showWebDrop || webDropActive ? 'is-open' : ''}`}
+                onClick={() => setShowWebDrop((v) => !v)}
+              >
+                <QrCode size={11} />
+                <span>{webDropActive ? `Web Drop · ${webDropCountdown}` : 'Web Drop / QR'}</span>
+              </button>
               <button
                 type="button"
                 className={`pop-ip-toggle ${showIpPair ? 'is-open' : ''}`}
@@ -605,11 +731,120 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
                 }}
               >
                 <Globe size={11} />
-                <span>Pair via IP / Tailscale</span>
+                <span>IP / Tailscale</span>
               </button>
               <span className="popover-count">{nearbyUnpaired.length}</span>
             </div>
           </div>
+
+          {(showWebDrop || webDropActive) && (
+            <div className="pop-webdrop-card">
+              <div className="pop-webdrop-head">
+                <div className="pop-webdrop-title-wrap">
+                  <span className={`pop-dot ${webDropActive ? 'is-ready' : 'is-offline'}`} />
+                  <span className="pop-webdrop-title">Zero-Install Web Drop</span>
+                  {webDropActive && (
+                    <span className="pop-webdrop-timer pop-mono">{webDropCountdown}</span>
+                  )}
+                </div>
+                {webDropActive ? (
+                  <button
+                    type="button"
+                    className="pop-ts-btn"
+                    onClick={async () => {
+                      await window.vela.stopWebDrop();
+                      flashNotice('Web Drop stopped');
+                    }}
+                  >
+                    <X size={11} />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="pop-btn-pearl is-xs"
+                    onClick={async () => {
+                      await window.vela.startWebDrop();
+                      setShowWebDrop(true);
+                      flashNotice('Web Drop active for 15m');
+                    }}
+                  >
+                    <QrCode size={11} />
+                    <span>Start</span>
+                  </button>
+                )}
+              </div>
+
+              {webDropActive && webDrop ? (
+                <>
+                  <div className="pop-webdrop-grid">
+                    {webDrop.qrSvg && (
+                      <div
+                        className="pop-webdrop-qr"
+                        dangerouslySetInnerHTML={{ __html: webDrop.qrSvg }}
+                      />
+                    )}
+                    <div className="pop-webdrop-meta">
+                      <div className="pop-webdrop-pin-row">
+                        <span className="pop-ts-label">PIN</span>
+                        <span className="pop-webdrop-pin pop-mono">
+                          {webDrop.pin.length === 6
+                            ? `${webDrop.pin.slice(0, 3)} ${webDrop.pin.slice(3)}`
+                            : webDrop.pin}
+                        </span>
+                      </div>
+                      <div className="pop-webdrop-url pop-mono" title={webDrop.url}>
+                        {webDrop.url.replace(/\?pin=.*/, '')}
+                      </div>
+                      <div className="pop-webdrop-actions">
+                        <button
+                          type="button"
+                          className={`pop-ts-btn ${copiedDropUrl ? 'is-copied' : ''}`}
+                          onClick={() => void handleCopyWebDropUrl()}
+                        >
+                          {copiedDropUrl ? <Check size={11} strokeWidth={2.5} /> : <Copy size={11} />}
+                          <span>{copiedDropUrl ? 'Copied' : 'Copy URL'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="pop-ts-btn"
+                          onClick={() => void window.vela.pickWebDropFiles()}
+                        >
+                          <Upload size={11} />
+                          <span>Share File</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {webDrop.sharedFiles.length > 0 && (
+                    <div className="pop-webdrop-files">
+                      {webDrop.sharedFiles.map((f) => (
+                        <div key={f.id} className="pop-webdrop-file-row">
+                          <span className="pop-webdrop-file-name" title={f.name}>
+                            {f.name}
+                          </span>
+                          <span className="pop-webdrop-file-size">{formatBytes(f.sizeBytes)}</span>
+                          <button
+                            type="button"
+                            className="pop-webdrop-rm"
+                            title="Remove shared file"
+                            onClick={() => void window.vela.removeWebDropFile(f.id)}
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="pop-webdrop-sub">
+                  Share &amp; receive files with any iPhone, Mac, or Linux browser on the same Wi-Fi — zero app install.
+                </div>
+              )}
+            </div>
+          )}
 
           {state.selfDevice.tailscaleIp && (
             <div className="pop-ts-bar">
@@ -674,21 +909,35 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
                     <div className="pop-device-meta">
                       <div className="pop-device-name">
                         <span className="pop-device-name-text">{dev.name}</span>
+                        {dev.guestMode && <span className="pop-target-tag">Guest</span>}
                       </div>
                       <div className="pop-device-status">
                         <span className="pop-dot is-ready" />
                         <span className="pop-mono">{dev.lanIp || dev.tailscaleIp || 'LAN'}</span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="pop-btn-pearl is-sm"
-                      disabled={pairingId === dev.deviceId}
-                      onClick={() => void handleRequestPair(dev)}
-                    >
-                      <Link2 size={12} />
-                      <span>{isSending ? 'Sent…' : 'Pair'}</span>
-                    </button>
+                    <div className="pop-device-actions">
+                      {dev.guestMode && (
+                        <button
+                          type="button"
+                          className="pop-btn-quiet is-sm"
+                          disabled={guestSendingId === dev.deviceId}
+                          onClick={() => void handleGuestSendTo(dev)}
+                        >
+                          <Upload size={11} />
+                          <span>{guestSendingId === dev.deviceId ? 'Wait…' : 'Send (Guest)'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="pop-btn-pearl is-sm"
+                        disabled={pairingId === dev.deviceId}
+                        onClick={() => void handleRequestPair(dev)}
+                      >
+                        <Link2 size={12} />
+                        <span>{isSending ? 'Sent…' : 'Pair'}</span>
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -703,6 +952,40 @@ export function PopoverView({ state }: { state: DesktopStateSnapshot }) {
           </div>
 
           <div className="pop-settings-group">
+            <div className="pop-setting-row">
+              <div className="pop-setting-left">
+                <div className="pop-setting-icon">
+                  <Radio size={14} />
+                </div>
+                <div className="pop-setting-copy">
+                  <div className="pop-setting-title">
+                    Everyone (10m)
+                    {guestActive && (
+                      <span className="pop-guest-countdown pop-mono"> · {guestCountdown}</span>
+                    )}
+                  </div>
+                  <div className="pop-setting-sub">
+                    {guestActive
+                      ? 'Visible to nearby guests · Approval required'
+                      : 'Receive files from nearby guests without pairing'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={guestActive}
+                aria-label="Everyone (10m)"
+                className={`celestial-switch ${guestActive ? 'is-on' : ''}`}
+                onClick={async () => {
+                  const res = await window.vela.setGuestMode(!guestActive);
+                  flashNotice(res.active ? 'Everyone (10m) Guest Share ON' : 'Guest Share OFF');
+                }}
+              >
+                <span className="celestial-switch-thumb" />
+              </button>
+            </div>
+
             <div className="pop-setting-row">
               <div className="pop-setting-left">
                 <div className="pop-setting-icon">

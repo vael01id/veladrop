@@ -47,14 +47,25 @@ import {
   type IncomingUploadProgress,
   type IncomingUploadStart,
 } from './receiver';
-import { BeamSender } from './sender';
+import { BeamSender, type PeerTlsInfo } from './sender';
 import { SignalingClient } from './signaling';
+import {
+  destroyPinnedHttpsAgents,
+  ensureTlsIdentity,
+  pinnedHttpsGetJson,
+  type TlsIdentity,
+} from './tls';
 import { createTrayIcon } from './trayIcon';
+import { WebDropManager } from './webdrop';
 import { Win32Helper } from './win32';
 import {
+  GUEST_MODE_DURATION_MS,
   HEADERS,
   PATHS,
   PORTS,
+  extractSingleHandoffUrl,
+  normalizeCertFingerprint,
+  type AuthCertResponse,
   type BatchCancelPayload,
   type BleProximityStatus,
   type DemoIngestPreview,
@@ -62,6 +73,7 @@ import {
   type DeviceKind,
   type DeviceRecord,
   type EnrichedDevice,
+  type GuestRequestPayload,
   type IncomingBatchItemState,
   type IncomingBatchState,
   type IncomingCapsuleState,
@@ -74,6 +86,7 @@ import {
   type PairRespondPayload,
   type PassiveNotice,
   type PeerRoute,
+  type PendingGuestRequest,
   type PendingPairRequest,
   type TransferHistoryItem,
   type TransferKind,
@@ -109,6 +122,8 @@ interface HealthProbeResult {
   service: string;
   lanIp?: string;
   tailscaleIp?: string;
+  httpsPort?: number;
+  certFingerprint?: string;
 }
 
 function httpGetHealth(host: string, port: number, timeoutMs = 2500): Promise<HealthProbeResult | null> {
@@ -148,11 +163,14 @@ function httpGetHealth(host: string, port: number, timeoutMs = 2500): Promise<He
               service?: string;
               lanIp?: string;
               tailscaleIp?: string;
+              httpsPort?: number;
+              certFingerprint?: string;
             };
             if (!parsed.ok || !parsed.deviceId) {
               finish(null);
               return;
             }
+            const parsedFp = normalizeCertFingerprint(parsed.certFingerprint);
             finish({
               ok: true,
               rttMs: Math.max(1, Date.now() - start),
@@ -163,6 +181,10 @@ function httpGetHealth(host: string, port: number, timeoutMs = 2500): Promise<He
               ...(typeof parsed.tailscaleIp === 'string'
                 ? { tailscaleIp: parsed.tailscaleIp.trim() }
                 : {}),
+              ...(typeof parsed.httpsPort === 'number' && parsed.httpsPort > 0
+                ? { httpsPort: parsed.httpsPort }
+                : {}),
+              ...(parsedFp ? { certFingerprint: parsedFp } : {}),
             });
           } catch {
             finish(null);
@@ -246,6 +268,7 @@ function httpCheckPairedAuth(
           Connection: 'close',
           'Content-Type': 'application/json',
           'Content-Length': String(payload.length),
+          Authorization: `Bearer ${token}`,
           [HEADERS.senderId]: senderId,
           [HEADERS.token]: token,
         },
@@ -256,7 +279,7 @@ function httpCheckPairedAuth(
         const code = res.statusCode || 500;
         if (code === 401) {
           finish('unpaired');
-        } else if (code === 400 || (code >= 200 && code < 300)) {
+        } else if (code === 400 || code === 426 || (code >= 200 && code < 300)) {
           finish('paired');
         } else {
           finish('error');
@@ -331,6 +354,112 @@ function sha256Hex(data: string | Buffer): string {
     : crypto.createHash('sha256').update(data).digest('hex');
 }
 
+async function httpsGetPinnedHealth(
+  host: string,
+  httpsPort: number,
+  expectedFingerprint: string,
+  timeoutMs = 2500
+): Promise<HealthProbeResult | null> {
+  if (!host || !httpsPort || !expectedFingerprint) return null;
+  const start = Date.now();
+  try {
+    const res = await pinnedHttpsGetJson<{
+      ok?: boolean;
+      deviceId?: string;
+      name?: string;
+      service?: string;
+      lanIp?: string;
+      tailscaleIp?: string;
+      httpsPort?: number;
+      certFingerprint?: string;
+    }>(host, httpsPort, PATHS.health, expectedFingerprint, {}, timeoutMs);
+    const parsed = res.data;
+    if (res.status !== 200 || !parsed?.ok || !parsed.deviceId) return null;
+    const parsedFp = normalizeCertFingerprint(parsed.certFingerprint);
+    return {
+      ok: true,
+      rttMs: Math.max(1, Date.now() - start),
+      deviceId: String(parsed.deviceId),
+      name: String(parsed.name || parsed.deviceId),
+      service: String(parsed.service || ''),
+      ...(typeof parsed.lanIp === 'string' ? { lanIp: parsed.lanIp.trim() } : {}),
+      ...(typeof parsed.tailscaleIp === 'string' ? { tailscaleIp: parsed.tailscaleIp.trim() } : {}),
+      ...(typeof parsed.httpsPort === 'number' && parsed.httpsPort > 0
+        ? { httpsPort: parsed.httpsPort }
+        : { httpsPort }),
+      ...(parsedFp ? { certFingerprint: parsedFp } : { certFingerprint: expectedFingerprint }),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function httpGetAuthCert(
+  host: string,
+  port: number,
+  selfDeviceId: string,
+  sharedSecret: string,
+  timeoutMs = 2500
+): Promise<AuthCertResponse | null> {
+  return new Promise((resolve) => {
+    if (!host || !port || !sharedSecret) {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const finish = (val: AuthCertResponse | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const req = http.get(
+      {
+        hostname: host,
+        port,
+        path: PATHS.authCert,
+        timeout: timeoutMs,
+        headers: {
+          Authorization: `Bearer ${sharedSecret}`,
+          [HEADERS.token]: sharedSecret,
+          [HEADERS.senderId]: selfDeviceId,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          if ((res.statusCode || 500) !== 200) {
+            finish(null);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Partial<AuthCertResponse>;
+            const fp = normalizeCertFingerprint(parsed.certFingerprint);
+            if (!parsed.ok || !parsed.deviceId || !parsed.httpsPort || !fp) {
+              finish(null);
+              return;
+            }
+            finish({
+              ok: true,
+              deviceId: String(parsed.deviceId),
+              httpsPort: Number(parsed.httpsPort),
+              certFingerprint: fp,
+            });
+          } catch {
+            finish(null);
+          }
+        });
+        res.on('error', () => finish(null));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      finish(null);
+    });
+    req.on('error', () => finish(null));
+  });
+}
+
 function generateSixDigitCode(): string {
   const n = crypto.randomInt(100000, 1000000);
   const s = String(n);
@@ -345,12 +474,14 @@ interface InternalPairPending {
 
 class VelaApp {
   private config: DesktopConfig;
+  private tlsIdentity: TlsIdentity;
   private win32 = new Win32Helper();
   private discovery: LanDiscovery;
   private signaling: SignalingClient;
   private receiver: LocalHttpReceiver;
   private sender: BeamSender;
   private prober = new PeerProber();
+  private tlsUpgradeInFlight = new Map<string, Promise<PeerTlsInfo | null>>();
 
   private overlayWin: BrowserWindow | null = null;
   private popoverWin: BrowserWindow | null = null;
@@ -369,6 +500,15 @@ class VelaApp {
 
   private pendingPair: InternalPairPending | null = null;
   private pendingPairTimer: NodeJS.Timeout | null = null;
+
+  private webDrop: WebDropManager;
+  private guestModeExpiresAt: number | null = null;
+  private guestModeTimer: NodeJS.Timeout | null = null;
+  private pendingGuest: {
+    request: PendingGuestRequest;
+    resolve: (accepted: boolean) => void;
+    timer: NodeJS.Timeout;
+  } | null = null;
 
   private activeIncoming: IncomingCapsuleState | null = null;
   private activeIncomingBatch: IncomingBatchState | null = null;
@@ -461,6 +601,11 @@ class VelaApp {
 
   constructor() {
     this.config = loadConfig();
+    this.tlsIdentity = ensureTlsIdentity(
+      this.config.tlsCertPath,
+      this.config.tlsKeyPath,
+      this.config.deviceId
+    );
     this.autoClipboardSync = this.config.autoClipboardSync;
     this.autoOpenReceived = this.config.autoOpenReceived;
     this.sortByCategory = this.config.sortByCategory;
@@ -496,12 +641,24 @@ class VelaApp {
       }
     }
 
-    this.discovery = new LanDiscovery(this.config);
+    this.webDrop = new WebDropManager(() => this.broadcastState());
+    this.discovery = new LanDiscovery(
+      this.config,
+      this.tlsIdentity.certFingerprint,
+      () => this.getGuestStatus()
+    );
     this.signaling = new SignalingClient(this.config);
     this.receiver = new LocalHttpReceiver(
       this.config,
-      (senderId) => this.pairedMap.get(senderId)?.sharedSecret ?? null,
-      () => this.sortByCategory
+      this.tlsIdentity,
+      (senderId) => this.pairedMap.get(senderId) ?? null,
+      (token) => this.findPairedByToken(token),
+      () => this.sortByCategory,
+      this.webDrop,
+      {
+        getGuestStatus: () => this.getGuestStatus(),
+        onGuestRequest: (req) => this.handleIncomingGuestRequest(req),
+      }
     );
     this.sender = new BeamSender(
       this.config,
@@ -542,10 +699,177 @@ class VelaApp {
           error: entry.error,
           timestamp: Date.now(),
         });
-      }
+      },
+      (deviceId) => this.resolvePeerTls(deviceId),
+      (target) => this.ensurePeerTlsPin(target)
     );
 
     this.rebuildDeviceList(false);
+  }
+
+  private findPairedByToken(providedToken: string): PairedDeviceRecord | null {
+    if (!providedToken) return null;
+    const providedBuf = Buffer.from(providedToken, 'utf8');
+    for (const peer of this.pairedMap.values()) {
+      if (!peer.sharedSecret) continue;
+      const secretBuf = Buffer.from(peer.sharedSecret, 'utf8');
+      if (secretBuf.length === providedBuf.length && crypto.timingSafeEqual(secretBuf, providedBuf)) {
+        return peer;
+      }
+    }
+    return null;
+  }
+
+  private resolvePeerTls(deviceId: string): PeerTlsInfo | null {
+    const peer = this.pairedMap.get(deviceId);
+    const fp = normalizeCertFingerprint(peer?.certFingerprint);
+    if (!peer || !fp) return null;
+    return {
+      httpsPort: peer.httpsPort || peer.httpPort + PORTS.httpsPortOffset,
+      certFingerprint: fp,
+    };
+  }
+
+  private async ensurePeerTlsPin(
+    target: DeviceRecord & { route?: string }
+  ): Promise<PeerTlsInfo | null> {
+    const existing = this.resolvePeerTls(target.deviceId);
+    if (existing) return existing;
+
+    const inflight = this.tlsUpgradeInFlight.get(target.deviceId);
+    if (inflight) return inflight;
+
+    const job = (async (): Promise<PeerTlsInfo | null> => {
+      const paired = this.pairedMap.get(target.deviceId);
+      if (!paired || !paired.sharedSecret) return null;
+      const httpPort = paired.httpPort || target.httpPort || PORTS.android;
+      const preferTs = target.route === 'tailscale' || !paired.lanIp;
+      const candidateHosts = Array.from(
+        new Set(
+          (preferTs
+            ? [paired.tailscaleIp || target.tailscaleIp, paired.lanIp || target.lanIp]
+            : [paired.lanIp || target.lanIp, paired.tailscaleIp || target.tailscaleIp]
+          ).filter((h): h is string => Boolean(h))
+        )
+      );
+
+      for (const host of candidateHosts) {
+        const timeoutMs = isTailscaleIp(host) ? 4000 : 1200;
+        const authCert = await httpGetAuthCert(
+          host,
+          httpPort,
+          this.config.deviceId,
+          paired.sharedSecret,
+          timeoutMs
+        );
+        if (!authCert || authCert.deviceId !== paired.deviceId) continue;
+        const fp = normalizeCertFingerprint(authCert.certFingerprint);
+        if (!fp) continue;
+        const httpsPort = authCert.httpsPort || httpPort + PORTS.httpsPortOffset;
+
+        // Cryptographically verify peer HTTPS server owns this exact cert before pinning
+        const verified = await httpsGetPinnedHealth(host, httpsPort, fp, timeoutMs);
+        if (!verified || verified.deviceId !== paired.deviceId) continue;
+
+        paired.certFingerprint = fp;
+        paired.httpsPort = httpsPort;
+        this.persistPaired();
+        this.prober.clearCache();
+        this.rebuildDeviceList(true);
+        console.log(
+          `[Vela] Locked TLS pin for ${paired.name} (${paired.deviceId}) on :${httpsPort}`
+        );
+        return { httpsPort, certFingerprint: fp };
+      }
+      return null;
+    })();
+
+    this.tlsUpgradeInFlight.set(target.deviceId, job);
+    try {
+      return await job;
+    } finally {
+      if (this.tlsUpgradeInFlight.get(target.deviceId) === job) {
+        this.tlsUpgradeInFlight.delete(target.deviceId);
+      }
+    }
+  }
+
+  private getGuestStatus(): { active: boolean; expiresInSec: number } {
+    if (this.guestModeExpiresAt === null) return { active: false, expiresInSec: 0 };
+    const remainingMs = this.guestModeExpiresAt - Date.now();
+    if (remainingMs <= 0) {
+      this.setGuestMode(false);
+      return { active: false, expiresInSec: 0 };
+    }
+    return { active: true, expiresInSec: Math.ceil(remainingMs / 1000) };
+  }
+
+  private setGuestMode(enabled: boolean): { active: boolean; expiresAt: number | null } {
+    if (this.guestModeTimer) {
+      clearTimeout(this.guestModeTimer);
+      this.guestModeTimer = null;
+    }
+    if (enabled) {
+      this.guestModeExpiresAt = Date.now() + GUEST_MODE_DURATION_MS;
+      this.guestModeTimer = setTimeout(() => {
+        this.guestModeTimer = null;
+        this.guestModeExpiresAt = null;
+        this.resolvePendingGuest(false);
+        this.broadcastState();
+      }, GUEST_MODE_DURATION_MS);
+    } else {
+      this.guestModeExpiresAt = null;
+      this.resolvePendingGuest(false);
+    }
+    if (!process.argv.includes('--capture-popover') && !process.argv.includes('--capture-only')) {
+      this.discovery.scanNow();
+    }
+    this.broadcastState();
+    return { active: this.guestModeExpiresAt !== null, expiresAt: this.guestModeExpiresAt };
+  }
+
+  private resolvePendingGuest(accepted: boolean, expectedRequestId?: string): boolean {
+    const cur = this.pendingGuest;
+    if (!cur) return false;
+    if (expectedRequestId && cur.request.requestId !== expectedRequestId) return false;
+    clearTimeout(cur.timer);
+    this.pendingGuest = null;
+    cur.resolve(accepted);
+    this.syncHitTester();
+    this.broadcastState();
+    return true;
+  }
+
+  private handleIncomingGuestRequest(req: GuestRequestPayload): Promise<boolean> {
+    if (!this.getGuestStatus().active) return Promise.resolve(false);
+    if (this.pendingGuest) {
+      this.resolvePendingGuest(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const requestId = crypto.randomUUID();
+      const pending: PendingGuestRequest = {
+        requestId,
+        transferId: req.transferId,
+        fromDeviceId: req.fromDeviceId,
+        fromName: req.fromName,
+        fromPlatform: String(req.fromPlatform || 'device'),
+        fileName: req.fileName,
+        fileSize: req.fileSize,
+        mimeType: req.mimeType || 'application/octet-stream',
+        createdAt: Date.now(),
+      };
+      const timer = setTimeout(() => {
+        this.resolvePendingGuest(false, requestId);
+      }, 45_000);
+      this.pendingGuest = { request: pending, resolve, timer };
+      const overlay = this.ensureOverlayWindow();
+      if (!overlay.isDestroyed()) {
+        this.repositionOverlay();
+        this.showOverlaySafely(overlay);
+      }
+      this.syncHitTester();
+      this.broadcastState();
+    });
   }
 
   private buildSelfRecord(): DeviceRecord {
@@ -558,6 +882,8 @@ class VelaApp {
       lanIp: this.config.lanIp,
       tailscaleIp: this.config.tailscaleIp,
       httpPort: this.config.httpPort,
+      httpsPort: this.config.httpsPort,
+      certFingerprint: this.tlsIdentity.certFingerprint,
       rttMs: 0,
       lastSeen: Date.now(),
       accentColor: this.config.accentColor,
@@ -622,6 +948,8 @@ class VelaApp {
         lanIp: paired.lanIp,
         tailscaleIp: paired.tailscaleIp,
         httpPort: paired.httpPort,
+        ...(paired.httpsPort ? { httpsPort: paired.httpsPort } : {}),
+        ...(paired.certFingerprint ? { certFingerprint: paired.certFingerprint } : {}),
         rttMs: null,
         lastSeen: paired.pairedAt,
         accentColor: paired.accentColor,
@@ -631,13 +959,16 @@ class VelaApp {
     // 2. Overlay live signaling peers (optional custom server)
     for (const dev of this.signalingPeers.values()) {
       if (dev.deviceId === this.config.deviceId) continue;
-      const isPaired = this.pairedMap.has(dev.deviceId);
+      const pairedRec = this.pairedMap.get(dev.deviceId);
+      const isPaired = Boolean(pairedRec);
       const prev = merged.get(dev.deviceId);
       merged.set(dev.deviceId, {
         ...dev,
         paired: isPaired,
         lanIp: dev.lanIp || prev?.lanIp || '',
         tailscaleIp: dev.tailscaleIp || prev?.tailscaleIp || '',
+        ...(pairedRec?.httpsPort ? { httpsPort: pairedRec.httpsPort } : {}),
+        ...(pairedRec?.certFingerprint ? { certFingerprint: pairedRec.certFingerprint } : {}),
       });
     }
 
@@ -665,6 +996,13 @@ class VelaApp {
         ...dev,
         online: true,
         paired: isPaired,
+        // Never allow unauthenticated UDP beacons to overwrite a pinned certFingerprint!
+        ...(pairedRec
+          ? {
+              httpsPort: pairedRec.httpsPort,
+              certFingerprint: pairedRec.certFingerprint,
+            }
+          : {}),
       });
     }
     if (pairedMetadataChanged) {
@@ -1233,6 +1571,9 @@ class VelaApp {
     if (this.armDisarmTimer) clearTimeout(this.armDisarmTimer);
     if (this.passiveNoticeTimer) clearTimeout(this.passiveNoticeTimer);
     if (this.pendingPairTimer) clearTimeout(this.pendingPairTimer);
+    if (this.guestModeTimer) clearTimeout(this.guestModeTimer);
+    this.resolvePendingGuest(false);
+    this.webDrop.stop();
     if (this.proximityLockClearTimer) clearTimeout(this.proximityLockClearTimer);
     if (this.blePruneTimer) clearInterval(this.blePruneTimer);
     this.clearBatchPeelTimers();
@@ -1243,6 +1584,7 @@ class VelaApp {
     this.discovery.stop();
     this.signaling.stop();
     this.receiver.stop();
+    destroyPinnedHttpsAgents();
     this.tray?.destroy();
   }
 
@@ -1257,6 +1599,7 @@ class VelaApp {
       this.activeIncoming ||
         this.activeIncomingBatch ||
         this.pendingPair?.request.direction === 'incoming' ||
+        this.pendingGuest ||
         this.activeOutgoing ||
         this.activeOutgoingBatch
     );
@@ -1272,6 +1615,7 @@ class VelaApp {
         this.activeOutgoing ||
         this.activeOutgoingBatch ||
         this.pendingPair ||
+        this.pendingGuest ||
         this.passiveNotice
     );
   }
@@ -1290,6 +1634,7 @@ class VelaApp {
       this.overlayHideTimer = null;
       if (this.isShuttingDown || this.hasVisibleOverlayContent()) return;
       if (this.overlayWin && !this.overlayWin.isDestroyed()) {
+        this.overlayWin.setFocusable(false);
         this.overlayWin.setAlwaysOnTop(true, 'floating');
         this.overlayWin.setIgnoreMouseEvents(true);
         this.lastOverlayClickable = false;
@@ -1332,7 +1677,8 @@ class VelaApp {
     } else {
       this.stopHitTester();
       this.interactiveRects = [];
-      // ALWAYS enforce click-through & revert z-order unconditionally so stale state can NEVER leave an invisible blocker!
+      // ALWAYS enforce non-focusable click-through & revert z-order unconditionally so stale state can NEVER leave an invisible blocker!
+      this.overlayWin.setFocusable(false);
       this.overlayWin.setAlwaysOnTop(true, 'floating');
       this.overlayWin.setIgnoreMouseEvents(true);
       this.lastOverlayClickable = false;
@@ -1380,8 +1726,8 @@ class VelaApp {
             },
           ];
 
-    // Guarantee incoming Pair Card is always clickable even during initial emerge animation
-    if (this.pendingPair?.request.direction === 'incoming') {
+    // Guarantee incoming Pair or Guest Share Card is always clickable even during initial emerge animation
+    if (this.pendingPair?.request.direction === 'incoming' || this.pendingGuest) {
       rects.push({
         x: Math.round(bounds.width / 2 - 176),
         y: 74,
@@ -1417,8 +1763,10 @@ class VelaApp {
     if (inside !== this.lastOverlayClickable) {
       this.lastOverlayClickable = inside;
       if (inside) {
+        this.overlayWin.setFocusable(true);
         this.overlayWin.setIgnoreMouseEvents(false);
       } else {
+        this.overlayWin.setFocusable(false);
         this.overlayWin.setIgnoreMouseEvents(true);
       }
     }
@@ -1573,6 +1921,7 @@ class VelaApp {
       const probeX = x + Math.round(width * 0.15);
       this.cancelOverlayHide();
       // Only cover the centered 15%-85% portal lip (never top-left app menus or top-right window controls!)
+      this.overlayWin.setFocusable(false);
       this.overlayWin.setBounds({ x: probeX, y, width: probeW, height: PROBE_HEIGHT });
       this.overlayWin.setIgnoreMouseEvents(false);
       this.lastOverlayClickable = true;
@@ -1594,6 +1943,7 @@ class VelaApp {
     if (!this.dragArmed) return;
     this.dragArmed = false;
     if (this.overlayMode !== 'portal' && this.overlayWin && !this.overlayWin.isDestroyed()) {
+      this.overlayWin.setFocusable(false);
       this.overlayWin.setAlwaysOnTop(true, 'floating');
       this.overlayWin.setIgnoreMouseEvents(true);
       this.lastOverlayClickable = false;
@@ -2244,6 +2594,7 @@ class VelaApp {
     if (!overlay.isDestroyed()) {
       this.repositionOverlay();
       this.cancelOverlayHide();
+      overlay.setFocusable(source === 'manual');
       overlay.setIgnoreMouseEvents(false);
       this.lastOverlayClickable = true;
       overlay.setAlwaysOnTop(true, 'floating');
@@ -2273,6 +2624,7 @@ class VelaApp {
       this.overlayMode = this.activeIncoming || this.activeIncomingBatch ? 'capsule' : 'idle';
     }
     if (this.overlayWin && !this.overlayWin.isDestroyed()) {
+      this.overlayWin.setFocusable(false);
       this.overlayWin.setIgnoreMouseEvents(true);
       this.lastOverlayClickable = false;
     }
@@ -2471,6 +2823,9 @@ class VelaApp {
       fromLanIp: this.config.lanIp,
       fromTailscaleIp: this.config.tailscaleIp,
       fromHttpPort: this.config.httpPort,
+      fromHttpsPort: this.config.httpsPort,
+      httpsPort: this.config.httpsPort,
+      certFingerprint: this.tlsIdentity.certFingerprint,
       accentColor: this.config.accentColor,
       code,
       secret,
@@ -2486,6 +2841,8 @@ class VelaApp {
         peerLanIp: peer.lanIp,
         peerTailscaleIp: peer.tailscaleIp,
         peerHttpPort: peer.httpPort,
+        ...(peer.httpsPort ? { peerHttpsPort: peer.httpsPort } : {}),
+        ...(peer.certFingerprint ? { peerCertFingerprint: peer.certFingerprint } : {}),
         accentColor: peer.accentColor,
         code,
         createdAt: Date.now(),
@@ -2621,6 +2978,10 @@ class VelaApp {
         probeTimeoutMs
       );
       if (authStatus !== 'unpaired') {
+        if (!existingPaired.certFingerprint && health.certFingerprint) {
+          const dev = this.findDevice(health.deviceId);
+          if (dev) void this.ensurePeerTlsPin(dev);
+        }
         const routeLabel = targetIsTs ? 'Tailscale' : 'LAN';
         const message = `Connected to ${health.name} via ${routeLabel}`;
         this.showPassiveNotice(message);
@@ -2641,6 +3002,9 @@ class VelaApp {
       fromLanIp: this.config.lanIp,
       fromTailscaleIp: this.config.tailscaleIp,
       fromHttpPort: this.config.httpPort,
+      fromHttpsPort: this.config.httpsPort,
+      httpsPort: this.config.httpsPort,
+      certFingerprint: this.tlsIdentity.certFingerprint,
       accentColor: this.config.accentColor,
       code,
       secret,
@@ -2656,6 +3020,8 @@ class VelaApp {
         peerLanIp,
         peerTailscaleIp,
         peerHttpPort: port,
+        ...(health.httpsPort ? { peerHttpsPort: health.httpsPort } : {}),
+        ...(health.certFingerprint ? { peerCertFingerprint: health.certFingerprint } : {}),
         accentColor: existingPaired?.accentColor || '#0A59F7',
         code,
         createdAt: Date.now(),
@@ -2715,6 +3081,14 @@ class VelaApp {
             ? req.peerLanIp
             : '';
 
+      const peerFp =
+        normalizeCertFingerprint(req.peerCertFingerprint) ||
+        normalizeCertFingerprint(existing?.certFingerprint);
+      const peerHttpsPort =
+        req.peerHttpsPort ||
+        existing?.httpsPort ||
+        (peerFp ? req.peerHttpPort + PORTS.httpsPortOffset : undefined);
+
       this.upsertPairedDevice({
         deviceId: req.peerId,
         name: req.peerName,
@@ -2723,6 +3097,8 @@ class VelaApp {
         lanIp: lanCandidate || existing?.lanIp || '',
         tailscaleIp: tsCandidate || existing?.tailscaleIp || '',
         httpPort: req.peerHttpPort,
+        ...(peerHttpsPort ? { httpsPort: peerHttpsPort } : {}),
+        ...(peerFp ? { certFingerprint: peerFp } : {}),
         accentColor: req.accentColor,
         pairedAt: Date.now(),
       });
@@ -2740,6 +3116,9 @@ class VelaApp {
       fromLanIp: this.config.lanIp,
       fromTailscaleIp: this.config.tailscaleIp,
       fromHttpPort: this.config.httpPort,
+      fromHttpsPort: this.config.httpsPort,
+      httpsPort: this.config.httpsPort,
+      certFingerprint: this.tlsIdentity.certFingerprint,
       accentColor: this.config.accentColor,
       accepted,
     };
@@ -2992,6 +3371,8 @@ class VelaApp {
           });
         }
 
+        const reqHttpsPort = payload.httpsPort || payload.fromHttpsPort;
+        const reqFp = normalizeCertFingerprint(payload.certFingerprint);
         this.rebuildDeviceList(false);
         this.setPendingPair({
           request: {
@@ -3003,6 +3384,8 @@ class VelaApp {
             peerLanIp: remoteIsTs ? '' : payload.fromLanIp,
             peerTailscaleIp: payload.fromTailscaleIp,
             peerHttpPort: payload.fromHttpPort,
+            ...(reqHttpsPort ? { peerHttpsPort: reqHttpsPort } : {}),
+            ...(reqFp ? { peerCertFingerprint: reqFp } : {}),
             accentColor: payload.accentColor,
             code: payload.code,
             createdAt: Date.now(),
@@ -3039,6 +3422,18 @@ class VelaApp {
                     ? cur.request.peerTailscaleIp
                     : '';
 
+          const peerHttpPort = payload.fromHttpPort || cur.request.peerHttpPort;
+          const peerFp =
+            normalizeCertFingerprint(payload.certFingerprint) ||
+            normalizeCertFingerprint(cur.request.peerCertFingerprint) ||
+            normalizeCertFingerprint(existing?.certFingerprint);
+          const peerHttpsPort =
+            payload.httpsPort ||
+            payload.fromHttpsPort ||
+            cur.request.peerHttpsPort ||
+            existing?.httpsPort ||
+            (peerFp ? peerHttpPort + PORTS.httpsPortOffset : undefined);
+
           this.upsertPairedDevice({
             deviceId: payload.fromId,
             name: payload.fromName,
@@ -3046,7 +3441,9 @@ class VelaApp {
             sharedSecret: cur.secret,
             lanIp: lanCandidate || existing?.lanIp || '',
             tailscaleIp: tsCandidate || existing?.tailscaleIp || '',
-            httpPort: payload.fromHttpPort || cur.request.peerHttpPort,
+            httpPort: peerHttpPort,
+            ...(peerHttpsPort ? { httpsPort: peerHttpsPort } : {}),
+            ...(peerFp ? { certFingerprint: peerFp } : {}),
             accentColor: payload.accentColor,
             pairedAt: Date.now(),
           });
@@ -3178,7 +3575,7 @@ class VelaApp {
       this.activeIncoming = {
         transferId: ev.transferId,
         fromId: ev.fromId,
-        fromName: existing?.fromName || this.getPeerName(ev.fromId),
+        fromName: ev.fromNameOverride || existing?.fromName || this.getPeerName(ev.fromId),
         kind: existing?.kind || (isImageMime(ev.mime, ev.filename) ? 'image' : 'file'),
         filename: ev.filename,
         mime: ev.mime,
@@ -3261,7 +3658,7 @@ class VelaApp {
       const kind: TransferKind =
         existing?.kind || (isImageMime(ev.mime, ev.filename) ? 'image' : 'file');
       const thumb = ev.thumbBase64 || existing?.thumbBase64;
-      const fromName = existing?.fromName || this.getPeerName(ev.fromId);
+      const fromName = ev.fromNameOverride || existing?.fromName || this.getPeerName(ev.fromId);
 
       this.activeIncoming = {
         transferId: ev.transferId,
@@ -3811,8 +4208,9 @@ class VelaApp {
     clipboard.writeText(opts.text);
 
     const peerName = opts.fromName || this.getPeerName(opts.fromId);
+    const handoffUrl = extractSingleHandoffUrl(opts.text);
 
-    if (opts.passive) {
+    if (opts.passive && !handoffUrl) {
       this.showPassiveNotice(`Clipboard synced from ${peerName}`);
       return;
     }
@@ -3959,15 +4357,23 @@ class VelaApp {
     await Promise.all(
       candidates.map(async (paired) => {
         const port = paired.httpPort || (paired.kind === 'phone' ? PORTS.android : PORTS.desktop);
+        const pinnedFp = normalizeCertFingerprint(paired.certFingerprint);
+        const httpsPort = paired.httpsPort || port + PORTS.httpsPortOffset;
         let hit: { route: PeerRoute; health: HealthProbeResult } | null = null;
 
-        // Fast-fail LAN probe (850ms) & Tailscale probe (4000ms) in parallel: prefer LAN when reachable so returning to Wi-Fi switches back automatically!
+        // Fast-fail LAN probe (850ms) & Tailscale probe (4000ms) in parallel.
+        // Once pinned, strictly probe over pinned HTTPS (never downgrade to plaintext HTTP!).
+        const probeHost = (host: string, timeoutMs: number): Promise<HealthProbeResult | null> =>
+          pinnedFp
+            ? httpsGetPinnedHealth(host, httpsPort, pinnedFp, timeoutMs)
+            : httpGetHealth(host, port, timeoutMs);
+
         const [lanHit, tsHit] = await Promise.all([
           paired.lanIp && isGenuineLanIp(paired.lanIp)
-            ? httpGetHealth(paired.lanIp, port, 850)
+            ? probeHost(paired.lanIp, 850)
             : Promise.resolve(null),
           paired.tailscaleIp && isTailscaleIp(paired.tailscaleIp)
-            ? httpGetHealth(paired.tailscaleIp, port, 4000)
+            ? probeHost(paired.tailscaleIp, 4000)
             : Promise.resolve(null),
         ]);
 
@@ -3982,6 +4388,13 @@ class VelaApp {
 
         const prev = this.httpReachablePeers.get(paired.deviceId);
         if (hit) {
+          // Smooth TLS upgrade for legacy unpinned paired peers when /health advertises certFingerprint
+          if (!pinnedFp && hit.health.certFingerprint) {
+            const dev = this.findDevice(paired.deviceId);
+            if (dev) {
+              void this.ensurePeerTlsPin(dev);
+            }
+          }
           // Self-healing LAN & Tailscale IP sync from /health for verified paired peers
           if (
             hit.health.lanIp &&
@@ -4082,6 +4495,12 @@ class VelaApp {
       pairedDeviceIds: Array.from(this.pairedMap.keys()),
       activeTargetId: this.activeTargetId,
       pendingPairRequest: this.pendingPair?.request ?? null,
+      pendingGuestRequest: this.pendingGuest?.request ?? null,
+      webDrop: this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      ),
+      guestModeExpiresAt: this.getGuestStatus().active ? this.guestModeExpiresAt : null,
       activeIncoming: this.activeIncoming,
       activeIncomingBatch: this.activeIncomingBatch,
       activeOutgoing: this.activeOutgoing,
@@ -4266,6 +4685,25 @@ class VelaApp {
       }
     });
 
+    ipcMain.handle('vela:pick-and-send-folder', async (_event, args: { targetId: string }) => {
+      const target = this.findDevice(args.targetId);
+      if (!target || !target.paired) {
+        return { ok: false, error: 'Pair with a nearby device first' };
+      }
+
+      this.dialogOpen = true;
+      try {
+        const result = await dialog.showOpenDialog({
+          title: `Send folder to ${target.name}`,
+          properties: ['openDirectory', 'multiSelections'],
+        });
+        if (result.canceled || !result.filePaths.length) return { ok: false, error: 'Cancelled' };
+        return this.sender.sendBatch(target, result.filePaths);
+      } finally {
+        this.dialogOpen = false;
+      }
+    });
+
     ipcMain.handle(
       'vela:skip-incoming-batch-item',
       (_event, args: { batchId: string; transferId: string }) =>
@@ -4355,6 +4793,93 @@ class VelaApp {
       if (savedPath && fs.existsSync(savedPath)) {
         await shell.openPath(savedPath);
       }
+    });
+
+    ipcMain.handle('vela:open-external-url', async (_event, rawUrl: string) => {
+      const safeUrl = extractSingleHandoffUrl(rawUrl);
+      if (!safeUrl) return false;
+      try {
+        await shell.openExternal(safeUrl);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+    ipcMain.handle('vela:start-web-drop', () => {
+      this.webDrop.start();
+      return this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      );
+    });
+
+    ipcMain.handle('vela:stop-web-drop', () => {
+      this.webDrop.stop();
+      return this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      );
+    });
+
+    ipcMain.handle('vela:pick-web-drop-files', async () => {
+      this.dialogOpen = true;
+      try {
+        const result = await dialog.showOpenDialog({
+          title: 'Share files to Web Drop browser',
+          properties: ['openFile', 'multiSelections'],
+        });
+        if (!result.canceled && result.filePaths.length) {
+          this.webDrop.addSharedFiles(result.filePaths);
+        }
+      } finally {
+        this.dialogOpen = false;
+      }
+      return this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      );
+    });
+
+    ipcMain.handle('vela:remove-web-drop-file', (_event, fileId: string) => {
+      this.webDrop.removeSharedFile(String(fileId || ''));
+      return this.webDrop.getSnapshot(
+        detectLocalIps().lanIp || this.config.lanIp || '127.0.0.1',
+        this.config.httpPort
+      );
+    });
+
+    ipcMain.handle('vela:set-guest-mode', (_event, enabled: boolean) =>
+      this.setGuestMode(Boolean(enabled))
+    );
+
+    ipcMain.handle(
+      'vela:respond-guest-request',
+      (_event, args: { requestId: string; accepted: boolean }) => ({
+        ok: this.resolvePendingGuest(Boolean(args.accepted), args.requestId),
+      })
+    );
+
+    ipcMain.handle('vela:pick-and-send-guest-file', async (_event, args: { deviceId: string }) => {
+      const target = this.findDevice(args.deviceId);
+      if (!target || (!target.lanIp && !target.tailscaleIp)) {
+        return { ok: false, error: 'Guest device unreachable' };
+      }
+      this.dialogOpen = true;
+      let pickedPath = '';
+      try {
+        const result = await dialog.showOpenDialog({
+          title: `Send Guest file to ${target.name}`,
+          properties: ['openFile'],
+        });
+        if (result.canceled || !result.filePaths.length) {
+          return { ok: false, error: 'Cancelled' };
+        }
+        pickedPath = result.filePaths[0];
+      } finally {
+        this.dialogOpen = false;
+      }
+      return this.sender.sendGuestFile(target, pickedPath);
     });
 
     ipcMain.handle('vela:reveal-in-folder', (_event, savedPath: string) => {

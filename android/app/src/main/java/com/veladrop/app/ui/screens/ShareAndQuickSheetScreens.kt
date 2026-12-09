@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,12 +31,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Computer
@@ -44,10 +52,12 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,14 +90,17 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.veladrop.app.R
+import com.veladrop.app.data.MediaAlbumBucket
+import com.veladrop.app.data.MediaFilterKind
 import com.veladrop.app.data.QuickBeamItem
+import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.protocol.ProtocolConstants
 import com.veladrop.app.ui.components.ActiveSuctionAnim
 import com.veladrop.app.ui.components.CelestialPalette
 import com.veladrop.app.ui.components.PearlPrimaryButton
 import com.veladrop.app.ui.components.QuickDragBeamHost
-import com.veladrop.app.ui.components.QuickDragMediaStrip
+import com.veladrop.app.ui.components.QuickDragGalleryTile
 import com.veladrop.app.ui.components.QuietGlassButton
 import com.veladrop.app.ui.components.SEND_IMPACT_DELAY_MS
 import com.veladrop.app.ui.components.SEND_IMPACT_INGEST_MS
@@ -654,16 +667,27 @@ fun SharePortalOverlayScreen(
 }
 
 /**
- * Celestial Smoked Obsidian Bottom Quick-Beam Sheet launched by Quick Settings Tile / Home shortcut.
- * Matches Celestial Liquid Island: obsidian glass + specular top rim + device selector chips +
- * roomier drag-up rail + Pearl-Glass primary CTA.
+ * Celestial Smoked Obsidian Full Mini-Gallery Quick-Beam Sheet launched by Edge-Beam Handle,
+ * Quick Settings Tile, or Home shortcut. Supports album filtering, 60-item paginated older media
+ * browsing, multi-select stacked drag-to-portal, and an "All Files" document picker pill.
  */
 @Composable
 fun QuickBeamSheetOverlayScreen(
     devices: List<DeviceRecord>,
     items: List<QuickBeamItem>,
+    albums: List<MediaAlbumBucket> = emptyList(),
+    activeFilter: MediaFilterKind = MediaFilterKind.ALL,
+    activeBucket: String? = null,
+    hasMore: Boolean = false,
+    isLoadingMore: Boolean = false,
     haptics: VelaHaptics,
+    onSelectFilter: (MediaFilterKind, String?) -> Unit = { _, _ -> },
+    onLoadMore: () -> Unit = {},
+    onPickAllFiles: (DeviceRecord?) -> Unit = {},
     onBeamItem: (QuickBeamItem, DeviceRecord) -> Unit,
+    onBeamItems: (List<QuickBeamItem>, DeviceRecord) -> Unit = { list, target ->
+        list.firstOrNull()?.let { onBeamItem(it, target) }
+    },
     onDismiss: () -> Unit,
     nfcTriggeredTarget: DeviceRecord? = null,
 ) {
@@ -678,9 +702,12 @@ fun QuickBeamSheetOverlayScreen(
             (devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull())?.deviceId,
         )
     }
-    var selectedItemId by remember(items) {
+    var selectedItemId by remember(items.firstOrNull()?.id) {
         mutableStateOf(items.firstOrNull()?.id)
     }
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    val selectedCache = remember { mutableStateMapOf<String, QuickBeamItem>() }
 
     val selectedTarget = remember(devices, selectedTargetId) {
         devices.firstOrNull { it.deviceId == selectedTargetId }
@@ -689,6 +716,27 @@ fun QuickBeamSheetOverlayScreen(
     }
     val selectedItem = remember(items, selectedItemId) {
         items.firstOrNull { it.id == selectedItemId } ?: items.firstOrNull()
+    }
+    val selectedBatchItems = remember(selectedOrder, items) {
+        val byId = items.associateBy { it.id }
+        selectedOrder.mapNotNull { id -> byId[id] ?: selectedCache[id] }
+    }
+
+    val gridState = rememberLazyGridState()
+    val shouldLoadMore by remember(items.size, hasMore, isLoadingMore) {
+        derivedStateOf {
+            if (!hasMore || isLoadingMore || items.isEmpty()) false
+            else {
+                val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= (items.size - 12).coerceAtLeast(0)
+            }
+        }
+    }
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) onLoadMore()
+    }
+    LaunchedEffect(activeFilter, activeBucket) {
+        gridState.scrollToItem(0)
     }
 
     fun smoothDismiss(afterPortalCollapse: Boolean = false) {
@@ -709,24 +757,35 @@ fun QuickBeamSheetOverlayScreen(
         onBeamItem = onBeamItem,
         modifier = Modifier.background(Color(0xFF05070D).copy(alpha = 0.62f * (1f - c))),
     ) { portalState ->
-        fun launchBeam(item: QuickBeamItem, target: DeviceRecord, origin: Offset? = null, thumb: Bitmap? = null) {
-            if (isClosing || portalState.suctionAnim != null) return
+        fun launchBeamBatch(
+            batch: List<QuickBeamItem>,
+            target: DeviceRecord,
+            origin: Offset? = null,
+            leadThumb: Bitmap? = null,
+        ) {
+            if (batch.isEmpty() || isClosing || portalState.suctionAnim != null) return
+            val lead = batch.first()
             val targetCenter = portalState.bubbleCenters[target.deviceId]
                 ?: Offset(portalState.rootSize.width * 0.5f, 36f)
             val resolvedOrigin = origin ?: Offset(
                 portalState.rootSize.width * 0.5f,
-                portalState.rootSize.height * 0.78f,
+                portalState.rootSize.height * 0.72f,
             )
-            val resolvedThumb = thumb ?: item.uri?.toString()?.let { ThumbMemoryCache.get(it) }
+            val resolvedThumb = leadThumb ?: lead.uri?.toString()?.let { ThumbMemoryCache.get(it) }
             haptics.suctionThud()
             portalState.suctionAnim = ActiveSuctionAnim(
-                item = item,
+                item = lead,
                 target = target,
                 originPx = resolvedOrigin,
                 targetPx = targetCenter,
                 thumb = resolvedThumb,
+                count = batch.size,
             )
-            onBeamItem(item, target)
+            if (batch.size == 1) {
+                onBeamItem(lead, target)
+            } else {
+                onBeamItems(batch, target)
+            }
             scope.launch {
                 delay(SEND_PORTAL_HOLD_MS)
                 smoothDismiss(afterPortalCollapse = true)
@@ -735,8 +794,12 @@ fun QuickBeamSheetOverlayScreen(
 
         LaunchedEffect(nfcTriggeredTarget?.deviceId, items.size) {
             val target = nfcTriggeredTarget ?: return@LaunchedEffect
-            val item = selectedItem ?: items.firstOrNull() ?: return@LaunchedEffect
-            launchBeam(item, target)
+            val batch = if (selectedBatchItems.isNotEmpty()) {
+                selectedBatchItems
+            } else {
+                listOfNotNull(selectedItem ?: items.firstOrNull())
+            }
+            if (batch.isNotEmpty()) launchBeamBatch(batch, target)
         }
 
         Box(
@@ -753,9 +816,10 @@ fun QuickBeamSheetOverlayScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .fillMaxHeight(0.76f)
                     .graphicsLayer {
-                        translationY = c * 180f
-                        val sc = 1f - c * 0.06f
+                        translationY = c * 220f
+                        val sc = 1f - c * 0.05f
                         scaleX = sc
                         scaleY = sc
                         alpha = (1f - c).coerceIn(0f, 1f)
@@ -802,7 +866,7 @@ fun QuickBeamSheetOverlayScreen(
                         onClick = {},
                     )
                     .navigationBarsPadding()
-                    .padding(top = 10.dp, bottom = 18.dp),
+                    .padding(top = 10.dp, bottom = 14.dp),
             ) {
                 // Subtle ice-pearl grab handle
                 Box(
@@ -812,68 +876,125 @@ fun QuickBeamSheetOverlayScreen(
                         .clip(CircleShape)
                         .background(Color(0x38E2F0FF)),
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
 
-                // Header with crisp official Vela emblem & quiet close
+                // Header: Vela emblem + Select toggle + All Files button + Close
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
+                        .padding(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_launcher_vela),
                             contentDescription = "Vela",
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(28.dp),
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Quick Beam",
                                 color = palette.textPrimary,
-                                fontSize = 17.sp,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
                             Text(
-                                text = "Hold & glide up, or tap below to send",
+                                text = when {
+                                    selectedOrder.isNotEmpty() -> "${selectedOrder.size} selected · Drag up or tap Send"
+                                    multiSelectMode -> "Tap items to select multiple"
+                                    else -> "Hold & drag up to portal"
+                                },
                                 color = palette.textSecondary,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(palette.quietGlass)
-                            .border(0.75.dp, palette.quietGlassBorder, CircleShape)
-                            .clickable(onClick = { smoothDismiss() }),
-                        contentAlignment = Alignment.Center,
+                    Spacer(Modifier.width(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(17.dp),
+                        // Subtle Select toggle chip
+                        Row(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .celestialGlassSurface(
+                                    cornerRadius = 99.dp,
+                                    elevated = multiSelectMode,
+                                    accentRim = multiSelectMode,
+                                )
+                                .clickable {
+                                    haptics.hoverTick()
+                                    if (multiSelectMode) {
+                                        multiSelectMode = false
+                                        selectedOrder = emptyList()
+                                        selectedCache.clear()
+                                    } else {
+                                        multiSelectMode = true
+                                    }
+                                }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Select",
+                                tint = if (multiSelectMode) CelestialPalette.IceCyanLight else palette.textSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = if (multiSelectMode) "Cancel" else "Select",
+                                color = if (multiSelectMode) palette.textPrimary else palette.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+
+                        // Quiet Glass "Files" Document Picker pill (*/*)
+                        QuietGlassButton(
+                            text = "Files",
+                            icon = Icons.Rounded.AttachFile,
+                            iconTint = CelestialPalette.IceCyanLight,
+                            height = 30.dp,
+                            horizontalPadding = 10.dp,
+                            onClick = { onPickAllFiles(selectedTarget) },
                         )
+
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(palette.quietGlass)
+                                .border(0.75.dp, palette.quietGlassBorder, CircleShape)
+                                .clickable(onClick = { smoothDismiss() }),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
 
                 // Target device selector chips
                 if (devices.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(devices, key = { it.deviceId }) { dev ->
@@ -881,7 +1002,7 @@ fun QuickBeamSheetOverlayScreen(
                             Row(
                                 modifier = Modifier
                                     .celestialGlassSurface(
-                                        cornerRadius = 15.dp,
+                                        cornerRadius = 14.dp,
                                         elevated = isSelected,
                                         accentRim = isSelected,
                                     )
@@ -889,20 +1010,20 @@ fun QuickBeamSheetOverlayScreen(
                                         selectedTargetId = dev.deviceId
                                         haptics.hoverTick()
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 11.dp, vertical = 6.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
                                     imageVector = deviceIconFor(dev.kind),
                                     contentDescription = dev.name,
                                     tint = if (isSelected) CelestialPalette.IceCyanLight else palette.textSecondary,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                                 Text(
                                     text = dev.name,
                                     color = if (isSelected) palette.textPrimary else palette.textSecondary,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,
@@ -918,59 +1039,173 @@ fun QuickBeamSheetOverlayScreen(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
-
-                // Roomier media/clipboard strip
-                if (items.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF070B14))
-                            .border(0.75.dp, palette.hairline, RoundedCornerShape(18.dp))
-                            .padding(16.dp),
-                    ) {
-                        Text(
-                            text = "Copy text or capture a photo to beam it here.",
-                            color = palette.textSecondary,
-                            fontSize = 12.5.sp,
+                // Compact Album Filter Chips: All, Photos, Videos + dynamic device buckets
+                Spacer(Modifier.height(10.dp))
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    item(key = "filter_all") {
+                        QuickAlbumChip(
+                            label = "All",
+                            selected = activeFilter == MediaFilterKind.ALL,
+                            onClick = {
+                                haptics.hoverTick()
+                                onSelectFilter(MediaFilterKind.ALL, null)
+                            },
                         )
                     }
-                } else {
-                    QuickDragMediaStrip(
-                        items = items,
-                        devices = devices,
-                        portalState = portalState,
-                        haptics = haptics,
-                        selectedItemId = selectedItem?.id,
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        onQuickTapItem = { item ->
-                            if (selectedItemId == item.id && selectedTarget != null) {
-                                launchBeam(item, selectedTarget)
-                            } else {
-                                selectedItemId = item.id
+                    item(key = "filter_photos") {
+                        QuickAlbumChip(
+                            label = "Photos",
+                            selected = activeFilter == MediaFilterKind.PHOTOS,
+                            onClick = {
                                 haptics.hoverTick()
-                            }
-                        },
-                        onDropToTarget = { item, target, releasePos, thumb ->
-                            launchBeam(item, target, origin = releasePos, thumb = thumb)
-                        },
-                    )
+                                onSelectFilter(MediaFilterKind.PHOTOS, null)
+                            },
+                        )
+                    }
+                    item(key = "filter_videos") {
+                        QuickAlbumChip(
+                            label = "Videos",
+                            selected = activeFilter == MediaFilterKind.VIDEOS,
+                            onClick = {
+                                haptics.hoverTick()
+                                onSelectFilter(MediaFilterKind.VIDEOS, null)
+                            },
+                        )
+                    }
+                    items(albums, key = { "album_${it.name}" }) { album ->
+                        val isSel = activeFilter == MediaFilterKind.ALBUM && activeBucket == album.name
+                        QuickAlbumChip(
+                            label = album.name,
+                            count = album.count,
+                            selected = isSel,
+                            onClick = {
+                                haptics.hoverTick()
+                                onSelectFilter(MediaFilterKind.ALBUM, album.name)
+                            },
+                        )
+                    }
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(10.dp))
 
-                // Pearl-Glass primary CTA
-                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    if (selectedTarget != null && selectedItem != null) {
+                // Paginated 3-column Mini-Gallery Grid (weight 1f so months-old media scrolls effortlessly)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    if (items.isEmpty() && !isLoadingMore) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 12.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF070B14))
+                                .border(0.75.dp, palette.hairline, RoundedCornerShape(18.dp))
+                                .padding(18.dp),
+                        ) {
+                            Text(
+                                text = "No media in this album yet. Tap Files above to send any document or archive.",
+                                color = palette.textSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(items, key = { it.id }) { item ->
+                                val selIdx = selectedOrder.indexOf(item.id) + 1
+                                QuickDragGalleryTile(
+                                    item = item,
+                                    devices = devices,
+                                    portalState = portalState,
+                                    haptics = haptics,
+                                    multiSelectActive = multiSelectMode,
+                                    selectionIndex = selIdx,
+                                    isSingleFocused = !multiSelectMode && selectedItem?.id == item.id,
+                                    stackCountForDrag = if (selIdx > 0) selectedOrder.size else 1,
+                                    stackThumbsProvider = {
+                                        selectedBatchItems
+                                            .take(3)
+                                            .mapNotNull { it.uri?.toString()?.let { k -> ThumbMemoryCache.get(k) } }
+                                    },
+                                    onTap = {
+                                        if (multiSelectMode) {
+                                            haptics.hoverTick()
+                                            val next = VelaRepository.toggleMultiSelectOrder(selectedOrder, item.id)
+                                            selectedOrder = next
+                                            if (item.id in next) {
+                                                selectedCache[item.id] = item
+                                            } else {
+                                                selectedCache.remove(item.id)
+                                            }
+                                        } else if (selectedItemId == item.id && selectedTarget != null) {
+                                            launchBeamBatch(listOf(item), selectedTarget)
+                                        } else {
+                                            selectedItemId = item.id
+                                            haptics.hoverTick()
+                                        }
+                                    },
+                                    onDropToTarget = { droppedItem, target, releasePos, thumb ->
+                                        val isPartOfMulti = droppedItem.id in selectedOrder && selectedBatchItems.size > 1
+                                        val payload = if (isPartOfMulti) selectedBatchItems else listOf(droppedItem)
+                                        launchBeamBatch(payload, target, origin = releasePos, leadThumb = thumb)
+                                    },
+                                )
+                            }
+                            if (isLoadingMore && hasMore) {
+                                item(span = { GridItemSpan(3) }, key = "loading_more_footer") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = CelestialPalette.IceCyanLight,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // Pearl-Glass primary CTA (supports both multi-select "Send N" and single-item beam)
+                Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                    val activeBatch = when {
+                        selectedBatchItems.isNotEmpty() -> selectedBatchItems
+                        selectedItem != null -> listOf(selectedItem)
+                        else -> emptyList()
+                    }
+                    if (selectedTarget != null && activeBatch.isNotEmpty()) {
+                        val ctaText = if (activeBatch.size > 1) {
+                            "Send ${activeBatch.size} to ${selectedTarget.name}"
+                        } else {
+                            "Send to ${selectedTarget.name}"
+                        }
                         PearlPrimaryButton(
-                            text = "Send to ${selectedTarget.name}",
+                            text = ctaText,
                             icon = Icons.Rounded.ArrowUpward,
                             height = 42.dp,
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isClosing && portalState.suctionAnim == null,
-                            onClick = { launchBeam(selectedItem, selectedTarget) },
+                            onClick = { launchBeamBatch(activeBatch, selectedTarget) },
                         )
                     } else if (devices.isEmpty()) {
                         QuietGlassButton(
@@ -990,6 +1225,47 @@ fun QuickBeamSheetOverlayScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickAlbumChip(
+    label: String,
+    selected: Boolean,
+    count: Int? = null,
+    onClick: () -> Unit,
+) {
+    val palette = HmosTheme.colors
+    Row(
+        modifier = Modifier
+            .height(29.dp)
+            .celestialGlassSurface(
+                cornerRadius = 99.dp,
+                elevated = selected,
+                accentRim = selected,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) palette.textPrimary else palette.textSecondary,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+        if (count != null && count > 0) {
+            Text(
+                text = "$count",
+                color = if (selected) CelestialPalette.IceCyanLight else palette.textMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
         }
     }
 }

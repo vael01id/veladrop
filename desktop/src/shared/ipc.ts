@@ -1,9 +1,11 @@
 import type {
   DeviceRecord,
   PairedDeviceRecord,
+  PendingGuestRequest,
   PendingPairRequest,
   TransferKind,
   TransferVia,
+  WebDropSessionSnapshot,
 } from '../../../shared/protocol';
 
 export * from '../../../shared/protocol';
@@ -172,6 +174,9 @@ export interface DesktopStateSnapshot {
   pairedDeviceIds: string[];
   activeTargetId: string | null;
   pendingPairRequest: PendingPairRequest | null;
+  pendingGuestRequest: PendingGuestRequest | null;
+  webDrop: WebDropSessionSnapshot;
+  guestModeExpiresAt: number | null;
   activeIncoming: IncomingCapsuleState | null;
   activeIncomingBatch: IncomingBatchState | null;
   activeOutgoing: OutgoingTransferState | null;
@@ -211,6 +216,7 @@ export interface VelaApi {
   notifyPortalDrop: () => void;
   sendFiles: (targetId: string, filePaths: string[]) => Promise<{ ok: boolean; error?: string }>;
   pickAndSendFiles: (targetId: string) => Promise<{ ok: boolean; error?: string }>;
+  pickAndSendFolder: (targetId: string) => Promise<{ ok: boolean; error?: string }>;
   skipIncomingBatchItem: (batchId: string, transferId: string) => Promise<{ ok: boolean }>;
   cancelIncomingBatch: (batchId: string) => Promise<{ ok: boolean }>;
   cancelIncomingSingle: (transferId: string) => Promise<{ ok: boolean }>;
@@ -242,8 +248,16 @@ export interface VelaApi {
   copyFile: (savedPath: string) => Promise<boolean>;
   copyItem: (payload: { kind: TransferKind; savedPath?: string; text?: string }) => Promise<boolean>;
   openPath: (savedPath: string) => Promise<void>;
+  openExternalUrl: (url: string) => Promise<boolean>;
   revealInFolder: (savedPath: string) => Promise<void>;
   openDropFolder: () => Promise<void>;
+  startWebDrop: () => Promise<WebDropSessionSnapshot>;
+  stopWebDrop: () => Promise<WebDropSessionSnapshot>;
+  pickWebDropFiles: () => Promise<WebDropSessionSnapshot>;
+  removeWebDropFile: (fileId: string) => Promise<WebDropSessionSnapshot>;
+  setGuestMode: (enabled: boolean) => Promise<{ active: boolean; expiresAt: number | null }>;
+  respondGuestRequest: (requestId: string, accepted: boolean) => Promise<{ ok: boolean }>;
+  pickAndSendGuestFile: (deviceId: string) => Promise<{ ok: boolean; error?: string }>;
   startDrag: (savedPath: string) => void;
   getFilePaths: (files: File[]) => string[];
   hidePopover: () => void;

@@ -42,7 +42,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,11 +56,11 @@ import androidx.compose.ui.window.DialogProperties
 import com.veladrop.app.ui.theme.HmosTheme
 
 /**
- * Smoked Obsidian Glass surface with vertical specular top-rim ice-pearl hairline border
- * and soft top-center lunar wash — visual parity with Celestial Liquid Island.
+ * Cool Slate-Obsidian Monochrome surface (#14171E / #1A1E28) with crisp subtle outer hairline —
+ * zero border soup, zero neon wash.
  */
 fun Modifier.celestialGlassSurface(
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = 18.dp,
     elevated: Boolean = false,
     accentRim: Boolean = false,
 ): Modifier = this
@@ -69,41 +68,21 @@ fun Modifier.celestialGlassSurface(
     .drawWithContent {
         val cr = cornerRadius.toPx()
         val rRect = CornerRadius(cr, cr)
-        val topFill = if (elevated) Color(0xFF121B2D) else Color(0xFF101726)
-        val bottomFill = if (elevated) Color(0xFF0A0F1A) else Color(0xFF090D16)
+        val fill = when {
+            accentRim -> Color(0xFF1E2330)
+            elevated -> Color(0xFF1A1E28)
+            else -> Color(0xFF14171E)
+        }
         drawRoundRect(
-            brush = Brush.verticalGradient(listOf(topFill, bottomFill)),
-            cornerRadius = rRect,
-        )
-        drawRoundRect(
-            brush = Brush.radialGradient(
-                0.0f to Color(if (accentRim) 0x1FBAE6FD else if (elevated) 0x16E2F0FF else 0x0FE2F0FF),
-                0.55f to Color(0x04E2F0FF),
-                1.0f to Color.Transparent,
-                center = Offset(size.width * 0.5f, 0f),
-                radius = maxOf(size.width * 0.62f, size.height * 0.85f).coerceAtLeast(1f),
-            ),
+            color = fill,
             cornerRadius = rRect,
         )
         drawContent()
-        val strokePx = 0.9.dp.toPx()
+        val strokePx = 0.85.dp.toPx()
         val half = strokePx * 0.5f
-        val rimTop = when {
-            accentRim -> Color(0x6EB7E3FD)
-            elevated -> Color(0x42E2F0FF)
-            else -> Color(0x36E2F0FF)
-        }
-        val rimMid = when {
-            accentRim -> Color(0x2E93C5FD)
-            elevated -> Color(0x1AE2F0FF)
-            else -> Color(0x14E2F0FF)
-        }
+        val borderColor = if (accentRim) Color(0x29FFFFFF) else Color(0x14FFFFFF)
         drawRoundRect(
-            brush = Brush.verticalGradient(
-                0.0f to rimTop,
-                0.45f to rimMid,
-                1.0f to Color(0x0DE2F0FF),
-            ),
+            color = borderColor,
             topLeft = Offset(half, half),
             size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height - strokePx).coerceAtLeast(0f)),
             cornerRadius = CornerRadius((cr - half).coerceAtLeast(0f), (cr - half).coerceAtLeast(0f)),
@@ -114,31 +93,28 @@ fun Modifier.celestialGlassSurface(
 @Composable
 fun CelestialGlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 24.dp,
+    cornerRadius: Dp = 18.dp,
     elevated: Boolean = false,
     accentRim: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val fill = if (elevated) Color(0xFF1A1E28) else Color(0xFF1A1E28)
+    val borderColor = if (accentRim) Color(0x26FFFFFF) else Color(0xFF232836)
     Column(
         modifier = modifier
-            .shadow(
-                elevation = if (elevated) 14.dp else 6.dp,
-                shape = RoundedCornerShape(cornerRadius),
-                ambientColor = Color.Black.copy(alpha = 0.48f),
-                spotColor = Color.Black.copy(alpha = 0.56f),
-            )
-            .celestialGlassSurface(
-                cornerRadius = cornerRadius,
-                elevated = elevated,
-                accentRim = accentRim,
-            ),
+            .clip(shape)
+            .background(fill)
+            .border(0.85.dp, borderColor, shape),
         content = content,
     )
 }
 
 /**
- * Custom minimal Celestial pill switch — dark obsidian track, soft ice-cyan/pearl active tint,
- * lunar pearl thumb. Replaces stock Material 3 Switch everywhere.
+ * Crisp monochrome Raycast/Linear pill switch:
+ *   ON  = pure white #F5F7FA track with dark #14171E knob
+ *   OFF = cool slate #2B3140 track with #8B95A5 knob
+ * Replaces stock Material 3 Switch everywhere.
  */
 @Composable
 fun CelestialSwitch(
@@ -148,38 +124,27 @@ fun CelestialSwitch(
     enabled: Boolean = true,
 ) {
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 20.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (checked) 18.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
         label = "celestialSwitchThumb",
     )
-    val trackTop by animateColorAsState(
-        targetValue = if (checked) Color(0xFF1F3654) else Color(0xFF0A0F1B),
-        animationSpec = tween(180),
-        label = "celestialTrackTop",
-    )
-    val trackBottom by animateColorAsState(
-        targetValue = if (checked) Color(0xFF14243B) else Color(0xFF080C15),
-        animationSpec = tween(180),
-        label = "celestialTrackBottom",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (checked) Color(0x70BAE6FD) else Color(0x26E2F0FF),
-        animationSpec = tween(180),
-        label = "celestialTrackBorder",
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) Color(0xFFF5F7FA) else Color(0xFF2B3140),
+        animationSpec = tween(160),
+        label = "celestialTrackColor",
     )
     val thumbColor by animateColorAsState(
-        targetValue = if (checked) Color(0xFFF4FAFF) else Color(0xFF7B90AB),
-        animationSpec = tween(180),
+        targetValue = if (checked) Color(0xFF14171E) else Color(0xFF8B95A5),
+        animationSpec = tween(160),
         label = "celestialThumbColor",
     )
 
     Box(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.45f)
-            .size(width = 46.dp, height = 26.dp)
+            .size(width = 42.dp, height = 24.dp)
             .clip(CircleShape)
-            .background(Brush.verticalGradient(listOf(trackTop, trackBottom)))
-            .border(0.85.dp, borderColor, CircleShape)
+            .background(trackColor)
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -194,13 +159,7 @@ fun CelestialSwitch(
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
-                .size(20.dp)
-                .shadow(
-                    elevation = if (checked) 5.dp else 1.dp,
-                    shape = CircleShape,
-                    ambientColor = if (checked) Color(0xFFBAE6FD) else Color.Black,
-                    spotColor = if (checked) Color(0xFF93C5FD) else Color.Black,
-                )
+                .size(18.dp)
                 .clip(CircleShape)
                 .background(thumbColor),
         )
@@ -220,20 +179,15 @@ fun PearlPrimaryButton(
     height: Dp = 38.dp,
 ) {
     val palette = HmosTheme.colors
-    val shape = RoundedCornerShape(99.dp)
+    val shape = RoundedCornerShape(10.dp)
     Row(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.42f)
             .height(height)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(palette.pearlBg, palette.pearlBgBottom)))
-            .border(
-                width = 0.8.dp,
-                brush = Brush.verticalGradient(listOf(Color.White, Color(0x40FFFFFF))),
-                shape = shape,
-            )
+            .background(palette.pearlBg)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -274,7 +228,7 @@ fun QuietGlassButton(
     horizontalPadding: Dp = 14.dp,
 ) {
     val palette = HmosTheme.colors
-    val shape = RoundedCornerShape(99.dp)
+    val shape = RoundedCornerShape(10.dp)
     val resolvedText = textColor ?: palette.textPrimary
     val resolvedIcon = iconTint ?: resolvedText
     Row(
@@ -282,12 +236,8 @@ fun QuietGlassButton(
             .alpha(if (enabled) 1f else 0.42f)
             .height(height)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(palette.quietGlass, Color(0xFF101726))))
-            .border(
-                width = 0.8.dp,
-                brush = Brush.verticalGradient(listOf(palette.quietGlassBorder, Color(0x0DE2F0FF))),
-                shape = shape,
-            )
+            .background(palette.quietGlass)
+            .border(0.8.dp, palette.quietGlassBorder, shape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.Center,
@@ -331,13 +281,16 @@ fun CelestialDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val modalShape = RoundedCornerShape(18.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .widthIn(max = 400.dp)
-                .shadow(24.dp, RoundedCornerShape(26.dp), ambientColor = Color.Black.copy(alpha = 0.62f))
-                .celestialIslandSurface(cornerRadius = 26.dp, rimBoost = 1.05f)
+                .shadow(24.dp, modalShape, ambientColor = Color.Black.copy(alpha = 0.65f))
+                .clip(modalShape)
+                .background(palette.card)
+                .border(0.9.dp, Color(0x17FFFFFF), modalShape)
                 .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -391,18 +344,18 @@ fun CelestialTextField(
         label = { Text(label, fontSize = 12.sp) },
         placeholder = placeholder?.let { { Text(it, color = palette.textMuted, fontSize = 13.sp) } },
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = Color(0xFF070B14),
-            unfocusedContainerColor = Color(0xFF070B14),
-            disabledContainerColor = Color(0xFF070B14),
-            focusedBorderColor = palette.accentSoft.copy(alpha = 0.72f),
+            focusedContainerColor = Color(0xFF101319),
+            unfocusedContainerColor = Color(0xFF101319),
+            disabledContainerColor = Color(0xFF101319),
+            focusedBorderColor = palette.textPrimary.copy(alpha = 0.65f),
             unfocusedBorderColor = palette.hairline,
             disabledBorderColor = palette.hairline.copy(alpha = 0.5f),
             focusedTextColor = palette.textPrimary,
             unfocusedTextColor = palette.textPrimary,
             disabledTextColor = palette.textSecondary,
-            focusedLabelColor = palette.accentSoft,
+            focusedLabelColor = palette.textPrimary,
             unfocusedLabelColor = palette.textSecondary,
-            cursorColor = palette.accentSoft,
+            cursorColor = palette.textPrimary,
         ),
     )
 }

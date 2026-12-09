@@ -6,47 +6,65 @@ import android.net.Uri
 import android.util.Log
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
+import com.veladrop.app.data.EphemeralGuestGrant
 import com.veladrop.app.data.IncomingBeamState
+import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.TransferHistoryItem
+import com.veladrop.app.protocol.AuthCertResponse
 import com.veladrop.app.protocol.BatchAckResponse
 import com.veladrop.app.protocol.BatchAnnouncePayload
 import com.veladrop.app.protocol.BatchCancelPayload
+import com.veladrop.app.protocol.GuestRequestPayload
+import com.veladrop.app.protocol.GuestRequestResponse
 import com.veladrop.app.protocol.HealthResponse
 import com.veladrop.app.protocol.PairRequestPayload
 import com.veladrop.app.protocol.PairRespondPayload
 import com.veladrop.app.protocol.PairUnpairPayload
+import com.veladrop.app.protocol.PairedDeviceRecord
 import com.veladrop.app.protocol.PeerClipboardRequest
 import com.veladrop.app.protocol.PeerClipboardResponse
 import com.veladrop.app.protocol.ProtocolConstants
+import com.veladrop.app.protocol.UploadChunkResponse
 import com.veladrop.app.protocol.UploadResponse
+import com.veladrop.app.protocol.UploadStatusResponse
 import com.veladrop.app.service.ClipboardSyncEchoGuard
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
 
 class LocalHttpReceiver(
     private val context: Context,
     private val config: VelaConfig,
     private val repo: VelaRepository,
+    private val tlsManager: VelaTlsManager,
+    private val webDropManager: WebDropManager,
     private val scope: CoroutineScope,
     private val onClipboardText: (transferId: String, fromId: String, fromName: String, text: String, passive: Boolean, hash: String?) -> Unit,
     private val onClipboardImage: (fromId: String, fromName: String, file: File, mime: String, hash: String) -> Unit = { _, _, _, _, _ -> },
@@ -56,13 +74,57 @@ class LocalHttpReceiver(
     private val onPairRespond: (PairRespondPayload) -> Unit = {},
     private val onPairUnpair: (fromId: String) -> Unit = {},
     private val onRemoteBatchCancel: (BatchCancelPayload) -> Boolean = { false },
+    private val onGuestRequestPrompt: (PendingGuestRequest) -> Unit = {},
 ) {
+    private data class AuthResult(
+        val authorized: Boolean,
+        val peer: PairedDeviceRecord? = null,
+        val senderId: String? = null,
+        val guestGrant: EphemeralGuestGrant? = null,
+        val guestToken: String? = null,
+    )
+
+    private data class ChunkSessionMeta(
+        val transferId: String,
+        val batchId: String?,
+        val totalSize: Long,
+        @Volatile var completed: Boolean = false,
+        val lock: Any = Any(),
+    )
+
     private val json = ProtocolConstants.json
     @Volatile
     private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var httpsServerSocket: SSLServerSocket? = null
     private var acceptJob: Job? = null
+    private var httpsAcceptJob: Job? = null
     // Keyed by transferId -> (batchId or transferId, active client Socket) for 0ms instant abort
     private val activeIncomingSockets = ConcurrentHashMap<String, Pair<String, Socket>>()
+    private val chunkSessions = ConcurrentHashMap<String, ChunkSessionMeta>()
+
+    private fun partialDir(): File = File(context.cacheDir, "vela-partial").apply { mkdirs() }
+
+    private fun partialFileFor(transferId: String): File {
+        val safeId = transferId.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "unknown" }.take(96)
+        return File(partialDir(), "$safeId.part")
+    }
+
+    private fun deletePartialFile(transferId: String) {
+        chunkSessions.remove(transferId)
+        runCatching { partialFileFor(transferId).delete() }
+    }
+
+    private fun pruneStalePartials() {
+        val cutoff = System.currentTimeMillis() - PARTIAL_TTL_MS
+        runCatching {
+            partialDir().listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".part") && f.lastModified() < cutoff) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+    }
 
     fun abortIncomingTransfer(transferId: String) {
         // Record in abortedTransferIds BEFORE closing socket so IOException never revives a zombie error card!
@@ -70,12 +132,17 @@ class LocalHttpReceiver(
         activeIncomingSockets.remove(transferId)?.second?.let { sock ->
             runCatching { sock.close() }
         }
+        deletePartialFile(transferId)
     }
 
     fun abortIncomingBatch(batchId: String) {
         val keys = activeIncomingSockets.entries
             .filter { it.value.first == batchId }
             .map { it.key }
+            .toMutableSet()
+        chunkSessions.entries
+            .filter { it.value.batchId == batchId }
+            .forEach { keys += it.key }
         for (k in keys) {
             repo.markTransferAborted(k)
         }
@@ -83,31 +150,58 @@ class LocalHttpReceiver(
             activeIncomingSockets.remove(k)?.second?.let { sock ->
                 runCatching { sock.close() }
             }
+            deletePartialFile(k)
         }
     }
 
     fun start() {
-        if (acceptJob?.isActive == true) return
-        acceptJob = scope.launch(Dispatchers.IO) {
-            try {
-                val ss = ServerSocket()
-                ss.reuseAddress = true
-                ss.bind(InetSocketAddress("0.0.0.0", config.httpPort))
-                serverSocket = ss
-                repo.setLocalServerRunning(true)
-                Log.i(TAG, "Listening on 0.0.0.0:${config.httpPort}")
-                while (isActive && !ss.isClosed) {
-                    val client = try {
-                        ss.accept()
-                    } catch (_: Exception) {
-                        break
+        scope.launch(Dispatchers.IO) { pruneStalePartials() }
+        if (acceptJob?.isActive != true) {
+            acceptJob = scope.launch(Dispatchers.IO) {
+                try {
+                    val ss = ServerSocket()
+                    ss.reuseAddress = true
+                    ss.bind(InetSocketAddress("0.0.0.0", config.httpPort))
+                    serverSocket = ss
+                    repo.setLocalServerRunning(true)
+                    Log.i(TAG, "HTTP listening on 0.0.0.0:${config.httpPort}")
+                    while (isActive && !ss.isClosed) {
+                        val client = try {
+                            ss.accept()
+                        } catch (_: Exception) {
+                            break
+                        }
+                        scope.launch(Dispatchers.IO) {
+                            runClientSafely(client) { s -> handleClient(s, isTls = false) }
+                        }
                     }
-                    launch(Dispatchers.IO) { handleClient(client) }
+                } catch (e: Exception) {
+                    Log.e(TAG, "HTTP server bind error on :${config.httpPort}", e)
+                } finally {
+                    repo.setLocalServerRunning(false)
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Server bind error on :${config.httpPort}", e)
-            } finally {
-                repo.setLocalServerRunning(false)
+            }
+        }
+
+        if (httpsAcceptJob?.isActive != true) {
+            httpsAcceptJob = scope.launch(Dispatchers.IO) {
+                try {
+                    val sslSs = tlsManager.createServerSocket(config.httpsPort)
+                    httpsServerSocket = sslSs
+                    Log.i(TAG, "HTTPS/TLS listening on 0.0.0.0:${config.httpsPort} (fp=${tlsManager.certFingerprint.take(12)}…)")
+                    while (isActive && !sslSs.isClosed) {
+                        val client = try {
+                            sslSs.accept()
+                        } catch (_: Exception) {
+                            break
+                        }
+                        scope.launch(Dispatchers.IO) {
+                            runClientSafely(client) { s -> handleClient(s, isTls = true) }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "HTTPS server bind error on :${config.httpsPort}", e)
+                }
             }
         }
     }
@@ -115,8 +209,12 @@ class LocalHttpReceiver(
     fun stop() {
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { httpsServerSocket?.close() }
+        httpsServerSocket = null
         acceptJob?.cancel()
         acceptJob = null
+        httpsAcceptJob?.cancel()
+        httpsAcceptJob = null
         repo.setLocalServerRunning(false)
     }
 
@@ -125,22 +223,83 @@ class LocalHttpReceiver(
         return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
     }
 
-    private fun checkPeerAuth(senderId: String?, providedToken: String?): Boolean {
-        if (providedToken.isNullOrBlank()) return false
-        val peerSecret = senderId?.takeIf { it.isNotBlank() }?.let { repo.resolvePeerSecret(it) }
-        if (safeEqual(providedToken, peerSecret)) return true
-        val globalToken = config.token
-        if (globalToken.isNotBlank() && safeEqual(providedToken, globalToken)) return true
-        return false
+    private fun extractProvidedToken(headers: Map<String, String>, query: String): String? {
+        val auth = headers["authorization"]?.trim()
+        if (!auth.isNullOrBlank() && auth.startsWith("Bearer ", ignoreCase = true)) {
+            val bearer = auth.substring(7).trim()
+            if (bearer.isNotBlank()) return bearer
+        }
+        return headers[ProtocolConstants.HEADER_TOKEN.lowercase(Locale.US)]?.takeIf { it.isNotBlank() }
+            ?: parseQueryParam(query, "token")?.takeIf { it.isNotBlank() }
     }
 
-    private fun handleClient(socket: Socket) {
-        socket.use { s ->
-            s.soTimeout = 30_000
-            val input = BufferedInputStream(s.getInputStream(), 65_536)
-            val output = s.getOutputStream()
+    private fun resolveAuth(
+        senderId: String?,
+        providedToken: String?,
+        transferId: String? = null,
+    ): AuthResult {
+        if (providedToken.isNullOrBlank()) return AuthResult(false)
+        if (!senderId.isNullOrBlank()) {
+            val peer = repo.getPairedPeer(senderId)
+            if (peer != null && safeEqual(providedToken, peer.sharedSecret)) {
+                return AuthResult(true, peer = peer, senderId = peer.deviceId)
+            }
+        }
+        val matchedByToken = repo.findPairedByToken(providedToken)
+        if (matchedByToken != null) {
+            return AuthResult(true, peer = matchedByToken, senderId = matchedByToken.deviceId)
+        }
+        val guestGrant = repo.guestTokenStore.validateGuestToken(
+            token = providedToken,
+            transferId = transferId,
+            consume = false,
+        )
+        if (guestGrant != null) {
+            return AuthResult(
+                authorized = true,
+                peer = null,
+                senderId = guestGrant.fromDeviceId,
+                guestGrant = guestGrant,
+                guestToken = providedToken,
+            )
+        }
+        val globalToken = config.token
+        if (globalToken.isNotBlank() && safeEqual(providedToken, globalToken)) {
+            return AuthResult(true, peer = null, senderId = senderId)
+        }
+        return AuthResult(false)
+    }
 
-            val requestLine = readAsciiLine(input) ?: return
+    private fun requiresTlsUpgrade(isTls: Boolean, auth: AuthResult): Boolean {
+        if (isTls) return false
+        if (auth.guestGrant != null) return true
+        val peer = auth.peer ?: return false
+        return peer.certFingerprint.isNotBlank() || peer.httpsPort > 0
+    }
+
+    private fun writeTlsRequired(out: OutputStream) {
+        writeJson(
+            out,
+            426,
+            "Upgrade Required",
+            """{"ok":false,"error":"tls_required","httpsPort":${config.httpsPort}}""",
+        )
+    }
+
+    private fun handleClient(socket: Socket, isTls: Boolean) {
+        try {
+            socket.use { s ->
+                s.soTimeout = 30_000
+                if (isTls && s is SSLSocket) {
+                    runCatching { s.startHandshake() }.onFailure { err ->
+                        Log.d(TAG, "TLS handshake failed from ${s.inetAddress?.hostAddress}: ${err.message}")
+                        return
+                    }
+                }
+                val input = BufferedInputStream(s.getInputStream(), 65_536)
+                val output = s.getOutputStream()
+
+                val requestLine = readAsciiLine(input) ?: return
             val parts = requestLine.split(' ')
             if (parts.size < 2) {
                 writeJson(output, 400, "Bad Request", """{"ok":false,"error":"malformed request"}""")
@@ -175,8 +334,39 @@ class LocalHttpReceiver(
                     name = config.deviceName,
                     lanIp = NetworkUtils.detectLanIp(),
                     tailscaleIp = NetworkUtils.detectTailscaleIp(),
+                    httpsPort = config.httpsPort,
+                    certFingerprint = tlsManager.certFingerprint,
+                    guestMode = repo.isGuestModeActive(),
+                    guestExpiresInSec = repo.guestExpiresInSec(),
                 )
                 writeJson(output, 200, "OK", json.encodeToString(h))
+                return
+            }
+
+            if (method == "GET" && (path == ProtocolConstants.PATH_DROP || path == "${ProtocolConstants.PATH_DROP}/")) {
+                writeHtml(output, 200, "OK", webDropManager.renderDropHtml(config.deviceName))
+                return
+            }
+
+            if (method == "GET" && path == ProtocolConstants.PATH_AUTH_CERT) {
+                val senderId = headerAny(
+                    headers,
+                    ProtocolConstants.HEADER_SENDER_ID,
+                    ProtocolConstants.HEADER_SENDER_ID_ALIAS,
+                    "x-beam-sender-id",
+                )
+                val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+                if (!auth.authorized) {
+                    writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"unauthorized"}""")
+                    return
+                }
+                val certResp = AuthCertResponse(
+                    ok = true,
+                    deviceId = config.deviceId,
+                    httpsPort = config.httpsPort,
+                    certFingerprint = tlsManager.certFingerprint,
+                )
+                writeJson(output, 200, "OK", json.encodeToString(certResp))
                 return
             }
 
@@ -187,6 +377,27 @@ class LocalHttpReceiver(
 
             val remoteIp = s.inetAddress?.hostAddress.orEmpty()
             when {
+                method == "POST" && path == ProtocolConstants.PATH_DROP_AUTH -> {
+                    handleWebDropAuth(remoteIp, headers, input, output)
+                    return
+                }
+                method == "GET" && path == ProtocolConstants.PATH_DROP_FILES -> {
+                    handleWebDropFiles(headers, query, output)
+                    return
+                }
+                method == "GET" && path.startsWith("${ProtocolConstants.PATH_DROP_DOWNLOAD}/") -> {
+                    val fileId = path.removePrefix("${ProtocolConstants.PATH_DROP_DOWNLOAD}/").substringBefore('/')
+                    handleWebDropDownload(fileId, headers, query, output)
+                    return
+                }
+                method == "POST" && path == ProtocolConstants.PATH_DROP_UPLOAD -> {
+                    handleWebDropUpload(s, headers, query, input, output)
+                    return
+                }
+                method == "POST" && path == ProtocolConstants.PATH_GUEST_REQUEST -> {
+                    handleGuestRequest(headers, input, output)
+                    return
+                }
                 method == "POST" && path == ProtocolConstants.PATH_PAIR_REQUEST -> {
                     handlePairRequest(remoteIp, headers, input, output)
                     return
@@ -203,8 +414,16 @@ class LocalHttpReceiver(
                     handleBatchAnnounce(remoteIp, headers, query, input, output)
                     return
                 }
-                method == "POST" && path == ProtocolConstants.PATH_BATCH_CANCEL -> {
+                method == "POST" && (path == ProtocolConstants.PATH_BATCH_CANCEL || path == ProtocolConstants.PATH_BEAM_CANCEL) -> {
                     handleBatchCancel(headers, query, input, output)
+                    return
+                }
+                (method == "GET" || method == "HEAD") && path == ProtocolConstants.PATH_UPLOAD_STATUS -> {
+                    handleUploadStatus(isTls, method == "HEAD", headers, query, output)
+                    return
+                }
+                method == "POST" && path == ProtocolConstants.PATH_UPLOAD_CHUNK -> {
+                    handleUploadChunk(s, isTls, headers, query, input, output)
                     return
                 }
                 method == "POST" && path == ProtocolConstants.PATH_PEER_UPLOAD -> {
@@ -214,25 +433,45 @@ class LocalHttpReceiver(
                         ProtocolConstants.HEADER_SENDER_ID_ALIAS,
                         "x-beam-sender-id",
                     )
-                    val providedToken = headers[ProtocolConstants.HEADER_TOKEN.lowercase(Locale.US)]
-                        ?: parseQueryParam(query, "token")
-                    if (!checkPeerAuth(senderId, providedToken)) {
+                    val transferIdHeader = headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID, "x-beam-transfer-id")
+                    val auth = resolveAuth(senderId, extractProvidedToken(headers, query), transferId = transferIdHeader)
+                    if (!auth.authorized) {
                         writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
                         return
                     }
-                    handleUpload(s, headers, input, output)
+                    if (requiresTlsUpgrade(isTls, auth)) {
+                        writeTlsRequired(output)
+                        return
+                    }
+                    try {
+                        handleUpload(
+                            socket = s,
+                            headers = headers,
+                            authenticatedSenderId = auth.senderId,
+                            senderNameOverride = auth.guestGrant?.fromName,
+                            input = input,
+                            output = output,
+                        )
+                    } finally {
+                        auth.guestToken?.let { repo.guestTokenStore.consumeToken(it) }
+                    }
                     return
                 }
-                method == "POST" && path == ProtocolConstants.PATH_PEER_CLIPBOARD -> {
-                    handleClipboard(headers, query, input, output)
+                method == "POST" && (path == ProtocolConstants.PATH_PEER_CLIPBOARD || path == ProtocolConstants.PATH_CLIPBOARD_SYNC) -> {
+                    handleClipboard(isTls, headers, query, input, output)
                     return
                 }
-                method == "POST" && path == ProtocolConstants.PATH_PEER_CLIPBOARD_IMAGE -> {
-                    handleClipboardImage(headers, query, input, output)
+                method == "POST" && (path == ProtocolConstants.PATH_PEER_CLIPBOARD_IMAGE || path == ProtocolConstants.PATH_CLIPBOARD_IMAGE) -> {
+                    handleClipboardImage(isTls, headers, query, input, output)
                     return
                 }
                 else -> writeJson(output, 404, "Not Found", """{"ok":false,"error":"not found"}""")
             }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.d(TAG, "Client socket closed (${if (isTls) "TLS" else "HTTP"}): ${e.message}")
         }
     }
 
@@ -254,9 +493,8 @@ class LocalHttpReceiver(
             ProtocolConstants.HEADER_SENDER_ID_ALIAS,
             "x-beam-sender-id",
         ) ?: parsed?.fromId?.takeIf { it.isNotBlank() }
-        val providedToken = headers[ProtocolConstants.HEADER_TOKEN.lowercase(Locale.US)]
-            ?: parseQueryParam(query, "token")
-        if (!checkPeerAuth(senderId, providedToken)) {
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
             writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
             return
         }
@@ -292,9 +530,8 @@ class LocalHttpReceiver(
             ProtocolConstants.HEADER_SENDER_ID_ALIAS,
             "x-beam-sender-id",
         ) ?: parsed?.fromId?.takeIf { it.isNotBlank() }
-        val providedToken = headers[ProtocolConstants.HEADER_TOKEN.lowercase(Locale.US)]
-            ?: parseQueryParam(query, "token")
-        if (!checkPeerAuth(senderId, providedToken)) {
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
             writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
             return
         }
@@ -403,35 +640,707 @@ class LocalHttpReceiver(
         val parsed = runCatching { json.decodeFromString<PairUnpairPayload>(body) }.getOrNull()
         val senderId = parsed?.fromId?.takeIf { it.isNotBlank() }
             ?: headers[ProtocolConstants.HEADER_SENDER_ID.lowercase(Locale.US)]
-        val providedToken = headers[ProtocolConstants.HEADER_TOKEN.lowercase(Locale.US)]
-            ?: parseQueryParam(query, "token")
-        if (!checkPeerAuth(senderId, providedToken)) {
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
             writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"unauthorized"}""")
             return
         }
-        if (!senderId.isNullOrBlank()) {
-            onPairUnpair(senderId)
+        val resolvedSender = auth.senderId ?: senderId
+        if (!resolvedSender.isNullOrBlank()) {
+            onPairUnpair(resolvedSender)
         }
         writeJson(output, 200, "OK", """{"ok":true}""")
     }
 
-    private fun handleUpload(
-        socket: Socket,
+    private fun handleUploadStatus(
+        isTls: Boolean,
+        headOnly: Boolean,
         headers: Map<String, String>,
-        input: BufferedInputStream,
+        query: String,
         output: OutputStream,
     ) {
-        val transferId = headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID, "x-beam-transfer-id")
-            ?: UUID.randomUUID().toString()
-        val rawFilename = headerAny(headers, ProtocolConstants.HEADER_FILENAME, "x-beam-filename")
-            ?: "beam_${System.currentTimeMillis()}.bin"
         val senderId = headerAny(
             headers,
             ProtocolConstants.HEADER_SENDER_ID,
             ProtocolConstants.HEADER_SENDER_ID_ALIAS,
             "x-beam-sender-id",
+        )
+        val transferId = parseQueryParam(query, "transferId")
+            ?: headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID)
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query), transferId = transferId)
+        if (!auth.authorized) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""", headOnly = headOnly)
+            return
+        }
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output)
+            return
+        }
+        if (transferId.isNullOrBlank()) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"error":"missing transferId"}""", headOnly = headOnly)
+            return
+        }
+        val meta = chunkSessions[transferId]
+        val partFile = partialFileFor(transferId)
+        val completed = meta?.completed == true
+        val receivedBytes = when {
+            completed -> meta?.totalSize ?: 0L
+            partFile.exists() -> partFile.length().coerceAtLeast(0L)
+            else -> 0L
+        }
+        val totalSize = meta?.totalSize ?: 0L
+        val resp = UploadStatusResponse(
+            ok = true,
+            transferId = transferId,
+            receivedBytes = receivedBytes,
+            totalSize = totalSize,
+            completed = completed,
+        )
+        writeJson(
+            out = output,
+            code = 200,
+            reason = "OK",
+            body = json.encodeToString(resp),
+            extraHeaders = mapOf(ProtocolConstants.HEADER_RECEIVED_BYTES to receivedBytes.toString()),
+            headOnly = headOnly,
+        )
+    }
+
+    private fun handleUploadChunk(
+        socket: Socket,
+        isTls: Boolean,
+        headers: Map<String, String>,
+        query: String,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val senderHeader = headerAny(
+            headers,
+            ProtocolConstants.HEADER_SENDER_ID,
+            ProtocolConstants.HEADER_SENDER_ID_ALIAS,
+            "x-beam-sender-id",
+        )
+        val transferIdHdr = headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID, "x-beam-transfer-id")
+        val auth = resolveAuth(senderHeader, extractProvidedToken(headers, query), transferId = transferIdHdr)
+        if (!auth.authorized) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
+            return
+        }
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output)
+            return
+        }
+
+        val transferId = headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID, "x-beam-transfer-id")
+        if (transferId.isNullOrBlank()) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"error":"missing transferId"}""")
+            return
+        }
+        val rawRelPath = headerAny(headers, ProtocolConstants.HEADER_REL_PATH)
+        val sanitizedRelPath = if (!rawRelPath.isNullOrBlank()) {
+            NetworkUtils.sanitizeRelativePath(rawRelPath) ?: run {
+                writeJson(output, 400, "Bad Request", """{"ok":false,"error":"invalid_rel_path"}""")
+                return
+            }
+        } else null
+        val rawFilename = sanitizedRelPath?.fileName
+            ?: headerAny(headers, ProtocolConstants.HEADER_FILE_NAME, ProtocolConstants.HEADER_FILENAME, "x-beam-filename")
+            ?: "beam_${System.currentTimeMillis()}.bin"
+        val senderId = auth.senderId ?: senderHeader ?: "peer"
+        val mime = headerAny(headers, ProtocolConstants.HEADER_MIME_TYPE, ProtocolConstants.HEADER_MIME, "x-beam-mime")
+            ?: NetworkUtils.guessMimeFromName(rawFilename)
+
+        val totalSize = headerAny(headers, ProtocolConstants.HEADER_TOTAL_SIZE)?.toLongOrNull() ?: -1L
+        val chunkOffset = headerAny(headers, ProtocolConstants.HEADER_CHUNK_OFFSET)?.toLongOrNull() ?: -1L
+        val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+        val declaredChunkLen = headerAny(headers, ProtocolConstants.HEADER_CHUNK_LENGTH)?.toLongOrNull() ?: contentLength
+        val expectedSha = headerAny(headers, ProtocolConstants.HEADER_CHUNK_SHA256)?.trim()?.lowercase(Locale.US).orEmpty()
+        val isChunkedTe = headers["transfer-encoding"]?.lowercase(Locale.US)?.contains("chunked") == true
+
+        if (totalSize <= 0L || chunkOffset < 0L || chunkOffset > totalSize || (declaredChunkLen <= 0L && !isChunkedTe)) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"error":"invalid chunk headers"}""")
+            return
+        }
+
+        val batchId = headerAny(headers, ProtocolConstants.HEADER_BATCH_ID)
+        val batchIndex = headerAny(headers, ProtocolConstants.HEADER_BATCH_INDEX)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val batchTotal = headerAny(headers, ProtocolConstants.HEADER_BATCH_TOTAL)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val batchTotalBytes = headerAny(headers, ProtocolConstants.HEADER_BATCH_TOTAL_BYTES)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val isMultiFileBatch = !batchId.isNullOrBlank() && batchTotal > 1
+
+        if (repo.isTransferAborted(transferId) || repo.isTransferSkipped(transferId) || (isMultiFileBatch && repo.isIncomingBatchCancelled(batchId!!))) {
+            deletePartialFile(transferId)
+            writeJson(output, 409, "Conflict", """{"ok":false,"error":"transfer skipped or batch cancelled"}""")
+            return
+        }
+
+        val remoteIp = socket.inetAddress?.hostAddress.orEmpty()
+        val via = if (NetworkUtils.isTailscaleIp(remoteIp)) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN
+        val senderName = auth.guestGrant?.fromName?.takeIf { it.isNotBlank() }
+            ?: repo.findDevice(senderId)?.name
+            ?: senderId
+        val plan = NetworkUtils.planSmartDestination(config.dropDirPath, rawFilename, mime, config.sortByCategory, sanitizedRelPath)
+        val kind = if (plan.isMedia) "image" else "file"
+
+        val session = chunkSessions.computeIfAbsent(transferId) {
+            ChunkSessionMeta(transferId = transferId, batchId = batchId, totalSize = totalSize)
+        }
+
+        synchronized(session.lock) {
+            if (session.completed) {
+                val doneResp = UploadChunkResponse(
+                    ok = true,
+                    transferId = transferId,
+                    receivedBytes = totalSize,
+                    totalSize = totalSize,
+                    completed = true,
+                    filename = plan.safeName,
+                    sizeBytes = totalSize,
+                    via = via,
+                )
+                writeJson(output, 200, "OK", json.encodeToString(doneResp))
+                return
+            }
+
+            val partFile = partialFileFor(transferId)
+            val currentPartSize = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+            if (chunkOffset != currentPartSize) {
+                val mismatchResp = UploadChunkResponse(
+                    ok = false,
+                    transferId = transferId,
+                    receivedBytes = currentPartSize,
+                    totalSize = totalSize,
+                    completed = false,
+                    error = "offset_mismatch",
+                )
+                writeJson(output, 409, "Conflict", json.encodeToString(mismatchResp))
+                return
+            }
+
+            if (isMultiFileBatch) {
+                if (chunkOffset == 0L) {
+                    repo.onIncomingBatchUploadStart(
+                        batchId = batchId!!,
+                        index = batchIndex,
+                        totalFiles = batchTotal,
+                        totalBytes = batchTotalBytes,
+                        transferId = transferId,
+                        fromId = senderId,
+                        fromName = senderName,
+                        filename = plan.safeName,
+                        mime = mime,
+                        kind = kind,
+                        sizeBytes = totalSize,
+                        via = via,
+                    )
+                }
+            } else {
+                val cur = repo.activeIncoming.value
+                if (cur == null || cur.transferId != transferId) {
+                    repo.showIncomingPrepare(
+                        IncomingBeamState(
+                            transferId = transferId,
+                            fromId = senderId,
+                            fromName = senderName,
+                            kind = kind,
+                            filename = plan.safeName,
+                            mime = mime,
+                            sizeBytes = totalSize,
+                            sentBytes = currentPartSize,
+                            pct = ((currentPartSize * 100L) / totalSize).toInt().coerceIn(0, 99),
+                            savedFolder = plan.folderLabel,
+                            via = via,
+                        ),
+                    )
+                }
+            }
+
+            var writtenInChunk = 0L
+            var lastReportMs = 0L
+            val shaDigest = MessageDigest.getInstance("SHA-256")
+            activeIncomingSockets[transferId] = (batchId ?: transferId) to socket
+            try {
+                RandomAccessFile(partFile, "rw").use { raf ->
+                    raf.seek(chunkOffset)
+                    val digestOut = object : OutputStream() {
+                        override fun write(b: Int) {
+                            val one = byteArrayOf(b.toByte())
+                            raf.write(one)
+                            shaDigest.update(one)
+                        }
+
+                        override fun write(b: ByteArray, off: Int, len: Int) {
+                            if (len <= 0) return
+                            raf.write(b, off, len)
+                            shaDigest.update(b, off, len)
+                        }
+                    }
+                    val onBytes: (Long) -> Unit = { chunkProgress ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastReportMs >= 60L) {
+                            lastReportMs = now
+                            val agg = (chunkOffset + chunkProgress).coerceAtMost(totalSize)
+                            if (isMultiFileBatch) {
+                                repo.updateIncomingBatchItemProgress(
+                                    batchId = batchId!!,
+                                    index = batchIndex,
+                                    transferId = transferId,
+                                    receivedBytes = agg,
+                                    itemTotalBytes = totalSize,
+                                )
+                            } else {
+                                val pct = ((agg * 100L) / totalSize).toInt().coerceIn(1, 99)
+                                repo.updateIncomingProgress(transferId, agg, totalSize, pct)
+                            }
+                        }
+                    }
+                    writtenInChunk = if (isChunkedTe) {
+                        copyChunked(input, digestOut, onBytes)
+                    } else {
+                        val expectedBytes = if (contentLength > 0L) contentLength else declaredChunkLen
+                        copyFixed(input, digestOut, expectedBytes, onBytes)
+                    }
+
+                    val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+                    if (expectedSha.isNotBlank() && !safeEqual(actualSha, expectedSha)) {
+                        raf.setLength(chunkOffset)
+                        val badHashResp = UploadChunkResponse(
+                            ok = false,
+                            transferId = transferId,
+                            receivedBytes = chunkOffset,
+                            totalSize = totalSize,
+                            completed = false,
+                            error = "chunk_hash_mismatch",
+                        )
+                        writeJson(output, 422, "Unprocessable Entity", json.encodeToString(badHashResp))
+                        return
+                    }
+                }
+
+                if (repo.isTransferAborted(transferId) || repo.isTransferSkipped(transferId) || (isMultiFileBatch && repo.isIncomingBatchCancelled(batchId!!))) {
+                    deletePartialFile(transferId)
+                    runCatching { writeJson(output, 409, "Conflict", """{"ok":false,"error":"transfer skipped or batch cancelled"}""") }
+                    return
+                }
+
+                val newSize = chunkOffset + writtenInChunk
+                if (newSize < totalSize) {
+                    if (isMultiFileBatch) {
+                        repo.updateIncomingBatchItemProgress(batchId!!, batchIndex, transferId, newSize, totalSize)
+                    } else {
+                        val pct = ((newSize * 100L) / totalSize).toInt().coerceIn(1, 99)
+                        repo.updateIncomingProgress(transferId, newSize, totalSize, pct)
+                    }
+                    val partialResp = UploadChunkResponse(
+                        ok = true,
+                        transferId = transferId,
+                        receivedBytes = newSize,
+                        totalSize = totalSize,
+                        completed = false,
+                    )
+                    writeJson(output, 200, "OK", json.encodeToString(partialResp))
+                    return
+                }
+
+                // Atomic finalization into Scoped Storage MediaStore (IS_PENDING 1 -> 0) and delete .part
+                val saveTarget = NetworkUtils.openScopedSaveTarget(
+                    context = context,
+                    defaultDropDir = config.dropDirPath,
+                    rawName = rawFilename,
+                    mime = mime,
+                    sortByCategory = config.sortByCategory,
+                    relPath = sanitizedRelPath,
+                )
+                try {
+                    saveTarget.openOutputStream().use { outStream ->
+                        FileInputStream(partFile).use { fis ->
+                            val buf = ByteArray(262_144)
+                            while (true) {
+                                val r = fis.read(buf)
+                                if (r <= 0) break
+                                outStream.write(buf, 0, r)
+                            }
+                        }
+                        outStream.flush()
+                    }
+                } catch (commitErr: Exception) {
+                    saveTarget.discard()
+                    throw commitErr
+                }
+
+                val finalName = saveTarget.commit()
+                val savedRef = saveTarget.savedRef
+                runCatching { partFile.delete() }
+                session.completed = true
+                auth.guestToken?.let { repo.guestTokenStore.consumeToken(it) }
+                val shouldAutoOpenGallery = !isMultiFileBatch && saveTarget.isMedia && config.autoOpenGallery && sanitizedRelPath?.relDir.isNullOrEmpty()
+
+                if (isMultiFileBatch) {
+                    repo.markIncomingBatchItemPeeling(
+                        batchId = batchId!!,
+                        index = batchIndex,
+                        transferId = transferId,
+                        savedPath = savedRef,
+                        saveDir = saveTarget.saveDir,
+                        savedFolder = saveTarget.folderLabel,
+                        writtenBytes = newSize,
+                        ok = true,
+                    )
+                    repo.addHistory(
+                        TransferHistoryItem(
+                            id = transferId,
+                            direction = "in",
+                            peerName = senderName,
+                            filename = finalName,
+                            kind = kind,
+                            sizeBytes = newSize,
+                            via = via,
+                            savedPath = savedRef,
+                            savedFolder = saveTarget.folderLabel,
+                            autoOpened = false,
+                            ok = true,
+                        ),
+                    )
+                    scope.launch {
+                        delay(160L)
+                        repo.finalizeIncomingBatchItemPeel(batchId, batchIndex, transferId)
+                    }
+                } else {
+                    repo.completeIncoming(
+                        transferId = transferId,
+                        filename = finalName,
+                        savedPath = savedRef,
+                        savedFolder = saveTarget.folderLabel,
+                        autoOpened = shouldAutoOpenGallery,
+                        via = via,
+                        ok = true,
+                        fromId = senderId,
+                        fromName = senderName,
+                        kind = kind,
+                        sizeBytes = newSize,
+                    )
+                }
+
+                notifyPostReceiveHooks(
+                    saveTarget = saveTarget,
+                    mime = mime,
+                    kind = kind,
+                    written = newSize,
+                    isMultiFileBatch = isMultiFileBatch,
+                    shouldAutoOpenGallery = shouldAutoOpenGallery,
+                )
+
+                val doneResp = UploadChunkResponse(
+                    ok = true,
+                    transferId = transferId,
+                    receivedBytes = newSize,
+                    totalSize = totalSize,
+                    completed = true,
+                    filename = finalName,
+                    savedPath = savedRef,
+                    savedFolder = saveTarget.folderLabel,
+                    autoOpened = shouldAutoOpenGallery,
+                    sizeBytes = newSize,
+                    via = via,
+                )
+                writeJson(output, 200, "OK", json.encodeToString(doneResp))
+                Log.i(TAG, "Chunked upload finalized: $finalName ($newSize B) via $via")
+            } catch (e: Exception) {
+                // Truncate incomplete chunk back to clean offset so next resume picks up cleanly
+                runCatching {
+                    if (partFile.exists() && partFile.length() > chunkOffset) {
+                        RandomAccessFile(partFile, "rw").use { it.setLength(chunkOffset) }
+                    }
+                }
+                if (repo.isTransferAborted(transferId) || repo.isTransferSkipped(transferId) || (isMultiFileBatch && repo.isIncomingBatchCancelled(batchId!!))) {
+                    deletePartialFile(transferId)
+                    runCatching { writeJson(output, 409, "Conflict", """{"ok":false,"error":"transfer aborted or cancelled"}""") }
+                    return
+                }
+                val errResp = UploadChunkResponse(
+                    ok = false,
+                    transferId = transferId,
+                    receivedBytes = chunkOffset,
+                    totalSize = totalSize,
+                    completed = false,
+                    error = e.message ?: "Chunk write failed",
+                )
+                runCatching { writeJson(output, 500, "Internal Server Error", json.encodeToString(errResp)) }
+            } finally {
+                activeIncomingSockets.remove(transferId)
+            }
+        }
+    }
+
+    private fun notifyPostReceiveHooks(
+        saveTarget: ScopedSaveTarget,
+        mime: String,
+        kind: String,
+        written: Long,
+        isMultiFileBatch: Boolean,
+        shouldAutoOpenGallery: Boolean,
+    ) {
+        val openedFlag = AtomicBoolean(false)
+        val clipCopiedFlag = AtomicBoolean(false)
+        val isImageFile = mime.startsWith("image/")
+        val isTextFile = !isMultiFileBatch && mime.startsWith("text/") && written in 1L..262_144L
+        val readyUri = saveTarget.contentUri
+        val fallbackFile = saveTarget.fallbackFile
+
+        if (isTextFile && clipCopiedFlag.compareAndSet(false, true)) {
+            onFileReceivedForClipboard(fallbackFile, readyUri, mime, kind)
+        }
+
+        if (readyUri != null) {
+            if (!isMultiFileBatch && isImageFile && clipCopiedFlag.compareAndSet(false, true)) {
+                onFileReceivedForClipboard(null, readyUri, mime, kind)
+            }
+            if (shouldAutoOpenGallery && openedFlag.compareAndSet(false, true)) {
+                scope.launch {
+                    delay(650L)
+                    onMediaReadyForGallery(null, readyUri, mime)
+                }
+            }
+        } else if (fallbackFile != null) {
+            runCatching {
+                MediaScannerConnection.scanFile(context, arrayOf(fallbackFile.absolutePath), arrayOf(mime)) { _, uri ->
+                    if (!isMultiFileBatch && isImageFile && clipCopiedFlag.compareAndSet(false, true)) {
+                        onFileReceivedForClipboard(fallbackFile, uri, mime, kind)
+                    }
+                    if (shouldAutoOpenGallery && openedFlag.compareAndSet(false, true)) {
+                        scope.launch {
+                            delay(650L)
+                            onMediaReadyForGallery(fallbackFile, uri, mime)
+                        }
+                    }
+                }
+            }
+            if (!isMultiFileBatch && isImageFile) {
+                scope.launch {
+                    delay(450L)
+                    if (clipCopiedFlag.compareAndSet(false, true)) {
+                        onFileReceivedForClipboard(fallbackFile, null, mime, kind)
+                    }
+                }
+            }
+            if (shouldAutoOpenGallery) {
+                scope.launch {
+                    delay(1150L)
+                    if (openedFlag.compareAndSet(false, true)) {
+                        onMediaReadyForGallery(fallbackFile, null, mime)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extractDropToken(headers: Map<String, String>, query: String): String? =
+        headerAny(headers, ProtocolConstants.HEADER_DROP_TOKEN)
+            ?: extractProvidedToken(headers, query)
+
+    private fun handleWebDropAuth(
+        remoteIp: String,
+        headers: Map<String, String>,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val body = readBodyText(headers, input, 8_192L)
+        val parsed = runCatching { json.decodeFromString<WebDropAuthRequest>(body) }.getOrNull()
+        val pin = parsed?.pin?.trim().orEmpty()
+        when (val res = webDropManager.authenticatePin(remoteIp, pin)) {
+            is WebDropAuthResult.Inactive ->
+                writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
+            is WebDropAuthResult.RateLimited ->
+                writeJson(output, 429, "Too Many Requests", """{"ok":false,"error":"too_many_attempts"}""")
+            is WebDropAuthResult.InvalidPin ->
+                writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_pin"}""")
+            is WebDropAuthResult.Success -> {
+                val resp = WebDropAuthResponse(
+                    ok = true,
+                    sessionToken = res.sessionToken,
+                    deviceName = config.deviceName,
+                    sharedFiles = res.files,
+                )
+                writeJson(output, 200, "OK", json.encodeToString(resp))
+            }
+        }
+    }
+
+    private fun handleWebDropFiles(
+        headers: Map<String, String>,
+        query: String,
+        output: OutputStream,
+    ) {
+        if (!webDropManager.isActive()) {
+            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
+            return
+        }
+        val token = extractDropToken(headers, query)
+        if (!webDropManager.validateSessionToken(token)) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
+            return
+        }
+        val resp = WebDropFilesResponse(ok = true, files = webDropManager.listSharedFiles())
+        writeJson(output, 200, "OK", json.encodeToString(resp))
+    }
+
+    private fun handleWebDropDownload(
+        fileId: String,
+        headers: Map<String, String>,
+        query: String,
+        output: OutputStream,
+    ) {
+        if (!webDropManager.isActive()) {
+            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
+            return
+        }
+        val token = extractDropToken(headers, query)
+        if (!webDropManager.validateSessionToken(token)) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
+            return
+        }
+        val item = webDropManager.findSharedFile(fileId)
+        if (item == null) {
+            writeJson(output, 404, "Not Found", """{"ok":false,"error":"file_not_found"}""")
+            return
+        }
+        val stream = runCatching {
+            when {
+                item.file != null && item.file.exists() -> FileInputStream(item.file)
+                item.uri != null -> context.contentResolver.openInputStream(item.uri)
+                else -> null
+            }
+        }.getOrNull()
+        if (stream == null) {
+            writeJson(output, 404, "Not Found", """{"ok":false,"error":"file_unreadable"}""")
+            return
+        }
+        stream.use { fis ->
+            val safeDisp = item.name.replace("\"", "_")
+            val hdr = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: ").append(item.mime.ifBlank { "application/octet-stream" }).append("\r\n")
+                append("Content-Disposition: attachment; filename=\"").append(safeDisp).append("\"\r\n")
+                if (item.sizeBytes > 0L) append("Content-Length: ").append(item.sizeBytes).append("\r\n")
+                append("Access-Control-Allow-Origin: *\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(hdr.toByteArray(Charsets.US_ASCII))
+            val buf = ByteArray(65_536)
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+            }
+            output.flush()
+        }
+    }
+
+    private fun handleWebDropUpload(
+        socket: Socket,
+        headers: Map<String, String>,
+        query: String,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        if (!webDropManager.isActive()) {
+            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
+            return
+        }
+        val token = extractDropToken(headers, query)
+        if (!webDropManager.validateSessionToken(token)) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
+            return
+        }
+        handleUpload(
+            socket = socket,
+            headers = headers,
+            authenticatedSenderId = "web-drop",
+            senderNameOverride = "Web Drop",
+            input = input,
+            output = output,
+        )
+    }
+
+    private fun handleGuestRequest(
+        headers: Map<String, String>,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        if (!repo.isGuestModeActive()) {
+            writeJson(output, 403, "Forbidden", """{"ok":false,"accepted":false,"error":"guest_mode_off"}""")
+            return
+        }
+        val body = readBodyText(headers, input, 32_768L)
+        val parsed = runCatching { json.decodeFromString<GuestRequestPayload>(body) }.getOrNull()
+        if (parsed == null || parsed.transferId.isBlank() || parsed.fileName.isBlank()) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"accepted":false,"error":"invalid_guest_request"}""")
+            return
+        }
+        val req = PendingGuestRequest(
+            transferId = parsed.transferId,
+            fromDeviceId = parsed.fromDeviceId.ifBlank { "guest" },
+            fromName = parsed.fromName.ifBlank { "Guest Device" }.take(48),
+            fromPlatform = parsed.fromPlatform.ifBlank { "unknown" },
+            fileName = NetworkUtils.sanitizeFilename(parsed.fileName),
+            fileSize = parsed.fileSize.coerceAtLeast(0L),
+            mimeType = parsed.mimeType.ifBlank { NetworkUtils.guessMimeFromName(parsed.fileName) },
+        )
+        repo.setPendingGuestRequest(req)
+        onGuestRequestPrompt(req)
+
+        val accepted = runBlocking {
+            withTimeoutOrNull(45_000L) { req.decision.await() } ?: false
+        }
+        if (repo.pendingGuestRequest.value?.transferId == req.transferId) {
+            repo.setPendingGuestRequest(null)
+        }
+        if (!accepted || !repo.isGuestModeActive()) {
+            writeJson(output, 403, "Forbidden", json.encodeToString(GuestRequestResponse(ok = false, accepted = false, error = "guest_declined")))
+            return
+        }
+        val guestToken = repo.guestTokenStore.mintSingleUseToken(
+            transferId = req.transferId,
+            fromDeviceId = req.fromDeviceId,
+            fromName = req.fromName,
+        )
+        val resp = GuestRequestResponse(
+            ok = true,
+            accepted = true,
+            guestToken = guestToken,
+            httpsPort = config.httpsPort,
+            certFingerprint = tlsManager.certFingerprint,
+        )
+        writeJson(output, 200, "OK", json.encodeToString(resp))
+    }
+
+    private fun handleUpload(
+        socket: Socket,
+        headers: Map<String, String>,
+        authenticatedSenderId: String?,
+        senderNameOverride: String? = null,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val transferId = headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID, "x-beam-transfer-id")
+            ?: UUID.randomUUID().toString()
+        val rawRelPath = headerAny(headers, ProtocolConstants.HEADER_REL_PATH)
+        val sanitizedRelPath = if (!rawRelPath.isNullOrBlank()) {
+            NetworkUtils.sanitizeRelativePath(rawRelPath) ?: run {
+                writeJson(output, 400, "Bad Request", """{"ok":false,"error":"invalid_rel_path"}""")
+                return
+            }
+        } else null
+        val rawFilename = sanitizedRelPath?.fileName
+            ?: headerAny(headers, ProtocolConstants.HEADER_FILENAME, ProtocolConstants.HEADER_FILE_NAME, "x-beam-filename")
+            ?: "beam_${System.currentTimeMillis()}.bin"
+        val senderId = authenticatedSenderId ?: headerAny(
+            headers,
+            ProtocolConstants.HEADER_SENDER_ID,
+            ProtocolConstants.HEADER_SENDER_ID_ALIAS,
+            "x-beam-sender-id",
         ) ?: "peer"
-        val mime = headerAny(headers, ProtocolConstants.HEADER_MIME, "x-beam-mime")
+        val mime = headerAny(headers, ProtocolConstants.HEADER_MIME, ProtocolConstants.HEADER_MIME_TYPE, "x-beam-mime")
             ?: NetworkUtils.guessMimeFromName(rawFilename)
 
         val batchId = headerAny(headers, ProtocolConstants.HEADER_BATCH_ID)
@@ -457,13 +1366,16 @@ class LocalHttpReceiver(
             ProtocolConstants.VIA_DIRECT_LAN
         }
 
-        val senderName = repo.findDevice(senderId)?.name ?: senderId
+        val senderName = senderNameOverride?.takeIf { it.isNotBlank() }
+            ?: repo.findDevice(senderId)?.name
+            ?: senderId
         val saveTarget = NetworkUtils.openScopedSaveTarget(
             context = context,
             defaultDropDir = config.dropDirPath,
             rawName = rawFilename,
             mime = mime,
             sortByCategory = config.sortByCategory,
+            relPath = sanitizedRelPath,
         )
         val kind = if (saveTarget.isMedia) "image" else "file"
 
@@ -543,7 +1455,7 @@ class LocalHttpReceiver(
 
             val finalName = saveTarget.commit()
             val savedRef = saveTarget.savedRef
-            val shouldAutoOpenGallery = !isMultiFileBatch && saveTarget.isMedia && config.autoOpenGallery
+            val shouldAutoOpenGallery = !isMultiFileBatch && saveTarget.isMedia && config.autoOpenGallery && sanitizedRelPath?.relDir.isNullOrEmpty()
 
             if (isMultiFileBatch) {
                 repo.markIncomingBatchItemPeeling(
@@ -727,6 +1639,7 @@ class LocalHttpReceiver(
     }
 
     private fun handleClipboard(
+        isTls: Boolean,
         headers: Map<String, String>,
         query: String,
         input: BufferedInputStream,
@@ -741,17 +1654,20 @@ class LocalHttpReceiver(
                 ProtocolConstants.HEADER_SENDER_ID_ALIAS,
                 "x-beam-sender-id",
             )
-        val providedToken = headers[ProtocolConstants.HEADER_TOKEN.lowercase(Locale.US)]
-            ?: parseQueryParam(query, "token")
-        if (!checkPeerAuth(fromId, providedToken)) {
+        val auth = resolveAuth(fromId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
             writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
+            return
+        }
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output)
             return
         }
 
         val transferId = parsed?.transferId?.takeIf { it.isNotBlank() }
             ?: headerAny(headers, ProtocolConstants.HEADER_TRANSFER_ID, "x-beam-transfer-id")
             ?: UUID.randomUUID().toString()
-        val resolvedFromId = fromId ?: "peer"
+        val resolvedFromId = auth.senderId ?: fromId ?: "peer"
         val fromName = parsed?.fromName?.takeIf { it.isNotBlank() }
             ?: repo.findDevice(resolvedFromId)?.name
             ?: "Peer"
@@ -769,6 +1685,7 @@ class LocalHttpReceiver(
     }
 
     private fun handleClipboardImage(
+        isTls: Boolean,
         headers: Map<String, String>,
         query: String,
         input: BufferedInputStream,
@@ -780,10 +1697,13 @@ class LocalHttpReceiver(
             ProtocolConstants.HEADER_SENDER_ID_ALIAS,
             "x-beam-sender-id",
         )
-        val providedToken = headers[ProtocolConstants.HEADER_TOKEN.lowercase(Locale.US)]
-            ?: parseQueryParam(query, "token")
-        if (!checkPeerAuth(senderId, providedToken)) {
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
             writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
+            return
+        }
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output)
             return
         }
 
@@ -835,7 +1755,7 @@ class LocalHttpReceiver(
             return
         }
 
-        val resolvedFromId = senderId ?: "peer"
+        val resolvedFromId = auth.senderId ?: senderId ?: "peer"
         val fromName = repo.findDevice(resolvedFromId)?.name ?: "Peer"
         val cacheDir = File(context.cacheDir, "clip_sync").apply { mkdirs() }
         // Auto-prune older cached clipboard images (keep at most 5 previous, never touching Gallery!)
@@ -872,30 +1792,74 @@ class LocalHttpReceiver(
 
     private fun parseQueryParam(query: String, key: String): String? {
         if (query.isBlank()) return null
-        return query.split('&')
+        val raw = query.split('&')
             .mapNotNull { kv ->
                 val idx = kv.indexOf('=')
                 if (idx <= 0) null else kv.substring(0, idx) to kv.substring(idx + 1)
             }
-            .firstOrNull { it.first == key }?.second
+            .firstOrNull { it.first == key }?.second ?: return null
+        return runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
     }
 
-    private fun writeJson(out: OutputStream, code: Int, reason: String, body: String) {
+    private fun writeHtml(out: OutputStream, code: Int, reason: String, html: String) {
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val header = buildString {
+            append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
+            append("Content-Type: text/html; charset=utf-8\r\n")
+            append("Content-Length: ").append(bytes.size).append("\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(header.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun writeJson(
+        out: OutputStream,
+        code: Int,
+        reason: String,
+        body: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        headOnly: Boolean = false,
+    ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
         val header = buildString {
             append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
             append("Content-Type: application/json; charset=utf-8\r\n")
             append("Content-Length: ").append(bytes.size).append("\r\n")
+            for ((k, v) in extraHeaders) {
+                append(k).append(": ").append(v).append("\r\n")
+            }
             append("Access-Control-Allow-Origin: *\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(header.toByteArray(Charsets.US_ASCII))
-        if (bytes.isNotEmpty()) out.write(bytes)
+        if (!headOnly && bytes.isNotEmpty()) out.write(bytes)
         out.flush()
     }
 
     companion object {
         private const val TAG = "LocalHttpReceiver"
+        private const val PARTIAL_TTL_MS = 24L * 3600L * 1000L
+
+        internal inline fun runClientSafely(
+            socket: Socket,
+            onError: (Throwable) -> Unit = {},
+            block: (Socket) -> Unit,
+        ): Boolean {
+            return try {
+                socket.use { s -> block(s) }
+                true
+            } catch (e: CancellationException) {
+                runCatching { socket.close() }
+                throw e
+            } catch (e: Throwable) {
+                runCatching { socket.close() }
+                onError(e)
+                false
+            }
+        }
 
         internal fun copyFixedStrict(
             input: InputStream,
@@ -976,7 +1940,7 @@ class LocalHttpReceiver(
             return parsed to text
         }
 
-        private fun readAsciiLineStrict(input: BufferedInputStream): String? {
+        internal fun readAsciiLineStrict(input: BufferedInputStream): String? {
             val sb = StringBuilder(64)
             var gotAny = false
             while (true) {

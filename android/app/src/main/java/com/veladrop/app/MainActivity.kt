@@ -21,25 +21,38 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcProximityManager
+import com.veladrop.app.net.NfcStatus
 import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.VelaService
+import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.screens.VelaHomeScreen
 import com.veladrop.app.ui.screens.PermissionStatusItem
 import com.veladrop.app.ui.theme.VelaTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
     private val app: VelaApp get() = application as VelaApp
     private var pendingPickTarget: DeviceRecord? = null
+    private var pendingFolderTarget: DeviceRecord? = null
+    private var pendingGuestTarget: DeviceRecord? = null
     private var resumeTick by mutableIntStateOf(0)
+    private var activityStopped by mutableStateOf(false)
     private var activityResumed = false
+    private var nfcDutyCycleJob: Job? = null
+    @Volatile
+    private var lastNfcPeerDiscoveredAtMs: Long = 0L
     private var nfcWriteTarget by mutableStateOf<DeviceRecord?>(null)
     private var nfcWriteStatus by mutableStateOf<String?>(null)
     private var nfcWriteSuccess by mutableStateOf(false)
@@ -52,6 +65,9 @@ class MainActivity : ComponentActivity() {
     ) { _ ->
         runtimePromptAttempts++
         app.setBleProximityEnabled(app.config.bleProximityEnabled)
+        if (app.config.wifiDirectEnabled) {
+            app.setWifiDirectEnabled(true)
+        }
         VelaService.start(this)
         resumeTick++
         if (pendingSpecialAfterRuntime) {
@@ -69,6 +85,33 @@ class MainActivity : ComponentActivity() {
             app.haptics.suctionThud()
             app.beamUris(uris, target)
             val label = if (uris.size == 1) "Sending to ${target.name}…" else "Sending ${uris.size} files to ${target.name}…"
+            app.showToast(label)
+        }
+    }
+
+    private val folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
+        val target = pendingFolderTarget ?: app.repository.resolveActiveTarget()
+        pendingFolderTarget = null
+        if (treeUri != null && target != null) {
+            app.haptics.suctionThud()
+            app.beamFolderTree(treeUri, target)
+        }
+    }
+
+    private val guestFilePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val target = pendingGuestTarget
+        pendingGuestTarget = null
+        if (uri != null && target != null) {
+            app.haptics.suctionThud()
+            app.beamGuestUri(uri, target)
+            app.showToast("Requesting guest send to ${target.name}…")
+        }
+    }
+
+    private val webDropFilePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            app.addWebDropSharedUris(uris)
+            val label = if (uris.size == 1) "Added 1 file to Web Drop" else "Added ${uris.size} files to Web Drop"
             app.showToast(label)
         }
     }
@@ -91,6 +134,10 @@ class MainActivity : ComponentActivity() {
                 val proximityLockedDeviceId by app.repository.proximityLockedDeviceId.collectAsState()
                 val bleStatus by app.bleProximity.status.collectAsState()
                 val pendingPair by app.repository.pendingPairRequest.collectAsState()
+                val webDropState by app.webDropManager.state.collectAsState()
+                val guestModeExpiresAtMs by app.repository.guestModeExpiresAtMs.collectAsState()
+                val pendingGuestRequest by app.repository.pendingGuestRequest.collectAsState()
+                val wifiDirectState by app.wifiDirectManager.state.collectAsState()
                 val history by app.repository.history.collectAsState()
                 val outgoing by app.repository.activeOutgoing.collectAsState()
                 val outgoingBatch by app.repository.activeOutgoingBatch.collectAsState()
@@ -100,6 +147,7 @@ class MainActivity : ComponentActivity() {
                 var autoGallery by remember { mutableStateOf(app.config.autoOpenGallery) }
                 var sortByCategory by remember { mutableStateOf(app.config.sortByCategory) }
                 var bleProximityEnabled by remember { mutableStateOf(app.config.bleProximityEnabled) }
+                var wifiDirectEnabled by remember { mutableStateOf(app.config.wifiDirectEnabled) }
 
                 val pairedPeers = remember(allDevices, activeTargetId) {
                     val sorted = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
@@ -110,14 +158,19 @@ class MainActivity : ComponentActivity() {
                     VelaRepository.sortNearbyUnpairedDevices(allDevices, app.config.deviceId)
                 }
 
-                LaunchedEffect(refreshCounter, resumeTick) {
-                    val clip = app.readClipboardText()
-                    quickItems = app.repository.loadQuickBeamItems(clip, app.config.dropDirPath)
+                LaunchedEffect(activityStopped, refreshCounter, resumeTick) {
+                    if (activityStopped) {
+                        quickItems = emptyList()
+                    } else {
+                        val clip = app.readClipboardText()
+                        quickItems = app.repository.loadQuickBeamItems(clip, app.config.dropDirPath)
+                    }
                 }
 
                 val perms = remember(resumeTick) { buildPermissionStatuses() }
                 val nfcStatus = remember(resumeTick) { NfcProximityManager.getStatus(this@MainActivity) }
                 val myTailscaleIp = remember(refreshCounter, resumeTick) { NetworkUtils.detectTailscaleIp() }
+                val myLanIp = remember(refreshCounter, resumeTick) { NetworkUtils.detectLanIp() }
 
                 LaunchedEffect(Unit) {
                     if (!app.config.permissionOnboardingPrompted) {
@@ -169,12 +222,43 @@ class MainActivity : ComponentActivity() {
                     currentLanServer = app.config.lanServer,
                     currentTsServer = app.config.tailscaleServer,
                     myTailscaleIp = myTailscaleIp,
+                    myLanIp = myLanIp,
+                    localHttpPort = app.config.httpPort,
+                    webDropState = webDropState,
+                    guestModeExpiresAtMs = guestModeExpiresAtMs,
+                    pendingGuestRequest = pendingGuestRequest,
+                    wifiDirectEnabled = wifiDirectEnabled,
+                    wifiDirectState = wifiDirectState,
                     onCopyText = { text ->
                         app.copyTextToClipboard("Vela", text)
                         app.showToast("Copied $text")
                     },
                     onPairByIp = { address, onResult ->
                         app.pairByIp(address, onResult)
+                    },
+                    onStartWebDrop = { app.startWebDrop() },
+                    onStopWebDrop = { app.stopWebDrop() },
+                    onPickWebDropFiles = { webDropFilePickerLauncher.launch(arrayOf("*/*")) },
+                    onRemoveWebDropFile = { id -> app.removeWebDropSharedFile(id) },
+                    onToggleGuestMode = { enabled ->
+                        app.setGuestModeEnabled(enabled)
+                    },
+                    onGuestSendTo = { target ->
+                        pendingGuestTarget = target
+                        guestFilePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRespondGuestRequest = { transferId, accepted ->
+                        app.respondGuestRequest(transferId, accepted)
+                    },
+                    onToggleWifiDirect = { enabled ->
+                        wifiDirectEnabled = enabled
+                        app.setWifiDirectEnabled(enabled)
+                        if (enabled && !app.wifiDirectManager.hasRequiredPermission()) {
+                            val reqPerms = app.wifiDirectManager.requiredRuntimePermissions()
+                            if (reqPerms.isNotEmpty()) {
+                                runtimePermissionLauncher.launch(reqPerms)
+                            }
+                        }
                     },
                     onToggleAutoClipboard = { enabled ->
                         autoClip = enabled
@@ -238,6 +322,10 @@ class MainActivity : ComponentActivity() {
                         pendingPickTarget = target
                         filePickerLauncher.launch(arrayOf("*/*"))
                     },
+                    onPickFolderFor = { target ->
+                        pendingFolderTarget = target
+                        folderPickerLauncher.launch(null)
+                    },
                     onOpenQuickSheet = {
                         startActivity(Intent(this, QuickBeamSheetActivity::class.java))
                     },
@@ -291,8 +379,14 @@ class MainActivity : ComponentActivity() {
         handleDeepLinkIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        activityStopped = false
+    }
+
     override fun onResume() {
         super.onResume()
+        activityStopped = false
         activityResumed = true
         app.repository.setMainActivityVisible(true)
         resumeTick++
@@ -304,9 +398,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         activityResumed = false
+        nfcDutyCycleJob?.cancel()
+        nfcDutyCycleJob = null
         NfcProximityManager.disableReaderMode(this)
         app.repository.setMainActivityVisible(false)
         super.onPause()
+    }
+
+    override fun onStop() {
+        activityStopped = true
+        ThumbMemoryCache.clear()
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -322,7 +424,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshNfcReaderMode() {
-        if (!activityResumed) return
+        nfcDutyCycleJob?.cancel()
+        nfcDutyCycleJob = null
+        if (!activityResumed) {
+            NfcProximityManager.disableReaderMode(this)
+            return
+        }
         val writeTarget = nfcWriteTarget
         if (writeTarget != null) {
             val pairUri = NfcPairUriCodec.buildPairUri(writeTarget)
@@ -345,13 +452,41 @@ class MainActivity : ComponentActivity() {
                     }
                 },
             )
-        } else {
-            NfcProximityManager.enableReaderMode(
-                activity = this,
-                onPeerDiscovered = { peer, viaHce ->
-                    app.handleNfcPeerDiscovered(peer, viaHce)
-                },
-            )
+            return
+        }
+        if (NfcProximityManager.getStatus(this) != NfcStatus.READY) {
+            NfcProximityManager.disableReaderMode(this)
+            return
+        }
+        // Asymmetric Reader/HCE duty-cycle so two open phones never deadlock each other:
+        // 650ms Reader ON <-> randomized 900..1500ms Reader OFF (HCE active), pausing 2500ms on live APDU/read.
+        nfcDutyCycleJob = lifecycleScope.launch(Dispatchers.Main) {
+            while (isActive && activityResumed && nfcWriteTarget == null) {
+                val now = System.currentTimeMillis()
+                if (VelaNfcHceService.wasTouchedRecently(2_500L, now) ||
+                    (now - lastNfcPeerDiscoveredAtMs) in 0L..2_500L
+                ) {
+                    delay(2_500L)
+                    continue
+                }
+                NfcProximityManager.enableReaderMode(
+                    activity = this@MainActivity,
+                    onPeerDiscovered = { peer, viaHce ->
+                        lastNfcPeerDiscoveredAtMs = System.currentTimeMillis()
+                        app.handleNfcPeerDiscovered(peer, viaHce)
+                    },
+                )
+                delay(650L)
+                val afterRead = System.currentTimeMillis()
+                if (VelaNfcHceService.wasTouchedRecently(2_500L, afterRead) ||
+                    (afterRead - lastNfcPeerDiscoveredAtMs) in 0L..2_500L
+                ) {
+                    delay(2_500L)
+                    continue
+                }
+                NfcProximityManager.disableReaderMode(this@MainActivity)
+                delay(Random.nextLong(900L, 1_501L))
+            }
         }
     }
 
