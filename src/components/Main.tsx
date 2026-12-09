@@ -58,13 +58,13 @@ export function Main({ screenshotSrc }: MainProps) {
             initial={{ opacity: 0, scale: 0.85 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 1.1, delay: 1.8, ease: EASE_DAWN_SWEEP }}
-            className="animate-o-ring-breathe absolute h-[620px] w-[620px] rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.34)_0%,rgba(14,165,233,0.16)_46%,transparent_72%)] blur-3xl sm:h-[880px] sm:w-[880px] lg:h-[1120px] lg:w-[1120px]"
+            className="animate-o-ring-breathe absolute h-[800px] w-[800px] shrink-0 rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.34)_0%,rgba(14,165,233,0.16)_46%,transparent_72%)] blur-3xl sm:h-[1120px] sm:w-[1120px] lg:h-[1460px] lg:w-[1460px] xl:h-[1640px] xl:w-[1640px]"
           />
 
           {/* Enlarged Living Blurred Blue "O" Ring + Starfield-to-Ring Canvas */}
           <motion.div
             style={{ x: ringX, y: ringY }}
-            className="relative flex h-[520px] w-[520px] items-center justify-center sm:h-[760px] sm:w-[760px] lg:h-[980px] lg:w-[980px]"
+            className="relative flex h-[680px] w-[680px] shrink-0 items-center justify-center sm:h-[980px] sm:w-[980px] lg:h-[1320px] lg:w-[1320px] xl:h-[1480px] xl:w-[1480px]"
           >
             {/* 650-particle bokeh starfield condensing onto exact ring circumference */}
             <SparkleRingCanvas />
@@ -295,7 +295,7 @@ export function Main({ screenshotSrc }: MainProps) {
           />
 
           {/* Deep midnight vignette edges */}
-          <div className="absolute inset-0 bg-[radial-gradient(ellipse_78%_75%_at_50%_48%,transparent_36%,#06080f_92%)]" />
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_92%_88%_at_50%_50%,transparent_58%,#06080f_100%)]" />
           <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-[#06080f] to-transparent" />
         </div>
 

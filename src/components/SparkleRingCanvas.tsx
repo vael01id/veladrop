@@ -147,7 +147,7 @@ export function SparkleRingCanvas() {
 
         const cx = cssWidth / 2
         const cy = cssHeight / 2
-        const ringRadius = (cssWidth * 2) / 9
+        const ringRadius = (cssWidth * 5) / 18
 
         ctx.save()
         ctx.globalCompositeOperation = 'lighter'
@@ -176,8 +176,8 @@ export function SparkleRingCanvas() {
           const twinkle =
             0.6 + 0.4 * Math.sin(elapsed * p.twinkleSpeed + p.twinklePhase)
 
-          const startX = cx + p.startNX * cssWidth * 0.72
-          const startY = cy + p.startNY * cssHeight * 0.72
+          const startX = cx + p.startNX * cssWidth * 0.92
+          const startY = cy + p.startNY * cssHeight * 0.85
 
           const cloudR = ringRadius * (1 + p.cloudOffsetFactor)
           const cloudAngle = p.ringAngle + p.swirlOffset
@@ -282,7 +282,7 @@ export function SparkleRingCanvas() {
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none absolute top-1/2 left-1/2 h-[165%] w-[165%] -translate-x-1/2 -translate-y-1/2 select-none"
+      className="pointer-events-none absolute top-1/2 left-1/2 h-[132%] w-[132%] -translate-x-1/2 -translate-y-1/2 select-none"
     />
   )
 }
