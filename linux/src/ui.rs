@@ -557,6 +557,7 @@ pub fn build_ui(
                             count,
                             path,
                             start_x: 0.5,
+                            start_y: 152.0,
                         });
                     }
                 }
@@ -635,7 +636,7 @@ fn build_fallback_portal_window(
                 armed: *armed_c.borrow(),
                 dark: *dark_c.borrow(),
             };
-            render_portal_cairo(cr, w as f64, h as f64, &st, &anim, None);
+            render_portal_cairo(cr, w as f64, h as f64, &st, &anim, None, None);
         });
     }
     {

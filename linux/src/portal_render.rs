@@ -40,6 +40,7 @@ pub struct GenieCardSpec {
     pub count: usize,
     pub thumb_path: Option<PathBuf>,
     pub start_x: f64,
+    pub start_y: f64,
     pub progress: f64,
     pub dark: bool,
 }
@@ -182,9 +183,9 @@ fn draw_aurora_dome(
 
     let pull = clamp01(anim.pull);
     let breathe = 0.95 + 0.05 * (anim.time * 1.15).sin();
-    let dome_rx = (245.0 + 30.0 * pull + 48.0 * ingest_bloom) * (0.42 + 0.58 * open_e) * breathe;
-    let dome_ry = (if armed { 96.0 } else { 84.0 } + 18.0 * pull + 32.0 * ingest_bloom)
-        * (0.25 + 0.75 * open_e)
+    let dome_rx = (335.0 + 42.0 * pull + 68.0 * ingest_bloom) * (0.45 + 0.55 * open_e) * breathe;
+    let dome_ry = (if armed { 148.0 } else { 132.0 } + 24.0 * pull + 38.0 * ingest_bloom)
+        * (0.28 + 0.72 * open_e)
         * breathe;
 
     let _ = cr.save();
@@ -192,19 +193,19 @@ fn draw_aurora_dome(
     cr.scale(1.0, (dome_ry / dome_rx.max(1.0)).max(0.05));
 
     // Outer twilight mist & ice-sky volumetric aura
-    let boost = (if armed { 1.0 } else { 0.86 })
-        * (0.88 + 0.18 * pull + 0.36 * ingest_bloom)
+    let boost = (if armed { 1.0 } else { 0.88 })
+        * (0.90 + 0.18 * pull + 0.38 * ingest_bloom)
         * open_e;
-    let grad = cairo::RadialGradient::new(0.0, 4.0, 4.0, 0.0, 4.0, dome_rx);
+    let grad = cairo::RadialGradient::new(0.0, 6.0, 6.0, 0.0, 6.0, dome_rx);
     if dark {
-        grad.add_color_stop_rgba(0.0, 0.95, 0.99, 1.0, (0.92 * boost).min(0.98));
-        grad.add_color_stop_rgba(0.32, 0.58, 0.86, 1.0, (0.52 * boost).min(0.90));
-        grad.add_color_stop_rgba(0.64, 0.34, 0.50, 0.78, (0.24 * boost).min(0.75));
+        grad.add_color_stop_rgba(0.0, 0.96, 0.99, 1.0, (0.94 * boost).min(0.98));
+        grad.add_color_stop_rgba(0.32, 0.58, 0.86, 1.0, (0.58 * boost).min(0.92));
+        grad.add_color_stop_rgba(0.65, 0.32, 0.48, 0.80, (0.28 * boost).min(0.78));
         grad.add_color_stop_rgba(1.0, 0.10, 0.16, 0.28, 0.0);
     } else {
-        grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, (0.95 * boost).min(0.98));
-        grad.add_color_stop_rgba(0.36, 0.64, 0.84, 1.0, (0.54 * boost).min(0.90));
-        grad.add_color_stop_rgba(0.70, 0.45, 0.65, 0.92, (0.20 * boost).min(0.75));
+        grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, (0.96 * boost).min(0.98));
+        grad.add_color_stop_rgba(0.36, 0.64, 0.84, 1.0, (0.58 * boost).min(0.92));
+        grad.add_color_stop_rgba(0.70, 0.45, 0.65, 0.92, (0.24 * boost).min(0.78));
         grad.add_color_stop_rgba(1.0, 0.45, 0.65, 0.92, 0.0);
     }
     let _ = cr.set_source(&grad);
@@ -213,35 +214,35 @@ fn draw_aurora_dome(
 
     // Champagne-Pearl / Soft-Lilac shifting iridescent inner lobe
     let irid_shift = 0.5 + 0.5 * (anim.time * 0.85 + ingest_prog * 3.2).sin();
-    let irid_offset = (anim.time * 0.65).sin() * 28.0;
+    let irid_offset = (anim.time * 0.65).sin() * 34.0;
     let irid_r = 0.97 * (1.0 - irid_shift) + 0.84 * irid_shift;
     let irid_g = 0.88 * (1.0 - irid_shift) + 0.80 * irid_shift;
     let irid_b = 0.86 * (1.0 - irid_shift) + 0.98 * irid_shift;
-    let irid_alpha = (0.26 + 0.24 * pull + 0.44 * ingest_bloom) * open_e;
+    let irid_alpha = (0.30 + 0.26 * pull + 0.48 * ingest_bloom) * open_e;
     let irid_grad = cairo::RadialGradient::new(
         irid_offset,
-        12.0,
-        2.0,
+        16.0,
+        3.0,
         irid_offset,
-        12.0,
-        dome_rx * 0.58,
+        16.0,
+        dome_rx * 0.60,
     );
-    irid_grad.add_color_stop_rgba(0.0, irid_r, irid_g, irid_b, irid_alpha.min(0.85));
-    irid_grad.add_color_stop_rgba(0.55, irid_r, irid_g, irid_b, irid_alpha * 0.32);
+    irid_grad.add_color_stop_rgba(0.0, irid_r, irid_g, irid_b, irid_alpha.min(0.88));
+    irid_grad.add_color_stop_rgba(0.55, irid_r, irid_g, irid_b, irid_alpha * 0.36);
     irid_grad.add_color_stop_rgba(1.0, irid_r, irid_g, irid_b, 0.0);
     let _ = cr.set_source(&irid_grad);
-    cr.arc(0.0, 0.0, dome_rx * 0.65, 0.0, PI);
+    cr.arc(0.0, 0.0, dome_rx * 0.66, 0.0, PI);
     let _ = cr.fill();
 
     // Aperture bloom flare on pull / ingestion
     if pull > 0.02 || ingest_bloom > 0.01 {
-        let bloom_a = (0.20 * pull + 0.74 * ingest_bloom) * open_e;
-        let bgrad = cairo::RadialGradient::new(0.0, 8.0, 2.0, 0.0, 8.0, dome_rx * 0.46);
-        bgrad.add_color_stop_rgba(0.0, 0.92, 0.99, 1.0, bloom_a.min(0.96));
-        bgrad.add_color_stop_rgba(0.5, 0.56, 0.88, 1.0, bloom_a * 0.44);
+        let bloom_a = (0.24 * pull + 0.80 * ingest_bloom) * open_e;
+        let bgrad = cairo::RadialGradient::new(0.0, 10.0, 3.0, 0.0, 10.0, dome_rx * 0.48);
+        bgrad.add_color_stop_rgba(0.0, 0.94, 0.99, 1.0, bloom_a.min(0.97));
+        bgrad.add_color_stop_rgba(0.5, 0.56, 0.88, 1.0, bloom_a * 0.48);
         bgrad.add_color_stop_rgba(1.0, 0.56, 0.88, 1.0, 0.0);
         let _ = cr.set_source(&bgrad);
-        cr.arc(0.0, 0.0, dome_rx * 0.48, 0.0, PI);
+        cr.arc(0.0, 0.0, dome_rx * 0.50, 0.0, PI);
         let _ = cr.fill();
     }
     let _ = cr.restore();
@@ -261,9 +262,9 @@ fn draw_aurora_dome(
     cr.close_path();
     let canopy_grad = cairo::LinearGradient::new(focus_x, 0.0, focus_x, arch_peak_y);
     if dark {
-        canopy_grad.add_color_stop_rgba(0.0, 0.18, 0.24, 0.40, 0.74 * open_e);
-        canopy_grad.add_color_stop_rgba(0.70, 0.36, 0.47, 0.70, 0.54 * open_e);
-        canopy_grad.add_color_stop_rgba(1.0, 0.68, 0.79, 0.94, 0.40 * open_e);
+        canopy_grad.add_color_stop_rgba(0.0, 0.16, 0.22, 0.38, 0.78 * open_e);
+        canopy_grad.add_color_stop_rgba(0.70, 0.36, 0.48, 0.72, 0.56 * open_e);
+        canopy_grad.add_color_stop_rgba(1.0, 0.72, 0.84, 0.98, 0.44 * open_e);
     } else {
         canopy_grad.add_color_stop_rgba(0.0, 0.72, 0.82, 0.96, 0.65 * open_e);
         canopy_grad.add_color_stop_rgba(1.0, 0.95, 0.98, 1.0, 0.40 * open_e);
@@ -276,43 +277,43 @@ fn draw_aurora_dome(
         let xn = (x - focus_x) / arch_w;
         arch_peak_y * (1.0 - xn * xn).max(0.0)
     };
-    let steps = 36;
-    cr.set_line_width(if armed { 1.8 } else { 1.25 });
+    let steps = 40;
+    cr.set_line_width(if armed { 2.0 } else { 1.35 });
     for i in 0..steps {
         let t0 = -1.0 + 2.0 * (i as f64 / steps as f64);
         let t1 = -1.0 + 2.0 * ((i + 1) as f64 / steps as f64);
-        let x0 = focus_x + t0 * arch_w * 0.88;
-        let x1 = focus_x + t1 * arch_w * 0.88;
+        let x0 = focus_x + t0 * arch_w * 0.90;
+        let x1 = focus_x + t1 * arch_w * 0.90;
         let tm = 0.5 * (t0 + t1);
-        let edge_fade = (1.0 - tm * tm).max(0.0).powf(1.3);
-        let alpha = (if armed { 0.82 } else { 0.54 }) * edge_fade * open_e;
+        let edge_fade = (1.0 - tm * tm).max(0.0).powf(1.25);
+        let alpha = (if armed { 0.86 } else { 0.58 }) * edge_fade * open_e;
         if dark {
-            cr.set_source_rgba(0.88, 0.96, 1.0, alpha);
+            cr.set_source_rgba(0.90, 0.97, 1.0, alpha);
         } else {
-            cr.set_source_rgba(1.0, 1.0, 1.0, (alpha * 1.15).min(0.95));
+            cr.set_source_rgba(1.0, 1.0, 1.0, (alpha * 1.15).min(0.96));
         }
         cr.move_to(x0, arch_y(x0));
         cr.line_to(x1, arch_y(x1));
         let _ = cr.stroke();
     }
 
-    // Razor-thin silk specular rim glint sweeping symmetrically outward during ingestion
+    // Dual razor-thin silk specular rim glint sweeping symmetrically outward during ingestion
     if ingest_env > 0.002 {
-        let sweep_frac = clamp01(ingest_prog).powf(0.70) * 1.15;
-        let center_spark = (1.0 - ingest_prog * 2.2).max(0.0).powf(1.45);
-        cr.set_line_width(2.6);
-        for i in 0..42 {
-            let t0 = -1.0 + 2.0 * (i as f64 / 42.0);
-            let t1 = -1.0 + 2.0 * ((i + 1) as f64 / 42.0);
+        let sweep_frac = clamp01(ingest_prog).powf(0.68) * 1.16;
+        let center_spark = (1.0 - ingest_prog * 2.1).max(0.0).powf(1.40);
+        cr.set_line_width(3.0);
+        for i in 0..48 {
+            let t0 = -1.0 + 2.0 * (i as f64 / 48.0);
+            let t1 = -1.0 + 2.0 * ((i + 1) as f64 / 48.0);
             let tm = 0.5 * (t0 + t1);
-            let packet = (-((tm.abs() - sweep_frac) / 0.16).powi(2)).exp()
-                * (-(tm * tm * 1.15)).exp();
-            let spark = (-(tm * tm * 12.0)).exp() * center_spark;
-            let glint = (packet * 1.40 + spark * 1.10) * ingest_env;
+            let packet = (-((tm.abs() - sweep_frac) / 0.17).powi(2)).exp()
+                * (-(tm * tm * 1.05)).exp();
+            let spark = (-(tm * tm * 10.0)).exp() * center_spark;
+            let glint = (packet * 1.48 + spark * 1.15) * ingest_env;
             if glint > 0.02 {
-                let x0 = focus_x + t0 * arch_w * 0.92;
-                let x1 = focus_x + t1 * arch_w * 0.92;
-                cr.set_source_rgba(0.86, 0.98, 1.0, glint.min(0.98));
+                let x0 = focus_x + t0 * arch_w * 0.94;
+                let x1 = focus_x + t1 * arch_w * 0.94;
+                cr.set_source_rgba(0.88, 0.99, 1.0, glint.min(0.99));
                 cr.move_to(x0, arch_y(x0));
                 cr.line_to(x1, arch_y(x1));
                 let _ = cr.stroke();
@@ -329,17 +330,18 @@ fn draw_stardust_motes(
     open_e: f64,
     ingest_bloom: f64,
     focus_x: f64,
+    arch_peak_y: f64,
 ) {
     if open_e <= 0.04 {
         return;
     }
     let pull = clamp01(anim.pull);
     let vortex = clamp01(pull * 0.65 + ingest_bloom * 1.15);
-    let mote_speed = 0.18 + 0.30 * pull + 0.46 * ingest_bloom;
-    let start_y = (height - 26.0).min(245.0).max(110.0);
-    let end_y = 14.0;
+    let mote_speed = 0.20 + 0.32 * pull + 0.48 * ingest_bloom;
+    let start_y = (height - 24.0).min(255.0).max(120.0);
+    let end_y = (arch_peak_y - 4.0).max(14.0);
 
-    for i in 0..26 {
+    for i in 0..36 {
         let fi = i as f64;
         let s1 = hash11(fi * 17.31 + 3.7);
         let s2 = hash11(fi * 43.17 + 9.1);
@@ -349,35 +351,35 @@ fn draw_stardust_motes(
         let curved_life = life.powf(1.0 - 0.22 * vortex);
         let my = start_y + (end_y - start_y) * curved_life;
 
-        let start_spread = 230.0;
-        let end_spread = 56.0 - 38.0 * vortex;
+        let start_spread = 300.0;
+        let end_spread = 62.0 - 42.0 * vortex;
         let spread = start_spread + (end_spread - start_spread) * curved_life.powf(0.85);
         let base_x = (s1 * 2.0 - 1.0) * spread;
         let swirl = (curved_life * 4.4 + fi * 1.7 + anim.time * (1.2 + s3)).sin()
-            * 13.0
+            * 15.0
             * (1.0 - curved_life)
             * (0.45 + vortex);
         let mx = focus_x + base_x + swirl;
 
         let life_env = smoothstep(0.0, 0.14, life) * smoothstep(1.0, 0.78, life);
-        let mouth_bloom = 1.0 + smoothstep(0.62, 0.94, life) * (0.45 + 0.75 * ingest_bloom);
-        let twinkle = 0.55 + 0.45 * (anim.time * (3.6 + s1 * 4.2) + fi * 5.7).sin();
+        let mouth_bloom = 1.0 + smoothstep(0.62, 0.94, life) * (0.48 + 0.78 * ingest_bloom);
+        let twinkle = 0.58 + 0.42 * (anim.time * (3.6 + s1 * 4.2) + fi * 5.7).sin();
         let str = life_env
             * twinkle
             * mouth_bloom
             * open_e
-            * (0.72 + 0.38 * pull + 0.45 * ingest_bloom);
+            * (0.78 + 0.40 * pull + 0.48 * ingest_bloom);
         if str < 0.03 {
             continue;
         }
 
-        let r = 1.2 + 1.6 * s3;
-        cr.arc(mx, my, r * 2.4, 0.0, 2.0 * PI);
-        cr.set_source_rgba(0.68, 0.92, 1.0, (str * 0.24).min(0.45));
+        let r = 1.4 + 1.7 * s3;
+        cr.arc(mx, my, r * 2.6, 0.0, 2.0 * PI);
+        cr.set_source_rgba(0.68, 0.92, 1.0, (str * 0.28).min(0.50));
         let _ = cr.fill();
 
         cr.arc(mx, my, r, 0.0, 2.0 * PI);
-        cr.set_source_rgba(0.96, 0.99, 1.0, (str * 0.88).min(0.96));
+        cr.set_source_rgba(0.97, 0.99, 1.0, (str * 0.92).min(0.98));
         let _ = cr.fill();
     }
 }
@@ -462,34 +464,10 @@ fn ellipsize(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn build_file_card_surface(spec: &GenieCardSpec) -> cairo::ImageSurface {
-    let cw = 156;
-    let ch = 134;
-    let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, cw, ch).expect("card surface");
-    let cr = cairo::Context::new(&surf).expect("card cr");
-
-    // Frosted card shell
-    rounded_rect(&cr, 4.0, 4.0, (cw - 8) as f64, (ch - 8) as f64, 22.0);
-    let bg = cairo::LinearGradient::new(0.0, 4.0, 0.0, (ch - 4) as f64);
-    if spec.dark {
-        bg.add_color_stop_rgba(0.0, 0.11, 0.16, 0.27, 0.96);
-        bg.add_color_stop_rgba(1.0, 0.05, 0.08, 0.14, 0.95);
-    } else {
-        bg.add_color_stop_rgba(0.0, 0.99, 1.0, 1.0, 0.97);
-        bg.add_color_stop_rgba(1.0, 0.92, 0.96, 1.0, 0.95);
-    }
-    let _ = cr.set_source(&bg);
-    let _ = cr.fill_preserve();
-    cr.set_line_width(1.4);
-    if spec.dark {
-        cr.set_source_rgba(0.75, 0.91, 1.0, 0.55);
-    } else {
-        cr.set_source_rgba(0.04, 0.35, 0.97, 0.45);
-    }
-    let _ = cr.stroke();
-
-    // Try image thumbnail via gtk4::gdk_pixbuf if small image file exists
-    let mut drew_thumb = false;
+/// Build the Windows-matched Moonstone Pearl frosted glass file card (or full-bleed photo tile).
+/// Cached once per beam by the Wayland portal loop to keep 60fps rendering allocation-free.
+pub fn build_file_card_surface(spec: &GenieCardSpec) -> cairo::ImageSurface {
+    // Try image thumbnail first via gtk4::gdk_pixbuf
     if let Some(ref p) = spec.thumb_path {
         let is_img = p
             .extension()
@@ -504,65 +482,159 @@ fn build_file_card_surface(spec: &GenieCardSpec) -> cairo::ImageSurface {
         if is_img {
             if let Ok(meta) = std::fs::metadata(p) {
                 if meta.len() < 8_000_000 {
-                    if let Ok(pb) = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(p, 128, 78, true) {
+                    if let Ok(pb) = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(p, 144, 144, true)
+                    {
                         use gtk4::prelude::GdkCairoContextExt;
-                        let tx = 14.0 + (128.0 - pb.width() as f64) * 0.5;
-                        let ty = 14.0 + (78.0 - pb.height() as f64) * 0.5;
+                        let s = 144;
+                        let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, s, s)
+                            .expect("img card surface");
+                        let cr = cairo::Context::new(&surf).expect("img card cr");
+
                         let _ = cr.save();
-                        rounded_rect(&cr, 14.0, 14.0, 128.0, 78.0, 14.0);
+                        rounded_rect(&cr, 2.0, 2.0, (s - 4) as f64, (s - 4) as f64, 22.0);
                         cr.clip();
-                        cr.set_source_pixbuf(&pb, tx, ty);
+                        let scale = ((s - 4) as f64 / pb.width().max(1) as f64)
+                            .max((s - 4) as f64 / pb.height().max(1) as f64);
+                        let dw = pb.width() as f64 * scale;
+                        let dh = pb.height() as f64 * scale;
+                        cr.translate((s as f64 - dw) * 0.5, (s as f64 - dh) * 0.5);
+                        cr.scale(scale, scale);
+                        cr.set_source_pixbuf(&pb, 0.0, 0.0);
                         let _ = cr.paint();
                         let _ = cr.restore();
-                        drew_thumb = true;
+
+                        // Luminous top glass specular sheen
+                        let _ = cr.save();
+                        rounded_rect(&cr, 2.0, 2.0, (s - 4) as f64, (s - 4) as f64, 22.0);
+                        cr.clip();
+                        let sheen = cairo::LinearGradient::new(0.0, 2.0, 0.0, s as f64 * 0.5);
+                        sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.36);
+                        sheen.add_color_stop_rgba(0.55, 0.92, 0.96, 1.0, 0.08);
+                        sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+                        let _ = cr.set_source(&sheen);
+                        cr.rectangle(0.0, 0.0, s as f64, s as f64 * 0.5);
+                        let _ = cr.fill();
+                        let _ = cr.restore();
+
+                        // Crisp pearl rim border
+                        rounded_rect(&cr, 2.0, 2.0, (s - 4) as f64, (s - 4) as f64, 22.0);
+                        cr.set_line_width(1.6);
+                        cr.set_source_rgba(0.90, 0.96, 1.0, 0.72);
+                        let _ = cr.stroke();
+
+                        if spec.count > 1 {
+                            let badge = format!("+{}", spec.count - 1);
+                            rounded_rect(&cr, 100.0, 10.0, 34.0, 20.0, 10.0);
+                            cr.set_source_rgba(0.95, 0.98, 1.0, 0.95);
+                            let _ = cr.fill();
+                            draw_text(&cr, 109.0, 24.0, &badge, 10.5, true, 0.04, 0.35, 0.97, 1.0);
+                        }
+                        surf.flush();
+                        return surf;
                     }
                 }
             }
         }
     }
 
-    if !drew_thumb {
-        let (ar, ag, ab) = match spec.ext.as_str() {
-            "PNG" | "JPG" | "JPEG" | "WEBP" | "GIF" => (0.28, 0.72, 1.0),
-            "MP4" | "MKV" | "MOV" | "WEBM" => (0.48, 0.44, 1.0),
-            "PDF" | "DOC" | "DOCX" | "TXT" | "MD" => (0.95, 0.42, 0.56),
-            "ZIP" | "TAR" | "GZ" | "7Z" | "ZST" => (0.96, 0.68, 0.24),
-            _ => (0.45, 0.80, 0.98),
-        };
-        rounded_rect(&cr, 18.0, 16.0, 120.0, 74.0, 15.0);
-        cr.set_source_rgba(ar, ag, ab, if spec.dark { 0.16 } else { 0.13 });
-        let _ = cr.fill_preserve();
-        cr.set_line_width(1.0);
-        cr.set_source_rgba(ar, ag, ab, 0.40);
-        let _ = cr.stroke();
+    // Moonstone Pearl frosted glass file card (exact match to Windows OverlayView.tsx)
+    let cw = 156;
+    let ch = 136;
+    let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, cw, ch).expect("card surface");
+    let cr = cairo::Context::new(&surf).expect("card cr");
 
-        // Stylized file badge
-        rounded_rect(&cr, 48.0, 29.0, 60.0, 32.0, 9.0);
-        cr.set_source_rgba(ar, ag, ab, 0.28);
-        let _ = cr.fill();
-        let ext_txt = ellipsize(&spec.ext, 5);
-        let ext_x = 78.0 - (ext_txt.len() as f64 * 4.2);
-        draw_text(&cr, ext_x, 50.0, &ext_txt, 13.0, true, 0.96, 0.98, 1.0, 0.98);
-    }
+    rounded_rect(&cr, 2.0, 2.0, (cw - 4) as f64, (ch - 4) as f64, 22.0);
+    let bg = cairo::LinearGradient::new(0.0, 2.0, cw as f64, ch as f64);
+    bg.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.97);
+    bg.add_color_stop_rgba(0.55, 0.945, 0.969, 1.0, 0.95);
+    bg.add_color_stop_rgba(1.0, 0.890, 0.933, 1.0, 0.93);
+    let _ = cr.set_source(&bg);
+    let _ = cr.fill_preserve();
 
-    // Filename caption
-    let (tr, tg, tb) = if spec.dark {
-        (0.95, 0.97, 1.0)
+    // Soft ambient celestial top highlight
+    let _ = cr.save();
+    cr.clip();
+    let glow = cairo::RadialGradient::new(46.0, 24.0, 6.0, 46.0, 26.0, 120.0);
+    glow.add_color_stop_rgba(0.0, 0.73, 0.88, 1.0, 0.36);
+    glow.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+    let _ = cr.set_source(&glow);
+    cr.rectangle(0.0, 0.0, cw as f64, ch as f64);
+    let _ = cr.fill();
+    let _ = cr.restore();
+
+    // Outer ice-pearl rim border
+    rounded_rect(&cr, 2.0, 2.0, (cw - 4) as f64, (ch - 4) as f64, 22.0);
+    cr.set_line_width(1.5);
+    cr.set_source_rgba(0.75, 0.88, 1.0, 0.78);
+    let _ = cr.stroke();
+
+    // Top-left blue/slate icon tile (46x46)
+    rounded_rect(&cr, 16.0, 16.0, 46.0, 46.0, 12.0);
+    cr.set_source_rgba(0.039, 0.349, 0.969, 0.11);
+    let _ = cr.fill_preserve();
+    cr.set_line_width(1.2);
+    cr.set_source_rgba(0.039, 0.349, 0.969, 0.20);
+    let _ = cr.stroke();
+
+    // Crisp #0a59f7 vector folded-page document glyph
+    let _ = cr.save();
+    cr.translate(28.0, 25.0);
+    cr.set_source_rgba(0.039, 0.349, 0.969, 0.98);
+    cr.set_line_width(2.0);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.move_to(2.0, 1.0);
+    cr.line_to(13.0, 1.0);
+    cr.line_to(20.0, 8.0);
+    cr.line_to(20.0, 26.0);
+    cr.line_to(2.0, 26.0);
+    cr.close_path();
+    let _ = cr.stroke();
+    cr.move_to(12.5, 1.0);
+    cr.line_to(12.5, 8.5);
+    cr.line_to(20.0, 8.5);
+    cr.move_to(6.5, 14.5);
+    cr.line_to(15.5, 14.5);
+    cr.move_to(6.5, 19.5);
+    cr.line_to(13.5, 19.5);
+    let _ = cr.stroke();
+    let _ = cr.restore();
+
+    // Uppercase extension pill (.TXT, .PDF, .ZIP, etc.)
+    let ext_raw = ellipsize(&spec.ext, 5);
+    let ext_label = if ext_raw.starts_with('.') {
+        ext_raw
     } else {
-        (0.06, 0.09, 0.15)
+        format!(".{ext_raw}")
     };
-    let name = ellipsize(&spec.label, 16);
-    let nx = (cw as f64 - name.chars().count() as f64 * 6.2).max(16.0) / 2.0;
-    draw_text(&cr, nx, 114.0, &name, 11.5, true, tr, tg, tb, 0.96);
+    let badge_w = (ext_label.len() as f64 * 7.6 + 18.0).clamp(44.0, 68.0);
+    let badge_x = cw as f64 - 16.0 - badge_w;
+    rounded_rect(&cr, badge_x, 22.0, badge_w, 24.0, 12.0);
+    cr.set_source_rgba(0.039, 0.349, 0.969, 0.13);
+    let _ = cr.fill();
+    draw_text(
+        &cr,
+        badge_x + 9.0,
+        38.0,
+        &ext_label,
+        11.0,
+        true,
+        0.039,
+        0.349,
+        0.969,
+        1.0,
+    );
 
-    // Optional +N count pill
-    if spec.count > 1 {
-        let badge = format!("+{}", spec.count - 1);
-        rounded_rect(&cr, 110.0, 10.0, 34.0, 20.0, 10.0);
-        cr.set_source_rgba(0.94, 0.98, 1.0, 0.95);
-        let _ = cr.fill();
-        draw_text(&cr, 119.0, 24.0, &badge, 10.5, true, 0.05, 0.08, 0.15, 1.0);
-    }
+    // Bottom filename & subtitle
+    let name = ellipsize(&spec.label, 16);
+    draw_text(&cr, 16.0, 92.0, &name, 12.5, true, 0.059, 0.090, 0.165, 1.0);
+
+    let sub = if spec.count > 1 {
+        format!("+{} more files", spec.count - 1)
+    } else {
+        "Beaming…".to_string()
+    };
+    draw_text(&cr, 16.0, 111.0, &sub, 10.5, false, 0.278, 0.333, 0.412, 0.90);
 
     surf.flush();
     surf
@@ -585,8 +657,8 @@ fn draw_scurve_genie_surface(
     let sw = card_surf.width() as f64;
     let sh = card_surf.height() as f64;
 
-    let (y_top, y_bot, top_w, bot_w, x_top, x_bot, alpha) = if !mode_in {
-        // Windows Mode 0: anticipation + exponential gravitational cosine S-curve suction UP into arch lip
+    let (y_top, y_bot, top_w, bot_w, x_top, x_bot, alpha, halo_boost) = if !mode_in {
+        // Anticipation + smooth cosine S-curve suction UP into concave arch lip
         let a = clamp01(p / 0.135);
         let a_ease = (a * PI * 0.5).sin();
         let vac = clamp01((p - 0.135) / 0.865);
@@ -596,23 +668,24 @@ fn draw_scurve_genie_surface(
         let y_start_top = (start_y + lift_y) - 0.5 * sh * lift_scale;
         let y_start_bot = (start_y + lift_y) + 0.5 * sh * lift_scale;
 
-        let e_top = exp_ease(vac / 0.48, 2.6);
+        let e_top = exp_ease(vac / 0.56, 2.2);
         let y_top = y_start_top + (arch_peak_y - y_start_top) * e_top
-            - (vac - 0.48).max(0.0) * 145.0;
-        let e_bot = exp_ease((vac - 0.05) / 0.95, 2.8);
-        let y_bot = y_start_bot + ((arch_peak_y - 10.0) - y_start_bot) * e_bot;
+            - (vac - 0.56).max(0.0) * 115.0;
+        let e_bot = exp_ease((vac - 0.04) / 0.96, 2.35);
+        let y_bot = y_start_bot + ((arch_peak_y - 8.0) - y_start_bot) * e_bot;
 
-        let top_w = lift_scale + (0.08 - lift_scale) * smoothstep(0.0, 0.58, vac).powf(0.85);
-        let bot_w = lift_scale + (0.18 - lift_scale) * smoothstep(0.28, 1.0, vac).powf(1.35);
+        let top_w = lift_scale + (0.10 - lift_scale) * smoothstep(0.0, 0.62, vac).powf(0.85);
+        let bot_w = lift_scale + (0.24 - lift_scale) * smoothstep(0.28, 1.0, vac).powf(1.30);
 
-        let x_top_prog = smoothstep(0.0, 0.52, vac);
+        let x_top_prog = smoothstep(0.0, 0.54, vac);
         let arc_bulge = (x_top_prog * PI).sin() * (start_x - focus_x) * 0.14;
         let x_top = start_x + (focus_x - start_x) * x_top_prog + arc_bulge;
-        let x_bot = start_x + (focus_x - start_x) * smoothstep(0.12, 1.0, vac).powf(1.35);
+        let x_bot = start_x + (focus_x - start_x) * smoothstep(0.12, 1.0, vac).powf(1.30);
         let alpha = 1.0 - smoothstep(0.90, 1.0, vac);
-        (y_top, y_bot, top_w, bot_w, x_top, x_bot, alpha)
+        let halo = 0.25 + 0.35 * a_ease + 0.35 * smoothstep(0.2, 0.7, vac);
+        (y_top, y_bot, top_w, bot_w, x_top, x_bot, alpha, halo)
     } else {
-        // Windows Mode 2: 480ms reversed S-curve Genie unfurl OUT of concave archY(x) lip
+        // Reversed S-curve Genie unfurl OUT of concave archY(x) lip
         let u = 1.0 - (1.0 - p).powf(1.90);
         let vac = clamp01(1.0 - u);
         let settle_over = (clamp01((p - 0.74) / 0.26) * PI).sin() * 0.015;
@@ -626,12 +699,13 @@ fn draw_scurve_genie_surface(
         let y_bot = y_start_bot + ((arch_peak_y - 4.0) - y_start_bot) * bot_vac + settle_over * 4.5;
 
         let base_w = 1.0 + settle_over;
-        let top_w = base_w + (0.08 - base_w) * smoothstep(0.0, 0.62, vac).powf(0.78);
-        let bot_w = base_w + (0.18 - base_w) * smoothstep(0.32, 1.0, vac).powf(1.35);
+        let top_w = base_w + (0.10 - base_w) * smoothstep(0.0, 0.62, vac).powf(0.78);
+        let bot_w = base_w + (0.22 - base_w) * smoothstep(0.32, 1.0, vac).powf(1.35);
 
         let x_top = start_x + (focus_x - start_x) * smoothstep(0.0, 0.55, vac);
         let x_bot = start_x + (focus_x - start_x) * smoothstep(0.15, 1.0, vac);
-        (y_top, y_bot, top_w, bot_w, x_top, x_bot, 1.0)
+        let halo = smoothstep(0.04, 0.48, vac) * 0.50;
+        (y_top, y_bot, top_w, bot_w, x_top, x_bot, 1.0, halo)
     };
 
     let span_y = (y_bot - y_top).max(4.0);
@@ -654,8 +728,21 @@ fn draw_scurve_genie_surface(
     cr.close_path();
     cr.clip();
 
-    // Blit 32 horizontal cosine S-curve slices
-    let slices = 32;
+    // Soft pearl-cyan outer halo behind flying card
+    if halo_boost > 0.02 && alpha > 0.02 {
+        let mid_cx = 0.5 * (x_top + x_bot);
+        let mid_cy = 0.5 * (y_top + y_bot);
+        let halo_r = (sw * 0.5 * (top_w + bot_w) * 0.65).max(36.0);
+        let hgrad = cairo::RadialGradient::new(mid_cx, mid_cy, 4.0, mid_cx, mid_cy, halo_r);
+        hgrad.add_color_stop_rgba(0.0, 0.68, 0.88, 1.0, 0.28 * halo_boost * alpha);
+        hgrad.add_color_stop_rgba(1.0, 0.68, 0.88, 1.0, 0.0);
+        let _ = cr.set_source(&hgrad);
+        cr.arc(mid_cx, mid_cy, halo_r, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+    }
+
+    // Blit 96 horizontal cosine S-curve slices for razor-smooth shader-like edges
+    let slices = 96;
     let slice_src_h = sh / slices as f64;
     for i in 0..slices {
         let tv0 = i as f64 / slices as f64;
@@ -667,25 +754,32 @@ fn draw_scurve_genie_surface(
         let cx = x_top + (x_bot - x_top) * s_curve;
         let dy0 = y_top + tv0 * span_y;
         let dy1 = y_top + tv1 * span_y;
-        let slice_dst_h = (dy1 - dy0).max(0.6);
+        let slice_dst_h = (dy1 - dy0).max(0.5);
 
         if dy1 < 0.0 || dy0 > height {
             continue;
         }
 
+        // Smooth optical dissolve right across the concave arch lip
+        let lip_fade = smoothstep(arch_peak_y - 18.0, arch_peak_y + 8.0, dy0);
+        let slice_alpha = alpha * lip_fade;
+        if slice_alpha <= 0.01 {
+            continue;
+        }
+
         let _ = cr.save();
-        cr.rectangle(cx - local_w * 0.5, dy0, local_w, slice_dst_h + 0.5);
+        cr.rectangle(cx - local_w * 0.5, dy0, local_w, slice_dst_h + 0.8);
         cr.clip();
         cr.translate(cx - local_w * 0.5, dy0);
-        cr.scale(local_w / sw, slice_dst_h / slice_src_h);
+        cr.scale(local_w / sw, (slice_dst_h + 0.4) / slice_src_h);
         cr.translate(0.0, -(tv0 * sh));
         let _ = cr.set_source_surface(card_surf, 0.0, 0.0);
-        let _ = cr.paint_with_alpha(alpha);
+        let _ = cr.paint_with_alpha(slice_alpha);
 
         // Luminous pearl-cyan throat glow near the arch lip
-        let throat = (1.0 - s_curve) * smoothstep(arch_peak_y + 70.0, arch_peak_y, dy0) * 0.42;
+        let throat = (1.0 - s_curve) * smoothstep(arch_peak_y + 72.0, arch_peak_y, dy0) * 0.46;
         if throat > 0.01 {
-            cr.set_source_rgba(0.84, 0.97, 1.0, throat * alpha);
+            cr.set_source_rgba(0.86, 0.97, 1.0, throat * slice_alpha);
             let _ = cr.paint();
         }
         let _ = cr.restore();
@@ -693,11 +787,11 @@ fn draw_scurve_genie_surface(
     let _ = cr.restore();
 
     // Pearl-cyan optical absorption / birth seam flare right where card neck crosses archY(x)
-    if y_top <= arch_peak_y + 18.0 && y_bot >= arch_peak_y - 8.0 {
+    if y_top <= arch_peak_y + 22.0 && y_bot >= arch_peak_y - 8.0 {
         let tv_lip = clamp01((arch_peak_y - y_top) / span_y);
         let s_lip = 0.5 - 0.5 * (PI * tv_lip).cos();
         let lip_cx = x_top + (x_bot - x_top) * s_lip;
-        let seam_r = (sw * (top_w + (bot_w - top_w) * s_lip) * 0.72).clamp(28.0, 86.0);
+        let seam_r = (sw * (top_w + (bot_w - top_w) * s_lip) * 0.78).clamp(32.0, 96.0);
         let sgrad = cairo::RadialGradient::new(
             lip_cx,
             arch_peak_y + 2.0,
@@ -706,8 +800,8 @@ fn draw_scurve_genie_surface(
             arch_peak_y + 2.0,
             seam_r,
         );
-        sgrad.add_color_stop_rgba(0.0, 0.96, 1.0, 1.0, 0.94 * alpha);
-        sgrad.add_color_stop_rgba(0.45, 0.66, 0.93, 1.0, 0.50 * alpha);
+        sgrad.add_color_stop_rgba(0.0, 0.96, 1.0, 1.0, 0.96 * alpha);
+        sgrad.add_color_stop_rgba(0.45, 0.66, 0.93, 1.0, 0.54 * alpha);
         sgrad.add_color_stop_rgba(1.0, 0.66, 0.93, 1.0, 0.0);
         let _ = cr.set_source(&sgrad);
         cr.arc(lip_cx, arch_peak_y + 2.0, seam_r, 0.0, 2.0 * PI);
@@ -932,7 +1026,6 @@ fn draw_capsule_contents(
             cr.set_line_width(1.6);
             let _ = cr.stroke();
 
-            // Emerald-pearl check badge
             cr.arc(cap_x + 30.0, cap_y + 32.0, 9.5, 0.0, 2.0 * PI);
             cr.set_source_rgba(0.20, 0.83, 0.60, 0.94);
             let _ = cr.fill();
@@ -1038,6 +1131,7 @@ pub fn render_portal_cairo(
     state: &PortalVisualState,
     anim: &PortalAnim,
     genie_card: Option<&GenieCardSpec>,
+    cached_card: Option<&cairo::ImageSurface>,
 ) {
     cr.set_operator(cairo::Operator::Clear);
     let _ = cr.paint();
@@ -1063,8 +1157,8 @@ pub fn render_portal_cairo(
         * ingest_active;
     let ingest_bloom = ingest_env.powf(0.80);
     let focus_x = width * (0.5 + (anim.pointer_x.clamp(0.15, 0.85) - 0.5) * 0.22);
-    let arch_w = 240.0 + 30.0 * pull + 40.0 * ingest_bloom;
-    let arch_peak_y = 20.0 * open_e + pull * 3.0 + ingest_bloom * 4.0;
+    let arch_w = 310.0 + 36.0 * pull + 54.0 * ingest_bloom;
+    let arch_peak_y = 30.0 * open_e + pull * 5.0 + ingest_bloom * 6.0;
 
     let armed = matches!(
         state,
@@ -1081,7 +1175,7 @@ pub fn render_portal_cairo(
         PortalVisualState::IdleSensor => genie_card.map(|g| g.dark).unwrap_or(true),
     };
 
-    // 1. Aurora volumetric dome + canopy + silk rim glint sweep
+    // 1. Aurora volumetric dome + canopy + dual silk rim glint sweep
     draw_aurora_dome(
         cr,
         armed,
@@ -1096,17 +1190,24 @@ pub fn render_portal_cairo(
         arch_peak_y,
     );
 
-    // 2. 26 rising micro-stardust motes
-    draw_stardust_motes(cr, height, anim, open_e, ingest_bloom, focus_x);
+    // 2. 36 rising micro-stardust motes
+    draw_stardust_motes(cr, height, anim, open_e, ingest_bloom, focus_x, arch_peak_y);
 
-    // 3. Flying Genie File Card (32-slice S-curve suction up into the arch lip!)
+    // 3. Flying Genie File Card (96-slice Moonstone Pearl S-curve suction up into the arch lip)
     if let Some(card) = genie_card {
-        let card_surf = build_file_card_surface(card);
+        let owned_surf;
+        let card_surf = match cached_card {
+            Some(s) => s,
+            None => {
+                owned_surf = build_file_card_surface(card);
+                &owned_surf
+            }
+        };
         let start_x = width * card.start_x.clamp(0.20, 0.80);
-        let start_y = (height - 86.0).max(165.0);
+        let start_y = card.start_y.clamp(115.0, (height - 76.0).max(120.0));
         draw_scurve_genie_surface(
             cr,
-            &card_surf,
+            card_surf,
             width,
             height,
             focus_x,
@@ -1122,11 +1223,11 @@ pub fn render_portal_cairo(
     // 4. Capsule (either S-curve Genie IN/OUT warped or spring open/retract)
     if !anim.capsule_hidden && !matches!(state, PortalVisualState::IdleSensor) {
         let (cap_w, cap_h, cap_y): (f64, f64, f64) = match state {
-            PortalVisualState::DragPortal { .. } => (340.0, 72.0, 68.0),
-            PortalVisualState::TransferCapsule { .. } => (356.0, 72.0, 66.0),
-            PortalVisualState::IncomingComplete { .. } => (350.0, 68.0, 66.0),
-            PortalVisualState::OutgoingComplete { .. } => (340.0, 64.0, 66.0),
-            PortalVisualState::PairCard { .. } => (350.0, 76.0, 66.0),
+            PortalVisualState::DragPortal { .. } => (340.0, 72.0, 72.0),
+            PortalVisualState::TransferCapsule { .. } => (356.0, 72.0, 70.0),
+            PortalVisualState::IncomingComplete { .. } => (350.0, 68.0, 70.0),
+            PortalVisualState::OutgoingComplete { .. } => (340.0, 64.0, 70.0),
+            PortalVisualState::PairCard { .. } => (350.0, 76.0, 70.0),
             PortalVisualState::IdleSensor => (0.0, 0.0, 0.0),
         };
 
@@ -1203,12 +1304,13 @@ pub fn render_to_argb_buffer(
     state: &PortalVisualState,
     anim: &PortalAnim,
     genie_card: Option<&GenieCardSpec>,
+    cached_card: Option<&cairo::ImageSurface>,
 ) -> Vec<u8> {
     let mut surface =
         cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).expect("cairo surface");
     {
         let cr = cairo::Context::new(&surface).expect("cairo context");
-        render_portal_cairo(&cr, width as f64, height as f64, state, anim, genie_card);
+        render_portal_cairo(&cr, width as f64, height as f64, state, anim, genie_card, cached_card);
     }
     surface.flush();
     let stride = surface.stride() as usize;
@@ -1228,7 +1330,10 @@ pub fn render_to_argb_buffer(
 
 #[cfg(test)]
 mod tests {
-    use super::{render_to_argb_buffer, GenieCardSpec, PortalAnim, PortalVisualState};
+    use super::{
+        build_file_card_surface, render_to_argb_buffer, GenieCardSpec, PortalAnim,
+        PortalVisualState,
+    };
 
     #[test]
     fn renders_all_animation_phases_without_panic() {
@@ -1263,14 +1368,16 @@ mod tests {
             },
         ];
         let genie = GenieCardSpec {
-            label: "vacation_photo.png".into(),
-            ext: "PNG".into(),
+            label: "results.txt".into(),
+            ext: "TXT".into(),
             count: 2,
             thumb_path: None,
             start_x: 0.48,
+            start_y: 148.0,
             progress: 0.42,
             dark: true,
         };
+        let cached = build_file_card_surface(&genie);
         let anims = [
             PortalAnim {
                 time: 0.2,
@@ -1309,8 +1416,10 @@ mod tests {
 
         for st in &states {
             for an in &anims {
-                let buf = render_to_argb_buffer(1200, 300, st, an, Some(&genie));
-                assert_eq!(buf.len(), 1200 * 300 * 4);
+                let buf_cached = render_to_argb_buffer(1200, 300, st, an, Some(&genie), Some(&cached));
+                assert_eq!(buf_cached.len(), 1200 * 300 * 4);
+                let buf_uncached = render_to_argb_buffer(1200, 300, st, an, Some(&genie), None);
+                assert_eq!(buf_uncached.len(), 1200 * 300 * 4);
             }
         }
     }

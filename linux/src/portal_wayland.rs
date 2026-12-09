@@ -30,7 +30,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
-use crate::portal_render::{render_to_argb_buffer, GenieCardSpec, PortalAnim, PortalVisualState};
+use crate::portal_render::{
+    build_file_card_surface, render_to_argb_buffer, GenieCardSpec, PortalAnim, PortalVisualState,
+};
 use crate::sender;
 use crate::state::{AppEngine, UiEvent, UiSnapshot};
 
@@ -48,6 +50,7 @@ pub enum PortalCommand {
         count: usize,
         path: Option<PathBuf>,
         start_x: f64,
+        start_y: f64,
     },
     FinishDrop(u32),
     Shutdown,
@@ -104,6 +107,7 @@ struct WaylandPortalApp {
     anim_genie_out: f64,
     anim_pointer_x: f64,
     target_pointer_x: f64,
+    target_pointer_y: f64,
     display_pct: f64,
     capsule_hidden: bool,
     last_visible_visual: Option<PortalVisualState>,
@@ -457,7 +461,11 @@ impl WaylandPortalApp {
             || self.anim_genie_out > 0.001
     }
 
-    fn sync_state_and_draw(&mut self, qh: &QueueHandle<Self>) {
+    fn sync_state_and_draw(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        cached_card: Option<&cairo::ImageSurface>,
+    ) {
 
         let (next_visual, next_w, next_h, kb_mode) = self.desired_state();
         if !matches!(next_visual, PortalVisualState::IdleSensor)
@@ -490,7 +498,7 @@ impl WaylandPortalApp {
         }
 
         if self.configured && !self.pending_resize && self.needs_redraw {
-            self.draw_and_commit(qh);
+            self.draw_and_commit(qh, cached_card);
             self.needs_redraw = false;
         }
     }
@@ -510,11 +518,22 @@ impl WaylandPortalApp {
         region.destroy();
     }
 
-    fn draw_and_commit(&mut self, qh: &QueueHandle<Self>) {
+    fn draw_and_commit(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        cached_card: Option<&cairo::ImageSurface>,
+    ) {
         let w = self.current_w.max(1);
         let h = self.current_h.max(1);
         let anim = self.current_anim();
-        let pixels = render_to_argb_buffer(w, h, &self.visual, &anim, self.genie_card.as_ref());
+        let pixels = render_to_argb_buffer(
+            w,
+            h,
+            &self.visual,
+            &anim,
+            self.genie_card.as_ref(),
+            cached_card,
+        );
         let byte_len = pixels.len();
 
         let Ok(mut memfd) = create_shm_file(byte_len) else {
@@ -694,6 +713,7 @@ pub fn spawn_wayland_portal(
         anim_genie_out: 0.0,
         anim_pointer_x: 0.5,
         target_pointer_x: 0.5,
+        target_pointer_y: 148.0,
         display_pct: 0.0,
         capsule_hidden: false,
         last_visible_visual: None,
@@ -716,6 +736,7 @@ pub fn spawn_wayland_portal(
                 return;
             }
             let wl_fd = conn.as_fd().as_raw_fd();
+            let mut cached_card_surface: Option<cairo::ImageSurface> = None;
 
             loop {
                 while let Ok(cmd) = cmd_rx.try_recv() {
@@ -732,6 +753,7 @@ pub fn spawn_wayland_portal(
                             count,
                             path,
                             start_x,
+                            start_y,
                         } => {
                             app.drop_grace_until = None;
                             app.dome_exhaling_only = false;
@@ -739,15 +761,18 @@ pub fn spawn_wayland_portal(
                             app.anim_genie_out = 0.0;
                             app.target_pointer_x = 0.5;
                             app.genie_impact_fired = false;
-                            app.genie_card = Some(GenieCardSpec {
+                            let spec = GenieCardSpec {
                                 label,
                                 ext,
                                 count,
                                 thumb_path: path,
                                 start_x: start_x.clamp(0.20, 0.80),
+                                start_y: start_y.clamp(115.0, 178.0),
                                 progress: 0.0,
                                 dark: app.dark_mode(),
-                            });
+                            };
+                            cached_card_surface = Some(build_file_card_surface(&spec));
+                            app.genie_card = Some(spec);
                             app.needs_redraw = true;
                         }
                         PortalCommand::FinishDrop(id) => {
@@ -781,11 +806,14 @@ pub fn spawn_wayland_portal(
                 }
 
                 let animating = app.tick_animations();
-                if animating && app.last_draw.elapsed() >= Duration::from_millis(16) {
+                if app.genie_card.is_none() && cached_card_surface.is_some() {
+                    cached_card_surface = None;
+                }
+                if animating && app.last_draw.elapsed() >= Duration::from_millis(14) {
                     app.needs_redraw = true;
                 }
 
-                app.sync_state_and_draw(&qh);
+                app.sync_state_and_draw(&qh, cached_card_surface.as_ref());
                 if let Err(e) = conn.flush() {
                     eprintln!("[Vela] Wayland portal flush error: {e}");
                     return;
@@ -797,7 +825,7 @@ pub fn spawn_wayland_portal(
                         events: libc::POLLIN,
                         revents: 0,
                     };
-                    let poll_ms = if animating { 14 } else { 100 };
+                    let poll_ms = if animating { 12 } else { 100 };
                     let ready = unsafe { libc::poll(&mut pfd, 1, poll_ms) };
                     if ready > 0 {
                         match guard.read() {
@@ -883,7 +911,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for WaylandPortalApp {
                 if height > 0 {
                     state.current_h = height as i32;
                 }
-                state.draw_and_commit(qh);
+                state.draw_and_commit(qh, None);
                 state.needs_redraw = false;
             }
             zwlr_layer_surface_v1::Event::Closed => {
@@ -1058,6 +1086,7 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
             wl_data_device::Event::Enter {
                 serial,
                 x,
+                y,
                 id: Some(offer),
                 ..
             } => {
@@ -1099,13 +1128,15 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
                 state.anim_genie_out = 0.0;
                 state.target_pointer_x =
                     (x / state.current_w.max(1) as f64).clamp(0.15, 0.85);
+                state.target_pointer_y = y.clamp(115.0, 178.0);
                 state.drag_active = true;
                 state.needs_redraw = true;
             }
-            wl_data_device::Event::Motion { x, .. } => {
+            wl_data_device::Event::Motion { x, y, .. } => {
                 state.leave_deadline = None;
                 state.target_pointer_x =
                     (x / state.current_w.max(1) as f64).clamp(0.15, 0.85);
+                state.target_pointer_y = y.clamp(115.0, 178.0);
                 if let (Some(ref offer), Some(ref mime)) = (&state.active_offer, &state.accepted_mime)
                 {
                     offer.accept(state.last_enter_serial, Some(mime.clone()));
@@ -1117,6 +1148,7 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
             wl_data_device::Event::Drop => {
                 state.leave_deadline = None;
                 let drop_x = state.target_pointer_x;
+                let drop_y = state.target_pointer_y;
                 state.drop_grace_until = Some(Instant::now() + Duration::from_millis(150));
                 state.drag_active = false;
                 state.manual_open = false;
@@ -1164,6 +1196,7 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
                                     count: paths.len(),
                                     path: Some(first.clone()),
                                     start_x: drop_x,
+                                    start_y: drop_y,
                                 });
                                 rt.spawn(async move {
                                     match eng.active_target_device().await {
