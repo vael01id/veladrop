@@ -234,6 +234,59 @@ function installNativeDragDropBridge(): void {
 
 const api: VelaApi = {
   getState: async () => {
+    if (!isTauriRuntime()) {
+      const qs =
+        new URLSearchParams(window.location.search).get('preview') ||
+        new URLSearchParams((window.location.hash.split('?')[1] || '')).get('preview');
+      if (qs === 'mock') {
+        return {
+          connectionState: 'connected',
+          signalingRoute: 'lan',
+          serverRttMs: 4,
+          discoveryActive: true,
+          selfDevice: {
+            deviceId: 'mock-self',
+            name: 'MyBookHypeAMD',
+            kind: 'pc',
+            lanIp: '192.168.1.42',
+            tailscaleIp: '100.91.173.67',
+            httpPort: 3102,
+            httpsPort: 3112,
+            online: true,
+            rttMs: 0,
+            lastSeen: Date.now(),
+            accentColor: '#93C5FD',
+          },
+          devices: [],
+          pairedDeviceIds: [],
+          activeTargetId: null,
+          pendingPairRequest: null,
+          pendingGuestRequest: null,
+          webDrop: { active: false, url: '', pin: '', qrSvg: '', expiresAt: null, sharedFiles: [] },
+          guestModeExpiresAt: null,
+          activeIncoming: null,
+          activeIncomingBatch: null,
+          activeOutgoing: null,
+          activeOutgoingBatch: null,
+          passiveNotice: null,
+          history: [],
+          dropDir: '',
+          autoClipboardSync: true,
+          autoOpenReceived: false,
+          sortByCategory: true,
+          bleProximityEnabled: true,
+          startOnLogin: false,
+          bleStatus: 'available',
+          proximityLockedDeviceId: null,
+          overlayMode: 'idle',
+          isDarkTheme: true,
+          cursorOverCard: false,
+          incomingClosing: false,
+          incomingAutoDismissMs: 5000,
+          demoIngest: null,
+        } satisfies DesktopStateSnapshot;
+      }
+    }
     const snap = await invoke<DesktopStateSnapshot>('vela_get_state');
     if (snap?.overlayMode) lastKnownOverlayMode = snap.overlayMode;
     return snap;

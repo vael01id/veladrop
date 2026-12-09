@@ -1861,4 +1861,69 @@ class ProtocolAndUtilsTest {
         assertTrue(VelaNfcHceService.wasTouchedRecently(nowMs = t0 + 2_500L))
         assertFalse(VelaNfcHceService.wasTouchedRecently(nowMs = t0 + 2_501L))
     }
+
+    @Test
+    fun quickGalleryAlbumAggregationPaginationAndMultiSelectOrdering() {
+        // 1. Album aggregation ignores blanks, sums counts, keeps max modified timestamp, sorts recency -> count -> name
+        val albums = VelaRepository.aggregateAndSortAlbums(
+            listOf(
+                "Screenshots" to 100L,
+                "Camera" to 250L,
+                "Camera" to 180L,
+                "   " to 999L,
+                "WhatsApp Images" to 250L,
+                "WhatsApp Images" to 210L,
+                "WhatsApp Images" to 220L,
+                "Download" to 50L,
+            ),
+        )
+        assertEquals(4, albums.size)
+        // WhatsApp Images & Camera tie on latestModifiedSec=250 -> WhatsApp Images wins on count (3 vs 2)
+        assertEquals("WhatsApp Images", albums[0].name)
+        assertEquals(3, albums[0].count)
+        assertEquals(250L, albums[0].latestModifiedSec)
+        assertEquals("Camera", albums[1].name)
+        assertEquals(2, albums[1].count)
+        assertEquals("Screenshots", albums[2].name)
+        assertEquals(1, albums[2].count)
+        assertEquals("Download", albums[3].name)
+
+        // 2. 60-item pagination across 145 older media items
+        val allItems = (1..145).map { "img_$it" }
+        val (p0, off1, more1) = VelaRepository.paginateSlice(allItems, offset = 0, pageSize = VelaRepository.GALLERY_PAGE_SIZE)
+        assertEquals(60, p0.size)
+        assertEquals("img_1", p0.first())
+        assertEquals("img_60", p0.last())
+        assertEquals(60, off1)
+        assertTrue(more1)
+
+        val (p1, off2, more2) = VelaRepository.paginateSlice(allItems, offset = off1, pageSize = VelaRepository.GALLERY_PAGE_SIZE)
+        assertEquals(60, p1.size)
+        assertEquals("img_61", p1.first())
+        assertEquals("img_120", p1.last())
+        assertEquals(120, off2)
+        assertTrue(more2)
+
+        val (p2, off3, more3) = VelaRepository.paginateSlice(allItems, offset = off2, pageSize = VelaRepository.GALLERY_PAGE_SIZE)
+        assertEquals(25, p2.size)
+        assertEquals("img_121", p2.first())
+        assertEquals("img_145", p2.last())
+        assertEquals(145, off3)
+        assertFalse(more3)
+
+        val (pEnd, _, moreEnd) = VelaRepository.paginateSlice(allItems, offset = off3, pageSize = VelaRepository.GALLERY_PAGE_SIZE)
+        assertTrue(pEnd.isEmpty())
+        assertFalse(moreEnd)
+
+        // 3. Multi-select numbered order preserves insertion order and re-indexes cleanly on deselect
+        var sel = emptyList<String>()
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "img_10")
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "vid_22")
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "img_35")
+        assertEquals(listOf("img_10", "vid_22", "img_35"), sel)
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "vid_22")
+        assertEquals(listOf("img_10", "img_35"), sel)
+        sel = VelaRepository.toggleMultiSelectOrder(sel, "img_99")
+        assertEquals(listOf("img_10", "img_35", "img_99"), sel)
+    }
 }

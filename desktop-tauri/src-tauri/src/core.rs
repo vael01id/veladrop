@@ -34,7 +34,7 @@ use tokio::sync::{mpsc, Notify};
 pub const OVERLAY_HEIGHT: i32 = 520;
 pub const PROBE_HEIGHT: i32 = 72;
 pub const POPOVER_WIDTH: f64 = 396.0;
-pub const POPOVER_HEIGHT: f64 = 640.0;
+pub const POPOVER_HEIGHT: f64 = 560.0;
 
 pub struct VelaCore {
     pub config: DesktopConfig,

@@ -84,7 +84,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -299,27 +298,7 @@ fun VelaHomeScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.background)
-                .drawBehind {
-                    // Subtle lunar ambient glow behind top Vela emblem header
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            0.0f to Color(0x1DBAE6FD),
-                            0.42f to Color(0x0A93C5FD),
-                            1.0f to Color.Transparent,
-                            center = Offset(size.width * 0.24f, 64.dp.toPx()),
-                            radius = size.width * 0.88f,
-                        ),
-                    )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color(0x10E2F0FF),
-                            0.18f to Color.Transparent,
-                            startY = 0f,
-                            endY = 220.dp.toPx(),
-                        ),
-                    )
-                },
+                .background(palette.background),
         ) {
             Scaffold(
                 containerColor = Color.Transparent,
@@ -353,7 +332,7 @@ fun VelaHomeScreen(
                             Image(
                                 painter = painterResource(id = R.drawable.ic_launcher_vela),
                                 contentDescription = "Vela",
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(34.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -529,17 +508,18 @@ fun VelaHomeScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            text = "Nearby on Wi-Fi / LAN",
-                                            color = palette.textPrimary,
-                                            fontSize = 15.sp,
+                                            text = "NEARBY",
+                                            color = Color(0xFF6E788A),
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.8.sp,
                                         )
                                         QuietGlassButton(
                                             text = "Pair via IP",
                                             icon = Icons.Rounded.Link,
-                                            iconTint = palette.accentSoft,
-                                            height = 31.dp,
-                                            horizontalPadding = 11.dp,
+                                            iconTint = palette.textSecondary,
+                                            height = 30.dp,
+                                            horizontalPadding = 10.dp,
                                             onClick = { showPairByIp = true },
                                         )
                                     }
@@ -626,13 +606,13 @@ fun VelaHomeScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp),
-                                    cornerRadius = 26.dp,
+                                    cornerRadius = 18.dp,
                                     elevated = true,
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 16.dp, end = 14.dp, top = 15.dp, bottom = 12.dp),
+                                            .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -641,21 +621,12 @@ fun VelaHomeScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0x18BAE6FD))
-                                                    .border(0.75.dp, Color(0x42BAE6FD), CircleShape),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                                                    contentDescription = null,
-                                                    tint = palette.accentSoft,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = null,
+                                                tint = palette.textPrimary,
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = "Drag Up to Send",
@@ -677,7 +648,7 @@ fun VelaHomeScreen(
                                         Spacer(Modifier.width(8.dp))
                                         QuietGlassButton(
                                             text = "Quick Sheet",
-                                            height = 31.dp,
+                                            height = 30.dp,
                                             horizontalPadding = 12.dp,
                                             onClick = onOpenQuickSheet,
                                         )
@@ -687,10 +658,9 @@ fun VelaHomeScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(start = 14.dp, end = 14.dp, bottom = 15.dp)
-                                                .clip(RoundedCornerShape(18.dp))
-                                                .background(Color(0xFF070B14))
-                                                .border(0.7.dp, palette.hairline, RoundedCornerShape(18.dp))
-                                                .padding(16.dp),
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(palette.backgroundElevated)
+                                                .padding(14.dp),
                                         ) {
                                             Text(
                                                 text = "Recent photos, screenshots, and clipboard items appear here. Long-press and glide upward to send.",
@@ -741,7 +711,7 @@ fun VelaHomeScreen(
                                     Spacer(Modifier.height(8.dp))
                                     CelestialGlassCard(
                                         modifier = Modifier.fillMaxWidth(),
-                                        cornerRadius = 24.dp,
+                                        cornerRadius = 18.dp,
                                     ) {
                                         HmosToggleRow(
                                             icon = Icons.Rounded.WifiTethering,
@@ -1131,7 +1101,7 @@ fun VelaHomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(rowShape)
-                            .background(Color(0xFF0A101D))
+                            .background(palette.backgroundElevated)
                             .border(
                                 0.75.dp,
                                 if (perm.granted) palette.onlineDot.copy(alpha = 0.24f) else palette.hairline,
@@ -1426,7 +1396,7 @@ fun VelaHomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF0A101D))
+                            .background(palette.backgroundElevated)
                             .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1462,7 +1432,7 @@ fun VelaHomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF0A101D))
+                            .background(palette.backgroundElevated)
                             .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1510,7 +1480,7 @@ fun VelaHomeScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0xFF0A101D))
+                                        .background(palette.backgroundElevated)
                                         .border(0.6.dp, palette.hairline, RoundedCornerShape(12.dp))
                                         .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1579,7 +1549,7 @@ fun VelaHomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF0A101D))
+                    .background(palette.backgroundElevated)
                     .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1968,16 +1938,7 @@ private fun NearbyUnpairedRow(
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(palette.pillSurface)
-                .border(0.7.dp, palette.hairline, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = device.name, tint = palette.textSecondary, modifier = Modifier.size(19.dp))
-        }
+        Icon(icon, contentDescription = device.name, tint = palette.textSecondary, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(
@@ -1994,24 +1955,27 @@ private fun NearbyUnpairedRow(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (device.guestMode) {
-                    Box(
+                    Text(
+                        text = "Guest",
+                        color = palette.textSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(Color(0x18BAE6FD))
-                            .border(0.65.dp, Color(0x45BAE6FD), RoundedCornerShape(99.dp))
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "Guest",
-                            color = palette.accentSoft,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.quietGlass)
+                            .border(0.7.dp, palette.quietGlassBorder, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
             }
-            Text(device.lanIp.ifBlank { "Nearby LAN" }, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = if (device.guestMode) "Nearby · Guest" else "Nearby",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Spacer(Modifier.width(8.dp))
         if (device.guestMode) {
@@ -2019,22 +1983,23 @@ private fun NearbyUnpairedRow(
                 QuietGlassButton(
                     text = "Guest",
                     icon = Icons.AutoMirrored.Rounded.Send,
-                    iconTint = palette.accentSoft,
-                    height = 34.dp,
+                    iconTint = palette.textPrimary,
+                    height = 32.dp,
                     horizontalPadding = 10.dp,
                     onClick = onGuestSend,
                 )
-                PearlPrimaryButton(
+                QuietGlassButton(
                     text = "Pair",
-                    height = 34.dp,
+                    height = 32.dp,
+                    horizontalPadding = 12.dp,
                     onClick = onPair,
                 )
             }
         } else {
-            PearlPrimaryButton(
+            QuietGlassButton(
                 text = "Pair",
-                icon = Icons.Rounded.Link,
-                height = 34.dp,
+                height = 32.dp,
+                horizontalPadding = 14.dp,
                 onClick = onPair,
             )
         }
@@ -2052,16 +2017,17 @@ private fun SectionHeader(title: String, trailing: String?) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = title,
-            color = palette.textPrimary,
-            fontSize = 15.sp,
+            text = title.uppercase(Locale.US),
+            color = Color(0xFF6E788A),
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp,
         )
         if (!trailing.isNullOrBlank()) {
             Text(
                 text = trailing,
-                color = palette.textSecondary,
-                fontSize = 12.sp,
+                color = palette.textMuted,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
             )
         }
@@ -2090,129 +2056,127 @@ private fun HmosDeviceRow(
     }
     val isTailscaleRoute = device.route == ProtocolConstants.VIA_DIRECT_TAILSCALE ||
         (device.lanIp.isBlank() && device.tailscaleIp.isNotBlank())
-    val statusText = when {
-        device.online && isTailscaleRoute && device.rttMs != null -> "Tailscale · ${device.rttMs}ms"
-        device.online && isTailscaleRoute -> "Tailscale"
-        device.online && device.rttMs != null -> "LAN · ${device.rttMs}ms"
-        device.online -> "LAN Direct"
-        else -> "Offline"
+    val routeLabel = if (isTailscaleRoute) "Tailscale" else "LAN"
+
+    if (!device.online) {
+        // Offline paired device: dimmed ~46% opacity, clean "Offline" right label, ZERO disabled buttons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onUnpair)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = device.name,
+                tint = palette.textMuted,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = device.name,
+                color = palette.textPrimary.copy(alpha = 0.46f),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = "Offline",
+                color = palette.textMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        return
     }
 
+    // Online paired device: crisp #1E2330 highlight on active portal target, emerald dot LAN/Tailscale, tidy actions
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isActiveTarget) palette.pillSurface else Color.Transparent)
             .clickable(onClick = onSelect)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
     ) {
-        // Row 1: Icon + full-width device name & calm transport indicators + compact quiet actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(if (isActiveTarget) Color(0x1ABAE6FD) else palette.pillSurface)
-                    .border(
-                        0.8.dp,
-                        if (isActiveTarget) Color(0x4DBAE6FD) else palette.hairline,
-                        CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = device.name,
-                    tint = if (device.online || isActiveTarget) palette.accentSoft else palette.textSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = device.name,
+                tint = palette.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = device.name,
                     color = palette.textPrimary,
-                    fontSize = 15.sp,
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(if (device.online) palette.onlineDot else palette.queueText),
+                            .background(palette.onlineDot),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = statusText,
+                        text = routeLabel,
                         color = palette.textSecondary,
                         fontSize = 12.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (isActiveTarget) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Portal",
-                            color = palette.accentSoft,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            softWrap = false,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(Color(0x1893C5FD))
-                                .border(0.6.dp, Color(0x36BAE6FD), RoundedCornerShape(99.dp))
-                                .padding(horizontal = 6.5.dp, vertical = 1.5.dp),
-                        )
-                    }
-                    if (isProximityLocked) {
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "Nearby",
-                            color = CelestialPalette.IceCyanLight,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            softWrap = false,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(Color(0x18BAE6FD))
-                                .border(0.6.dp, Color(0x36BAE6FD), RoundedCornerShape(99.dp))
-                                .padding(horizontal = 6.5.dp, vertical = 1.5.dp),
-                        )
-                    }
                 }
             }
             Spacer(Modifier.width(8.dp))
+            if (isActiveTarget) {
+                Text(
+                    text = "Portal",
+                    color = palette.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.quietGlass)
+                        .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             if (showNfcStickerAction) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(palette.quietGlass)
-                        .border(0.7.dp, palette.quietGlassBorder, CircleShape)
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onWriteNfcSticker),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Nfc,
                         contentDescription = "Write Sticker",
-                        tint = palette.accentSoft,
+                        tint = palette.textSecondary,
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                Spacer(Modifier.width(6.dp))
             }
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(palette.quietGlass)
-                    .border(0.7.dp, palette.quietGlassBorder, CircleShape)
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onUnpair),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2225,9 +2189,8 @@ private fun HmosDeviceRow(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
-        // Row 2: Pearl-Glass File CTA + Quiet Obsidian Glass Folder & Clipboard actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -2235,14 +2198,14 @@ private fun HmosDeviceRow(
             PearlPrimaryButton(
                 text = "File",
                 icon = Icons.Rounded.AttachFile,
-                height = 37.dp,
+                height = 35.dp,
                 modifier = Modifier.weight(1f),
                 onClick = onSendFile,
             )
             QuietGlassButton(
                 text = "Folder",
                 icon = Icons.Rounded.Folder,
-                height = 37.dp,
+                height = 35.dp,
                 horizontalPadding = 10.dp,
                 modifier = Modifier.weight(1f),
                 onClick = onSendFolder,
@@ -2250,7 +2213,7 @@ private fun HmosDeviceRow(
             QuietGlassButton(
                 text = "Clipboard",
                 icon = Icons.Rounded.ContentPaste,
-                height = 37.dp,
+                height = 35.dp,
                 horizontalPadding = 10.dp,
                 modifier = Modifier.weight(1.18f),
                 onClick = onSendClip,
@@ -2275,21 +2238,12 @@ private fun HmosToggleRow(
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(if (checked) Color(0x16BAE6FD) else palette.pillSurface)
-                .border(0.7.dp, if (checked) Color(0x34BAE6FD) else palette.hairline, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (checked) palette.accentSoft else palette.textSecondary,
-                modifier = Modifier.size(18.dp),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (checked) palette.textPrimary else palette.textSecondary,
+            modifier = Modifier.size(19.dp),
+        )
         Spacer(Modifier.width(13.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -2332,7 +2286,7 @@ private fun PermissionStripCard(permissions: List<PermissionStatusItem>) {
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(tileShape)
-                                .background(Color(0xFF0A101D))
+                                .background(palette.backgroundElevated)
                                 .border(
                                     0.7.dp,
                                     if (perm.granted) palette.onlineDot.copy(alpha = 0.22f) else palette.hairline,
@@ -2564,32 +2518,17 @@ private fun HmosCircleIconButton(
     val palette = HmosTheme.colors
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .background(
-                if (highlighted) {
-                    Brush.verticalGradient(listOf(Color(0x28BAE6FD), Color(0x14161F33)))
-                } else {
-                    Brush.verticalGradient(listOf(palette.quietGlass, Color(0xFF0E1422)))
-                },
-            )
-            .border(
-                0.8.dp,
-                if (highlighted) {
-                    Brush.verticalGradient(listOf(Color(0x70BAE6FD), Color(0x18BAE6FD)))
-                } else {
-                    Brush.verticalGradient(listOf(palette.quietGlassBorder, Color(0x0DE2F0FF)))
-                },
-                CircleShape,
-            )
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (highlighted) palette.pillSurface else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             icon,
             contentDescription = desc,
-            tint = if (highlighted) palette.accentSoft else palette.textPrimary,
-            modifier = Modifier.size(18.dp),
+            tint = if (highlighted) palette.onlineDot else palette.textSecondary,
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -2604,23 +2543,19 @@ private fun HmosBottomBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF080C15)),
+            .background(palette.backgroundElevated),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.8.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(Color(0x0DE2F0FF), Color(0x2EE2F0FF), Color(0x0DE2F0FF)),
-                    ),
-                ),
+                .background(palette.hairline),
         )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(62.dp)
+                .height(58.dp)
                 .padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2653,20 +2588,12 @@ private fun HmosBottomNavItem(
 ) {
     val palette = HmosTheme.colors
     val tint = if (selected) palette.textPrimary else palette.textSecondary
-    val pillShape = RoundedCornerShape(18.dp)
+    val pillShape = RoundedCornerShape(10.dp)
     Row(
         modifier = modifier
-            .height(40.dp)
+            .height(38.dp)
             .clip(pillShape)
-            .then(
-                if (selected) {
-                    Modifier
-                        .background(Brush.verticalGradient(listOf(Color(0xFF172236), Color(0xFF101829))))
-                        .border(0.8.dp, Color(0x36E2F0FF), pillShape)
-                } else {
-                    Modifier
-                },
-            )
+            .background(if (selected) palette.pillSurface else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.Center,
@@ -2675,7 +2602,7 @@ private fun HmosBottomNavItem(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (selected) palette.accentSoft else palette.textSecondary,
+            tint = tint,
             modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(7.dp))
