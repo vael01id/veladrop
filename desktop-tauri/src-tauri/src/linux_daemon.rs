@@ -266,7 +266,7 @@ impl LinuxUiBridge {
 
         let mut ch_opt = self.child.lock().await.take();
         if let Some(mut ch) = ch_opt.take() {
-            let waited = tokio::time::timeout(Duration::from_millis(1500), ch.wait()).await;
+            let waited = tokio::time::timeout(Duration::from_millis(500), ch.wait()).await;
             if waited.is_err() {
                 let _ = ch.kill().await;
                 let _ = ch.wait().await;

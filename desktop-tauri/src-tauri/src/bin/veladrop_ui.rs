@@ -31,6 +31,8 @@ struct UiBridgeClient {
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<serde_json::Value, String>>>>,
     latest_snapshot: RwLock<Option<DesktopStateSnapshot>>,
+    popover_open: AtomicBool,
+    overlay_visible: AtomicBool,
     dialog_open: AtomicBool,
     escape_registered: AtomicBool,
 }
@@ -55,6 +57,8 @@ impl UiBridgeClient {
             next_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             latest_snapshot: RwLock::new(None),
+            popover_open: AtomicBool::new(false),
+            overlay_visible: AtomicBool::new(false),
             dialog_open: AtomicBool::new(false),
             escape_registered: AtomicBool::new(false),
         });
@@ -110,7 +114,25 @@ impl UiBridgeClient {
     }
 }
 
+fn exit_clean(app: &tauri::AppHandle) {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(150));
+        std::process::exit(0);
+    });
+    let app_m = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        app_m.exit(0);
+    });
+}
+
+fn notify_popover_closed(client: &Arc<UiBridgeClient>) {
+    if client.popover_open.swap(false, Ordering::SeqCst) {
+        client.send_msg(&UiToDaemon::PopoverClosed);
+    }
+}
+
 fn show_popover_window(app: &tauri::AppHandle, client: &Arc<UiBridgeClient>) {
+    client.popover_open.store(true, Ordering::SeqCst);
     if let Some(existing) = app.get_webview_window("popover") {
         let _ = existing.show();
         let _ = existing.set_focus();
@@ -142,8 +164,8 @@ fn show_popover_window(app: &tauri::AppHandle, client: &Arc<UiBridgeClient>) {
         let app_c = app.clone();
         let client_c = client.clone();
         let opened_at = std::time::Instant::now();
-        win.on_window_event(move |ev| {
-            if let tauri::WindowEvent::Focused(false) = ev {
+        win.on_window_event(move |ev| match ev {
+            tauri::WindowEvent::Focused(false) => {
                 if opened_at.elapsed() < Duration::from_millis(280) {
                     return;
                 }
@@ -151,6 +173,10 @@ fn show_popover_window(app: &tauri::AppHandle, client: &Arc<UiBridgeClient>) {
                     hide_popover_window(&app_c, &client_c);
                 }
             }
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                notify_popover_closed(&client_c);
+            }
+            _ => {}
         });
         if let Some(ref snap) = *client.latest_snapshot.read().unwrap() {
             let _ = app.emit("vela:state", snap);
@@ -162,7 +188,7 @@ fn hide_popover_window(app: &tauri::AppHandle, client: &Arc<UiBridgeClient>) {
     if let Some(win) = app.get_webview_window("popover") {
         let _ = win.destroy();
     }
-    client.send_msg(&UiToDaemon::PopoverClosed);
+    notify_popover_closed(client);
 }
 
 fn ensure_overlay_window(app: &tauri::AppHandle, client: &Arc<UiBridgeClient>) -> Option<WebviewWindow> {
@@ -237,6 +263,7 @@ fn sync_overlay_from_daemon(
     full_interactive: bool,
     rects: Vec<InteractiveRect>,
 ) {
+    client.overlay_visible.store(visible, Ordering::SeqCst);
     if visible {
         if let Some(ov) = ensure_overlay_window(app, client) {
             let _ = ov.set_ignore_cursor_events(!full_interactive && !portal);
@@ -978,6 +1005,36 @@ fn main() {
                 .global_shortcut()
                 .register("CommandOrControl+Shift+B");
 
+            // Self-watchdog: if zero windows remain open for 6s, tell daemon & exit cleanly
+            // even if a WM close (e.g. Super+Q on Hyprland) bypassed focus-out.
+            {
+                let app_wd = app_handle.clone();
+                let client_wd = client_for_setup.clone();
+                std::thread::spawn(move || {
+                    let mut idle_secs = 0u32;
+                    loop {
+                        std::thread::sleep(Duration::from_secs(1));
+                        let has_popover = app_wd.get_webview_window("popover").is_some();
+                        if !has_popover && client_wd.popover_open.load(Ordering::SeqCst) {
+                            notify_popover_closed(&client_wd);
+                        }
+                        let is_idle = !has_popover
+                            && !client_wd.overlay_visible.load(Ordering::SeqCst)
+                            && !client_wd.dialog_open.load(Ordering::SeqCst);
+                        if is_idle {
+                            idle_secs += 1;
+                            if idle_secs >= 6 {
+                                notify_popover_closed(&client_wd);
+                                exit_clean(&app_wd);
+                                break;
+                            }
+                        } else {
+                            idle_secs = 0;
+                        }
+                    }
+                });
+            }
+
             if let Some(stream) = read_slot.lock().unwrap().take() {
                 let client_bg = client_for_setup.clone();
                 std::thread::spawn(move || {
@@ -987,7 +1044,7 @@ fn main() {
                         line.clear();
                         match reader.read_line(&mut line) {
                             Ok(0) | Err(_) => {
-                                app_handle.exit(0);
+                                exit_clean(&app_handle);
                                 break;
                             }
                             Ok(_) => {
@@ -1054,7 +1111,7 @@ fn main() {
                                         }
                                     }
                                     DaemonToUi::Shutdown => {
-                                        app_handle.exit(0);
+                                        exit_clean(&app_handle);
                                         break;
                                     }
                                 }
