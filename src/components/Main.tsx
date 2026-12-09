@@ -42,7 +42,7 @@ export function Main({ screenshotSrc }: MainProps) {
 
   return (
     <section id="main" className="relative overflow-hidden bg-[#06080f]">
-      {/* Full-viewport hero with sparkle-to-ring fusion animation */}
+      {/* Full-viewport hero with 4-stage starfield-to-ring condensation */}
       <div
         ref={heroRef}
         onMouseMove={handleMouseMove}
@@ -53,23 +53,23 @@ export function Main({ screenshotSrc }: MainProps) {
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
         >
-          {/* Ambient Outer Blue Corona Halo (blooms as sparkles fuse) */}
+          {/* Ambient Outer Blue Corona Halo (blooms as sparkles condense) */}
           <motion.div
             initial={{ opacity: 0, scale: 0.85 }}
             animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 1.1, delay: 1.1, ease: EASE_DAWN_SWEEP }}
-            className="animate-o-ring-breathe absolute h-[460px] w-[460px] rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.32)_0%,rgba(14,165,233,0.14)_46%,transparent_72%)] blur-3xl sm:h-[680px] sm:w-[680px] lg:h-[800px] lg:w-[800px]"
+            transition={{ duration: 1.1, delay: 1.8, ease: EASE_DAWN_SWEEP }}
+            className="animate-o-ring-breathe absolute h-[460px] w-[460px] rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.34)_0%,rgba(14,165,233,0.16)_46%,transparent_72%)] blur-3xl sm:h-[680px] sm:w-[680px] lg:h-[800px] lg:w-[800px]"
           />
 
-          {/* Monumental Luminous Blue "O" Ring + Sparkle Particle Canvas */}
+          {/* Monumental Luminous Blue "O" Ring + Starfield-to-Ring Canvas */}
           <motion.div
             style={{ x: ringX, y: ringY }}
             className="relative flex h-[340px] w-[340px] items-center justify-center sm:h-[520px] sm:w-[520px] lg:h-[650px] lg:w-[650px]"
           >
-            {/* Coalescing sparkle particle system aligned to the exact ring radius */}
+            {/* 650-particle bokeh starfield condensing onto exact ring circumference */}
             <SparkleRingCanvas />
 
-            {/* Multi-layered Volumetric SVG "O" Ring blooming upon sparkle fusion */}
+            {/* Multi-layered Bold Solidified SVG "O" Ring */}
             <svg
               viewBox="0 0 600 600"
               overflow="visible"
@@ -83,7 +83,7 @@ export function Main({ screenshotSrc }: MainProps) {
                   width="180%"
                   height="180%"
                 >
-                  <feGaussianBlur stdDeviation="22" />
+                  <feGaussianBlur stdDeviation="24" />
                 </filter>
                 <filter
                   id="o-blur-mid"
@@ -92,7 +92,7 @@ export function Main({ screenshotSrc }: MainProps) {
                   width="160%"
                   height="160%"
                 >
-                  <feGaussianBlur stdDeviation="8" />
+                  <feGaussianBlur stdDeviation="9" />
                 </filter>
                 <filter
                   id="o-blur-tight"
@@ -124,7 +124,7 @@ export function Main({ screenshotSrc }: MainProps) {
                   x2="100%"
                   y2="100%"
                 >
-                  <stop offset="0%" stopColor="#bae6fd" />
+                  <stop offset="0%" stopColor="#7dd3fc" />
                   <stop offset="35%" stopColor="#3b82f6" />
                   <stop offset="70%" stopColor="#1d4ed8" />
                   <stop offset="100%" stopColor="#38bdf8" />
@@ -138,9 +138,9 @@ export function Main({ screenshotSrc }: MainProps) {
                   y2="100%"
                 >
                   <stop offset="0%" stopColor="#ffffff" />
-                  <stop offset="30%" stopColor="#7dd3fc" />
-                  <stop offset="68%" stopColor="#3b82f6" />
-                  <stop offset="100%" stopColor="#93c5fd" />
+                  <stop offset="32%" stopColor="#e0f2fe" />
+                  <stop offset="68%" stopColor="#bae6fd" />
+                  <stop offset="100%" stopColor="#ffffff" />
                 </linearGradient>
 
                 <linearGradient
@@ -157,67 +157,66 @@ export function Main({ screenshotSrc }: MainProps) {
                 </linearGradient>
               </defs>
 
-              {/* Layer 1: Wide Blue Volumetric Glow */}
+              {/* Layer 1: Wide Blue Volumetric Halo */}
               <motion.circle
                 cx="300"
                 cy="300"
                 r="220"
                 fill="none"
                 stroke="url(#o-ring-corona)"
-                strokeWidth="44"
+                strokeWidth="52"
                 strokeLinecap="round"
                 filter="url(#o-blur-wide)"
-                initial={{ opacity: 0, scale: 0.94 }}
-                animate={{ opacity: 0.85, scale: 1 }}
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 0.78, scale: 1 }}
                 transition={{
-                  duration: 0.85,
-                  delay: 1.15,
+                  duration: 0.75,
+                  delay: 1.82,
                   ease: EASE_DAWN_SWEEP,
                 }}
                 style={{ transformOrigin: '300px 300px' }}
               />
 
-              {/* Layer 2: Rich Sculptural Blue Body */}
+              {/* Layer 2: Electric Blue Inner Glow */}
               <motion.circle
                 cx="300"
                 cy="300"
                 r="220"
                 fill="none"
                 stroke="url(#o-ring-body)"
-                strokeWidth="18"
+                strokeWidth="28"
                 strokeLinecap="round"
                 filter="url(#o-blur-mid)"
-                initial={{ opacity: 0, scale: 0.94 }}
-                animate={{ opacity: 0.95, scale: 1 }}
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 0.92, scale: 1 }}
                 transition={{
-                  duration: 0.85,
-                  delay: 1.1,
+                  duration: 0.7,
+                  delay: 1.86,
                   ease: EASE_DAWN_SWEEP,
                 }}
                 style={{ transformOrigin: '300px 300px' }}
               />
 
-              {/* Layer 3: Razor-Sharp Luminous Eclipse Rim */}
+              {/* Layer 3: Crisp Bold Solid White-Ice "O" Core Ring */}
               <motion.circle
                 cx="300"
                 cy="300"
                 r="220"
                 fill="none"
                 stroke="url(#o-ring-core)"
-                strokeWidth="4.5"
+                strokeWidth="15"
                 strokeLinecap="round"
-                filter="url(#o-blur-tight)"
-                initial={{ opacity: 0, scale: 0.94 }}
-                animate={{ opacity: 1, scale: 1 }}
+                initial={{ opacity: 0, scale: 0.97 }}
+                animate={{ opacity: 0.96, scale: 1 }}
                 transition={{
-                  duration: 0.85,
-                  delay: 1.05,
+                  duration: 0.65,
+                  delay: 1.92,
                   ease: EASE_DAWN_SWEEP,
                 }}
                 style={{ transformOrigin: '300px 300px' }}
               />
 
-              {/* Layer 4: Orbiting White-Cyan Dawn Crescent Highlight */}
+              {/* Layer 4: Subtle Orbiting Dawn Sheen */}
               <g
                 className="animate-o-ring-orbit"
                 style={{ transformOrigin: '300px 300px' }}
@@ -228,26 +227,26 @@ export function Main({ screenshotSrc }: MainProps) {
                   r="220"
                   fill="none"
                   stroke="url(#o-ring-flare)"
-                  strokeWidth="8"
+                  strokeWidth="10"
                   strokeLinecap="round"
-                  strokeDasharray="240 1200"
+                  strokeDasharray="220 1200"
                   filter="url(#o-blur-tight)"
                   initial={{ opacity: 0 }}
-                  animate={{ opacity: 0.95 }}
-                  transition={{ duration: 0.8, delay: 1.5 }}
+                  animate={{ opacity: 0.85 }}
+                  transition={{ duration: 0.8, delay: 2.3 }}
                 />
               </g>
             </svg>
 
             {/* Dark Eclipse Inner Core for crisp text contrast */}
-            <div className="pointer-events-none absolute h-[62%] w-[62%] rounded-full bg-[radial-gradient(circle,rgba(6,8,15,0.9)_0%,rgba(6,8,15,0.6)_65%,transparent_100%)]" />
+            <div className="pointer-events-none absolute h-[62%] w-[62%] rounded-full bg-[radial-gradient(circle,rgba(6,8,15,0.92)_0%,rgba(6,8,15,0.65)_65%,transparent_100%)]" />
           </motion.div>
 
           {/* Cursor-following blue specular spotlight */}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            transition={{ duration: 0.8, delay: 1.35 }}
+            transition={{ duration: 0.8, delay: 2.1 }}
             className="hero-cursor-sheen absolute inset-0"
           />
 
@@ -261,7 +260,7 @@ export function Main({ screenshotSrc }: MainProps) {
           <motion.h1
             initial={{ opacity: 0, y: 14, filter: 'blur(8px)' }}
             animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-            transition={{ duration: 0.7, delay: 1.25, ease: EASE_OUT_EXPO }}
+            transition={{ duration: 0.7, delay: 2.05, ease: EASE_OUT_EXPO }}
             className="text-5xl font-semibold tracking-[-0.035em] text-white sm:text-6xl lg:text-[72px] lg:leading-[1.06]"
           >
             Kirim file instan
@@ -272,7 +271,7 @@ export function Main({ screenshotSrc }: MainProps) {
           <motion.p
             initial={{ opacity: 0, y: 12, filter: 'blur(6px)' }}
             animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-            transition={{ duration: 0.65, delay: 1.4, ease: EASE_OUT_EXPO }}
+            transition={{ duration: 0.65, delay: 2.18, ease: EASE_OUT_EXPO }}
             className="mx-auto mt-5 max-w-lg text-base leading-relaxed text-[#b2bfd4] sm:text-[17px]"
           >
             Transfer dan bagikan file antar perangkat dalam hitungan detik.
@@ -282,7 +281,7 @@ export function Main({ screenshotSrc }: MainProps) {
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.55, delay: 1.52, ease: EASE_OUT_EXPO }}
+            transition={{ duration: 0.55, delay: 2.3, ease: EASE_OUT_EXPO }}
             className="mt-12 sm:mt-16"
           >
             <motion.a
@@ -299,7 +298,7 @@ export function Main({ screenshotSrc }: MainProps) {
           <motion.p
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 1.62, ease: EASE_OUT_EXPO }}
+            transition={{ duration: 0.5, delay: 2.4, ease: EASE_OUT_EXPO }}
             className="mt-4 font-mono text-[11px] text-[#76859e]"
           >
             v1.0.0 &nbsp;•&nbsp; Windows, Linux &amp; Android
