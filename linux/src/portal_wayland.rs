@@ -32,15 +32,17 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use crate::portal_gl::{cairo_surface_to_rgba, GlFrameParams, PortalGlRenderer};
 use crate::portal_render::{
-    build_file_card_surface, render_capsule_surface, render_to_argb_buffer, GenieCardSpec,
-    PortalAnim, PortalVisualState,
+    build_file_card_surface, perimeter_pill_width, render_capsule_surface, render_to_argb_buffer,
+    GenieCardSpec, PortalAnim, PortalVisualState,
 };
 use crate::sender;
-use crate::state::{AppEngine, UiEvent, UiSnapshot};
+use crate::state::{ActiveTransferView, AppEngine, UiEvent, UiSnapshot};
 
 const SENSOR_W: i32 = 1200;
 const SENSOR_H: i32 = 8;
 const PORTAL_H: i32 = 520;
+const AUTO_MINIMIZE_DELAY: Duration = Duration::from_millis(3500);
+const SMALL_OUTGOING_BYTES: u64 = 8 * 1024 * 1024;
 
 pub enum PortalCommand {
     UpdateSnapshot(UiSnapshot),
@@ -148,6 +150,21 @@ struct WaylandPortalApp {
     drop_grace_until: Option<Instant>,
     dome_exhaling_only: bool,
     seen_initial_snapshot: bool,
+
+    // v12 Celestial Perimeter Pill state
+    active_transfer_key: Option<String>,
+    transfer_minimized: bool,
+    transfer_auto_min_deadline: Option<Instant>,
+    pointer_over_card: bool,
+    pointer_over_pill: bool,
+    card_drag_start_y: Option<f64>,
+}
+
+fn should_suppress_small_outgoing(tr: &ActiveTransferView) -> bool {
+    tr.direction == "Sending"
+        && tr.total_bytes > 0
+        && tr.total_bytes <= SMALL_OUTGOING_BYTES
+        && tr.batch_total.unwrap_or(1) <= 1
 }
 
 impl WaylandPortalApp {
@@ -238,17 +255,46 @@ impl WaylandPortalApp {
                 );
             }
             if let Some(ref tr) = snap.active_transfer {
-                return (
-                    PortalVisualState::TransferCapsule {
-                        direction: tr.direction.to_string(),
-                        filename: tr.filename.clone(),
-                        peer_name: tr.peer_name.clone(),
-                        pct: self.display_pct.round().clamp(0.0, 100.0) as u8,
-                        dark,
-                    },
-                    true,
-                    KeyboardInteractivity::None,
-                );
+                if !should_suppress_small_outgoing(tr) {
+                    let pct = self.display_pct.round().clamp(0.0, 100.0) as u8;
+                    let is_outgoing = tr.direction == "Sending";
+                    if self.transfer_minimized {
+                        let label = match (tr.batch_index, tr.batch_total) {
+                            (Some(idx), Some(tot)) if tot > 1 => format!("{idx}/{tot} · {pct}%"),
+                            _ => format!("{pct}%"),
+                        };
+                        return (
+                            PortalVisualState::PerimeterPill {
+                                is_outgoing,
+                                is_image: tr.is_image,
+                                label,
+                                pct,
+                                hovered: self.pointer_over_pill,
+                                dark,
+                            },
+                            true,
+                            KeyboardInteractivity::None,
+                        );
+                    }
+                    let batch_label = match (tr.batch_index, tr.batch_total) {
+                        (Some(idx), Some(tot)) if tot > 1 => Some(format!("{idx}/{tot}")),
+                        _ => None,
+                    };
+                    return (
+                        PortalVisualState::TransferCapsule {
+                            direction: tr.direction.to_string(),
+                            filename: tr.filename.clone(),
+                            peer_name: tr.peer_name.clone(),
+                            batch_label,
+                            pct,
+                            can_cancel: is_outgoing,
+                            hovered: self.pointer_over_card,
+                            dark,
+                        },
+                        true,
+                        KeyboardInteractivity::None,
+                    );
+                }
             }
         }
 
@@ -425,11 +471,39 @@ impl WaylandPortalApp {
             .as_ref()
             .and_then(|s| s.pending_pair.as_ref())
             .is_some();
-        let transfer_pct = self
+        let active_transfer_ref = self
             .last_snap
             .as_ref()
             .and_then(|s| s.active_transfer.as_ref())
-            .map(|t| t.pct as f64);
+            .filter(|tr| !should_suppress_small_outgoing(tr));
+        let transfer_pct = active_transfer_ref.map(|t| t.pct as f64);
+
+        // 3.5s Auto-Minimize during active long transfer (pauses while hovering or dragging)
+        if active_transfer_ref.is_some()
+            && !self.transfer_minimized
+            && self.gl_card.is_none()
+            && self.outgoing_toast.is_none()
+            && !has_pair
+        {
+            if self.pointer_over_card || self.card_drag_start_y.is_some() {
+                self.transfer_auto_min_deadline = Some(Instant::now() + AUTO_MINIMIZE_DELAY);
+            } else if let Some(deadline) = self.transfer_auto_min_deadline {
+                if Instant::now() >= deadline {
+                    self.transfer_minimized = true;
+                    self.transfer_auto_min_deadline = None;
+                    self.pointer_over_card = false;
+                    self.needs_redraw = true;
+                }
+            } else {
+                self.transfer_auto_min_deadline = Some(Instant::now() + AUTO_MINIMIZE_DELAY);
+            }
+        }
+
+        let is_minimized_pill = active_transfer_ref.is_some()
+            && self.transfer_minimized
+            && !has_pair
+            && self.outgoing_toast.is_none()
+            && self.gl_card.is_none();
 
         let has_active_state = self.drag_active
             || self.manual_open
@@ -462,6 +536,7 @@ impl WaylandPortalApp {
         let target_intensity = if (has_active_state || self.drop_grace_until.is_some())
             && !self.dome_exhaling_only
             && !swallow_collapsing
+            && !is_minimized_pill
         {
             1.0
         } else {
@@ -574,14 +649,18 @@ impl WaylandPortalApp {
             let box_w = 1200.min(w);
             let box_x = (w - box_w) / 2;
             region.add(box_x, 0, box_w, 220.min(h));
+        } else if let PortalVisualState::PerimeterPill { ref label, .. } = self.visual {
+            let pill_w = (perimeter_pill_width(label).ceil() as i32 + 12).min(w);
+            let pill_x = (w - pill_w) / 2;
+            region.add(pill_x, 4, pill_w, 38.min(h));
         } else if !self.capsule_hidden
             && self.gl_card.is_none()
             && self.swallowing_capsule.is_none()
             && !self.dome_exhaling_only
         {
-            let box_w = 400.min(w);
+            let box_w = 376.min(w);
             let box_x = (w - box_w) / 2;
-            region.add(box_x, 74, box_w, 108.min(h));
+            region.add(box_x, 76, box_w, 94.min(h));
         }
         self.surface.set_input_region(Some(&region));
         region.destroy();
@@ -613,6 +692,7 @@ impl WaylandPortalApp {
                 let is_animated_cap = matches!(
                     self.visual,
                     PortalVisualState::TransferCapsule { .. }
+                        | PortalVisualState::PerimeterPill { .. }
                         | PortalVisualState::OutgoingComplete { .. }
                         | PortalVisualState::IncomingComplete { .. }
                         | PortalVisualState::DragPortal { .. }
@@ -752,6 +832,29 @@ impl WaylandPortalApp {
                         Some((first.filename.clone(), first.peer_name.clone(), None));
                 }
             }
+        }
+        if let Some(ref tr) = snap.active_transfer {
+            if self.active_transfer_key.as_deref() != Some(&tr.transfer_key) {
+                self.active_transfer_key = Some(tr.transfer_key.clone());
+                self.transfer_minimized = false;
+                self.pointer_over_card = false;
+                self.pointer_over_pill = false;
+                self.card_drag_start_y = None;
+                self.transfer_auto_min_deadline = if should_suppress_small_outgoing(tr) {
+                    None
+                } else {
+                    Some(Instant::now() + AUTO_MINIMIZE_DELAY)
+                };
+            }
+            self.needs_redraw = true;
+        } else if self.active_transfer_key.is_some() {
+            self.active_transfer_key = None;
+            self.transfer_minimized = false;
+            self.transfer_auto_min_deadline = None;
+            self.pointer_over_card = false;
+            self.pointer_over_pill = false;
+            self.card_drag_start_y = None;
+            self.needs_redraw = true;
         }
         self.last_snap = Some(snap);
         if !matches!(self.visual, PortalVisualState::IdleSensor) {
@@ -898,6 +1001,12 @@ pub fn spawn_wayland_portal(
         drop_grace_until: None,
         dome_exhaling_only: false,
         seen_initial_snapshot: false,
+        active_transfer_key: None,
+        transfer_minimized: false,
+        transfer_auto_min_deadline: None,
+        pointer_over_card: false,
+        pointer_over_pill: false,
+        card_drag_start_y: None,
     };
 
     std::thread::Builder::new()
@@ -1173,6 +1282,45 @@ impl Dispatch<WlPointer, ()> for WaylandPortalApp {
                     state.target_pointer_x =
                         (surface_x / state.current_w as f64).clamp(0.15, 0.85);
                 }
+                match state.visual {
+                    PortalVisualState::PerimeterPill { .. } => {
+                        if !state.pointer_over_pill {
+                            state.pointer_over_pill = true;
+                            state.needs_redraw = true;
+                        }
+                    }
+                    PortalVisualState::TransferCapsule { .. } => {
+                        if !state.pointer_over_card {
+                            state.pointer_over_card = true;
+                            state.needs_redraw = true;
+                        }
+                        if let Some(y0) = state.card_drag_start_y {
+                            if y0 - surface_y >= 24.0 {
+                                state.transfer_minimized = true;
+                                state.transfer_auto_min_deadline = None;
+                                state.card_drag_start_y = None;
+                                state.pointer_over_card = false;
+                                state.needs_redraw = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            wl_pointer::Event::Leave { .. } => {
+                if state.pointer_over_card || state.pointer_over_pill {
+                    state.pointer_over_card = false;
+                    state.pointer_over_pill = false;
+                    state.needs_redraw = true;
+                }
+                state.card_drag_start_y = None;
+            }
+            wl_pointer::Event::Button {
+                state: wayland_client::WEnum::Value(ButtonState::Released),
+                button: 272,
+                ..
+            } => {
+                state.card_drag_start_y = None;
             }
             wl_pointer::Event::Button {
                 state: wayland_client::WEnum::Value(ButtonState::Pressed),
@@ -1184,6 +1332,40 @@ impl Dispatch<WlPointer, ()> for WaylandPortalApp {
                     state.needs_redraw = true;
                 } else if button == 272 {
                     match &state.visual {
+                        PortalVisualState::PerimeterPill { .. } => {
+                            state.transfer_minimized = false;
+                            state.pointer_over_pill = false;
+                            state.transfer_auto_min_deadline =
+                                Some(Instant::now() + AUTO_MINIMIZE_DELAY);
+                            state.needs_redraw = true;
+                        }
+                        PortalVisualState::TransferCapsule { can_cancel, .. } => {
+                            let can_cancel = *can_cancel;
+                            let cap_x = (state.current_w as f64 - 356.0) * 0.5;
+                            let cap_y = 86.0;
+                            let (px, py) = state.pointer_xy;
+                            let cancel_cx = cap_x + 356.0 - 22.0;
+                            let min_cx =
+                                cap_x + 356.0 - if can_cancel { 48.0 } else { 22.0 };
+                            let btn_cy = cap_y + 22.0;
+                            let dist_cancel =
+                                ((px - cancel_cx).powi(2) + (py - btn_cy).powi(2)).sqrt();
+                            let dist_min = ((px - min_cx).powi(2) + (py - btn_cy).powi(2)).sqrt();
+
+                            if can_cancel && dist_cancel <= 15.0 {
+                                let eng = state.engine.clone();
+                                state.rt.spawn(async move {
+                                    eng.cancel_active_outgoing().await;
+                                });
+                            } else if dist_min <= 15.0 {
+                                state.transfer_minimized = true;
+                                state.transfer_auto_min_deadline = None;
+                                state.pointer_over_card = false;
+                                state.needs_redraw = true;
+                            } else {
+                                state.card_drag_start_y = Some(py);
+                            }
+                        }
                         PortalVisualState::IncomingComplete { .. } => {
                             if let Some((_, _, Some(saved), _)) = state.incoming_toast.take() {
                                 sender::open_path_detached(std::path::Path::new(&saved));

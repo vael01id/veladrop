@@ -35,10 +35,15 @@ pub struct EnrichedDevice {
 
 #[derive(Debug, Clone)]
 pub struct ActiveTransferView {
+    pub transfer_key: String,
     pub direction: &'static str,
     pub peer_name: String,
     pub filename: String,
     pub pct: u8,
+    pub total_bytes: u64,
+    pub batch_index: Option<usize>,
+    pub batch_total: Option<usize>,
+    pub is_image: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -736,10 +741,19 @@ impl AppEngine {
         };
         let mut inner = self.inner.write().await;
         inner.active_transfer = Some(ActiveTransferView {
+            transfer_key: payload.batch_id,
             direction: "Receiving",
             peer_name: name,
             filename: format!("{} files", payload.total_files),
             pct: 0,
+            total_bytes: payload.total_bytes,
+            batch_index: Some(1),
+            batch_total: if payload.total_files > 1 {
+                Some(payload.total_files)
+            } else {
+                None
+            },
+            is_image: false,
         });
         drop(inner);
         self.emit_snapshot().await;
@@ -750,20 +764,30 @@ impl AppEngine {
         self.emit_snapshot().await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn on_upload_start(
         &self,
-        _transfer_id: &str,
+        transfer_id: &str,
         from_id: &str,
         filename: &str,
-        _total_bytes: u64,
+        total_bytes: u64,
         _via: TransferVia,
+        batch_id: Option<&str>,
+        batch_index: Option<usize>,
+        batch_total: Option<usize>,
+        is_image: bool,
     ) {
         let peer_name = self.peer_name(from_id).await;
         self.inner.write().await.active_transfer = Some(ActiveTransferView {
+            transfer_key: batch_id.unwrap_or(transfer_id).to_string(),
             direction: "Receiving",
             peer_name,
             filename: filename.to_string(),
             pct: 0,
+            total_bytes,
+            batch_index,
+            batch_total,
+            is_image,
         });
         self.emit_snapshot().await;
     }
@@ -1008,13 +1032,17 @@ impl AppEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_outgoing_progress(
         &self,
-        _transfer_id: &str,
+        transfer_key: &str,
         peer_name: &str,
         filename: &str,
         sent: u64,
         total: u64,
+        batch_index: Option<usize>,
+        batch_total: Option<usize>,
+        is_image: bool,
     ) {
         let pct = if total > 0 {
             ((sent as f64 / total as f64) * 100.0).min(99.0) as u8
@@ -1022,10 +1050,15 @@ impl AppEngine {
             10
         };
         self.inner.write().await.active_transfer = Some(ActiveTransferView {
+            transfer_key: transfer_key.to_string(),
             direction: "Sending",
             peer_name: peer_name.to_string(),
             filename: filename.to_string(),
             pct,
+            total_bytes: total,
+            batch_index,
+            batch_total,
+            is_image,
         });
         self.emit_snapshot().await;
     }

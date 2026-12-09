@@ -13,7 +13,18 @@ pub enum PortalVisualState {
         direction: String,
         filename: String,
         peer_name: String,
+        batch_label: Option<String>,
         pct: u8,
+        can_cancel: bool,
+        hovered: bool,
+        dark: bool,
+    },
+    PerimeterPill {
+        is_outgoing: bool,
+        is_image: bool,
+        label: String,
+        pct: u8,
+        hovered: bool,
         dark: bool,
     },
     IncomingComplete {
@@ -809,6 +820,134 @@ fn draw_scurve_genie_surface(
     }
 }
 
+pub fn perimeter_pill_width(label: &str) -> f64 {
+    if label.contains('/') {
+        (72.0 + label.len() as f64 * 5.2).clamp(96.0, 124.0)
+    } else {
+        84.0
+    }
+}
+
+pub fn compute_stadium_perimeter_point(w: f64, h: f64, inset: f64, frac: f64) -> (f64, f64) {
+    let rx = (h * 0.5 - inset).max(1.0);
+    let x_l = inset + rx;
+    let x_r = x_l.max(w - inset - rx);
+    let y_t = inset;
+    let y_b = h - inset;
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+
+    let s_top_half = (x_r - cx).max(0.0);
+    let s_full = (x_r - x_l).max(0.0);
+    let s_arc = PI * rx;
+    let total_len = (2.0 * s_full + 2.0 * s_arc).max(1.0);
+    let dist = frac.clamp(0.0, 1.0) * total_len;
+
+    if dist <= s_top_half {
+        (cx + dist, y_t)
+    } else if dist <= s_top_half + s_arc {
+        let a = -PI * 0.5 + (dist - s_top_half) / rx;
+        (x_r + rx * a.cos(), cy + rx * a.sin())
+    } else if dist <= s_top_half + s_arc + s_full {
+        (x_r - (dist - s_top_half - s_arc), y_b)
+    } else if dist <= s_top_half + 2.0 * s_arc + s_full {
+        let a = PI * 0.5 + (dist - s_top_half - s_arc - s_full) / rx;
+        (x_l + rx * a.cos(), cy + rx * a.sin())
+    } else {
+        (x_l + (dist - s_top_half - 2.0 * s_arc - s_full), y_t)
+    }
+}
+
+fn trace_stadium_arc(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, inset: f64, frac: f64) {
+    let rx = (h * 0.5 - inset).max(1.0);
+    let x_l = x + inset + rx;
+    let x_r = x_l.max(x + w - inset - rx);
+    let y_t = y + inset;
+    let y_b = y + h - inset;
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+
+    let s_top_half = (x_r - cx).max(0.0);
+    let s_full = (x_r - x_l).max(0.0);
+    let s_arc = PI * rx;
+    let total_len = (2.0 * s_full + 2.0 * s_arc).max(1.0);
+    let mut rem = frac.clamp(0.0, 1.0) * total_len;
+
+    cr.new_path();
+    cr.move_to(cx, y_t);
+
+    if rem <= s_top_half {
+        cr.line_to(cx + rem, y_t);
+        return;
+    }
+    cr.line_to(x_r, y_t);
+    rem -= s_top_half;
+
+    if rem <= s_arc {
+        let end_a = -PI * 0.5 + rem / rx;
+        cr.arc(x_r, cy, rx, -PI * 0.5, end_a);
+        return;
+    }
+    cr.arc(x_r, cy, rx, -PI * 0.5, PI * 0.5);
+    rem -= s_arc;
+
+    if rem <= s_full {
+        cr.line_to(x_r - rem, y_b);
+        return;
+    }
+    cr.line_to(x_l, y_b);
+    rem -= s_full;
+
+    if rem <= s_arc {
+        let end_a = PI * 0.5 + rem / rx;
+        cr.arc(x_l, cy, rx, PI * 0.5, end_a);
+        return;
+    }
+    cr.arc(x_l, cy, rx, PI * 0.5, 1.5 * PI);
+    rem -= s_arc;
+
+    let seg5 = rem.min(s_top_half);
+    cr.line_to(x_l + seg5, y_t);
+}
+
+fn draw_micro_circle_btn(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    is_cancel: bool,
+    dark: bool,
+    hovered: bool,
+) {
+    let r = 10.5;
+    cr.arc(cx, cy, r, 0.0, 2.0 * PI);
+    if dark {
+        cr.set_source_rgba(1.0, 1.0, 1.0, if hovered { 0.14 } else { 0.08 });
+    } else {
+        cr.set_source_rgba(0.06, 0.09, 0.15, if hovered { 0.12 } else { 0.07 });
+    }
+    let _ = cr.fill();
+
+    if dark {
+        cr.set_source_rgba(0.95, 0.97, 1.0, 0.88);
+    } else {
+        cr.set_source_rgba(0.06, 0.09, 0.15, 0.82);
+    }
+    cr.set_line_width(1.65);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    if is_cancel {
+        cr.move_to(cx - 3.3, cy - 3.3);
+        cr.line_to(cx + 3.3, cy + 3.3);
+        cr.move_to(cx + 3.3, cy - 3.3);
+        cr.line_to(cx - 3.3, cy + 3.3);
+    } else {
+        cr.move_to(cx - 3.8, cy + 1.6);
+        cr.line_to(cx, cy - 2.2);
+        cr.line_to(cx + 3.8, cy + 1.6);
+    }
+    let _ = cr.stroke();
+}
+
 fn draw_capsule_contents(
     cr: &cairo::Context,
     cap_x: f64,
@@ -873,7 +1012,10 @@ fn draw_capsule_contents(
             direction,
             filename,
             peer_name,
+            batch_label,
             pct,
+            can_cancel,
+            hovered,
             dark,
         } => {
             draw_island_shell(cr, cap_x, cap_y, cap_w, cap_h, 22.0, *dark, false, anim.time);
@@ -890,7 +1032,7 @@ fn draw_capsule_contents(
                 (0.36, 0.42, 0.51)
             };
 
-            let title = ellipsize(filename, 28);
+            let title = ellipsize(filename, 22);
             draw_text(
                 cr,
                 cap_x + 58.0,
@@ -903,7 +1045,11 @@ fn draw_capsule_contents(
                 tb,
                 1.0,
             );
-            let sub = ellipsize(&format!("{direction} · {peer_name} · {pct}%"), 36);
+            let dir_str = match batch_label {
+                Some(b) => format!("{direction} {b}"),
+                None => direction.clone(),
+            };
+            let sub = ellipsize(&format!("{dir_str} · {peer_name} · {pct}%"), 32);
             draw_text(
                 cr,
                 cap_x + 58.0,
@@ -916,6 +1062,13 @@ fn draw_capsule_contents(
                 mb,
                 0.95,
             );
+
+            // Top-right Minimize & Cancel micro-buttons
+            let min_cx = cap_x + cap_w - if *can_cancel { 48.0 } else { 22.0 };
+            draw_micro_circle_btn(cr, min_cx, cap_y + 22.0, false, *dark, *hovered);
+            if *can_cancel {
+                draw_micro_circle_btn(cr, cap_x + cap_w - 22.0, cap_y + 22.0, true, *dark, *hovered);
+            }
 
             let bar_x = cap_x + 58.0;
             let bar_y = cap_y + 54.0;
@@ -955,6 +1108,109 @@ fn draw_capsule_contents(
             cr.arc(bar_x + fill_w, bar_y + 2.0, 3.2, 0.0, 2.0 * PI);
             cr.set_source_rgba(0.88, 0.97, 1.0, 0.92);
             let _ = cr.fill();
+        }
+        PortalVisualState::PerimeterPill {
+            is_outgoing,
+            is_image,
+            label,
+            pct,
+            hovered,
+            dark: _,
+        } => {
+            let rad = cap_h * 0.5;
+            // Soft drop shadow + optional hover halo
+            rounded_rect(cr, cap_x, cap_y + 3.0, cap_w, cap_h, rad);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.45);
+            let _ = cr.fill();
+
+            if *hovered {
+                rounded_rect(cr, cap_x - 2.0, cap_y - 2.0, cap_w + 4.0, cap_h + 4.0, rad + 2.0);
+                cr.set_source_rgba(0.73, 0.90, 0.99, 0.22);
+                let _ = cr.fill();
+            }
+
+            // Obsidian glass capsule body
+            rounded_rect(cr, cap_x, cap_y, cap_w, cap_h, rad);
+            cr.set_source_rgba(10.0 / 255.0, 15.0 / 255.0, 26.0 / 255.0, 0.94);
+            let _ = cr.fill();
+
+            // Full perimeter track
+            trace_stadium_arc(cr, cap_x, cap_y, cap_w, cap_h, 1.25, 1.0);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+            cr.set_line_width(1.9);
+            let _ = cr.stroke();
+
+            // Clockwise luminous progress arc starting from 12 o'clock
+            let frac = (*pct).clamp(2, 100) as f64 / 100.0;
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_join(cairo::LineJoin::Round);
+
+            trace_stadium_arc(cr, cap_x, cap_y, cap_w, cap_h, 1.25, frac);
+            cr.set_source_rgba(0.73, 0.90, 0.99, 0.36);
+            cr.set_line_width(4.2);
+            let _ = cr.stroke();
+
+            trace_stadium_arc(cr, cap_x, cap_y, cap_w, cap_h, 1.25, frac);
+            let grad = cairo::LinearGradient::new(cap_x, cap_y, cap_x + cap_w, cap_y + cap_h);
+            grad.add_color_stop_rgba(0.0, 0.73, 0.90, 0.99, 0.95);
+            grad.add_color_stop_rgba(0.5, 0.49, 0.83, 0.99, 0.98);
+            grad.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 1.0);
+            let _ = cr.set_source(&grad);
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
+
+            // Glowing white comet tip
+            let (rel_x, rel_y) = compute_stadium_perimeter_point(cap_w, cap_h, 1.25, frac);
+            let tip_x = cap_x + rel_x;
+            let tip_y = cap_y + rel_y;
+            cr.arc(tip_x, tip_y, 4.2, 0.0, 2.0 * PI);
+            cr.set_source_rgba(0.73, 0.90, 0.99, 0.36);
+            let _ = cr.fill();
+            cr.arc(tip_x, tip_y, 1.85, 0.0, 2.0 * PI);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+            let _ = cr.fill();
+
+            // Left circular icon badge
+            let badge_cx = cap_x + 13.0;
+            let badge_cy = cap_y + cap_h * 0.5;
+            cr.arc(badge_cx, badge_cy, 8.0, 0.0, 2.0 * PI);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
+            let _ = cr.fill();
+
+            cr.set_source_rgba(0.96, 0.97, 1.0, 0.95);
+            cr.set_line_width(1.55);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_join(cairo::LineJoin::Round);
+            if *is_outgoing {
+                cr.move_to(badge_cx, badge_cy + 3.2);
+                cr.line_to(badge_cx, badge_cy - 3.2);
+                cr.move_to(badge_cx - 2.8, badge_cy - 0.5);
+                cr.line_to(badge_cx, badge_cy - 3.2);
+                cr.line_to(badge_cx + 2.8, badge_cy - 0.5);
+                let _ = cr.stroke();
+            } else if *is_image {
+                rounded_rect(cr, badge_cx - 3.6, badge_cy - 3.2, 7.2, 6.4, 1.2);
+                let _ = cr.stroke();
+                cr.arc(badge_cx - 1.3, badge_cy - 1.0, 0.8, 0.0, 2.0 * PI);
+                let _ = cr.fill();
+            } else {
+                rounded_rect(cr, badge_cx - 2.8, badge_cy - 3.4, 5.6, 6.8, 1.0);
+                let _ = cr.stroke();
+            }
+
+            // Percentage / batch label
+            draw_text(
+                cr,
+                cap_x + 25.5,
+                cap_y + 17.0,
+                label,
+                11.2,
+                true,
+                0.96,
+                0.97,
+                1.0,
+                0.98,
+            );
         }
         PortalVisualState::IncomingComplete {
             filename,
@@ -1130,15 +1386,17 @@ pub fn render_capsule_surface(
     state: &PortalVisualState,
     anim: &PortalAnim,
 ) -> Option<(cairo::ImageSurface, f64, f64, f64, f64)> {
-    let (cap_w, cap_h, cap_y, radius): (f64, f64, f64, f64) = match state {
-        PortalVisualState::DragPortal { .. } => (340.0, 72.0, 86.0, 24.0),
-        PortalVisualState::TransferCapsule { .. } => (356.0, 72.0, 86.0, 22.0),
-        PortalVisualState::IncomingComplete { .. } => (350.0, 68.0, 86.0, 22.0),
-        PortalVisualState::OutgoingComplete { .. } => (340.0, 64.0, 86.0, 24.0),
-        PortalVisualState::PairCard { .. } => (350.0, 76.0, 86.0, 22.0),
+    let (cap_w, cap_h, cap_y, radius, pad): (f64, f64, f64, f64, f64) = match state {
+        PortalVisualState::DragPortal { .. } => (340.0, 72.0, 86.0, 24.0, 8.0),
+        PortalVisualState::TransferCapsule { .. } => (356.0, 72.0, 86.0, 22.0, 8.0),
+        PortalVisualState::PerimeterPill { label, .. } => {
+            (perimeter_pill_width(label), 26.0, 10.0, 13.0, 12.0)
+        }
+        PortalVisualState::IncomingComplete { .. } => (350.0, 68.0, 86.0, 22.0, 8.0),
+        PortalVisualState::OutgoingComplete { .. } => (340.0, 64.0, 86.0, 24.0, 8.0),
+        PortalVisualState::PairCard { .. } => (350.0, 76.0, 86.0, 22.0, 8.0),
         PortalVisualState::IdleSensor => return None,
     };
-    let pad = 8.0;
     let sw = (cap_w + pad * 2.0).ceil() as i32;
     let sh = (cap_h + pad * 2.0).ceil() as i32;
     let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, sw, sh).ok()?;
@@ -1195,29 +1453,32 @@ pub fn render_portal_cairo(
     let dark = match state {
         PortalVisualState::DragPortal { dark, .. }
         | PortalVisualState::TransferCapsule { dark, .. }
+        | PortalVisualState::PerimeterPill { dark, .. }
         | PortalVisualState::IncomingComplete { dark, .. }
         | PortalVisualState::OutgoingComplete { dark, .. }
         | PortalVisualState::PairCard { dark, .. } => *dark,
         PortalVisualState::IdleSensor => genie_card.map(|g| g.dark).unwrap_or(true),
     };
 
-    // 1. Aurora volumetric dome + canopy + dual silk rim glint sweep
-    draw_aurora_dome(
-        cr,
-        armed,
-        dark,
-        anim,
-        open_e,
-        ingest_prog,
-        ingest_env,
-        ingest_bloom,
-        focus_x,
-        arch_w,
-        arch_peak_y,
-    );
+    if !matches!(state, PortalVisualState::PerimeterPill { .. }) {
+        // 1. Aurora volumetric dome + canopy + dual silk rim glint sweep
+        draw_aurora_dome(
+            cr,
+            armed,
+            dark,
+            anim,
+            open_e,
+            ingest_prog,
+            ingest_env,
+            ingest_bloom,
+            focus_x,
+            arch_w,
+            arch_peak_y,
+        );
 
-    // 2. 36 rising micro-stardust motes
-    draw_stardust_motes(cr, height, anim, open_e, ingest_bloom, focus_x, arch_peak_y);
+        // 2. 36 rising micro-stardust motes
+        draw_stardust_motes(cr, height, anim, open_e, ingest_bloom, focus_x, arch_peak_y);
+    }
 
     // 3. Flying Genie File Card (96-slice Moonstone Pearl S-curve suction up into the arch lip)
     if let Some(card) = genie_card {
@@ -1251,6 +1512,9 @@ pub fn render_portal_cairo(
         let (cap_w, cap_h, cap_y): (f64, f64, f64) = match state {
             PortalVisualState::DragPortal { .. } => (340.0, 72.0, 72.0),
             PortalVisualState::TransferCapsule { .. } => (356.0, 72.0, 70.0),
+            PortalVisualState::PerimeterPill { label, .. } => {
+                (perimeter_pill_width(label), 26.0, 10.0)
+            }
             PortalVisualState::IncomingComplete { .. } => (350.0, 68.0, 70.0),
             PortalVisualState::OutgoingComplete { .. } => (340.0, 64.0, 70.0),
             PortalVisualState::PairCard { .. } => (350.0, 76.0, 70.0),
@@ -1357,8 +1621,8 @@ pub fn render_to_argb_buffer(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_file_card_surface, render_to_argb_buffer, GenieCardSpec, PortalAnim,
-        PortalVisualState,
+        build_file_card_surface, compute_stadium_perimeter_point, render_capsule_surface,
+        render_to_argb_buffer, GenieCardSpec, PortalAnim, PortalVisualState,
     };
 
     #[test]
@@ -1374,7 +1638,18 @@ mod tests {
                 direction: "Sending".into(),
                 filename: "demo.zip".into(),
                 peer_name: "Vivo V2322".into(),
+                batch_label: Some("2/3".into()),
                 pct: 64,
+                can_cancel: true,
+                hovered: false,
+                dark: true,
+            },
+            PortalVisualState::PerimeterPill {
+                is_outgoing: false,
+                is_image: true,
+                label: "2/3 · 64%".into(),
+                pct: 64,
+                hovered: true,
                 dark: true,
             },
             PortalVisualState::OutgoingComplete {
@@ -1448,5 +1723,36 @@ mod tests {
                 assert_eq!(buf_uncached.len(), 1200 * 300 * 4);
             }
         }
+    }
+
+    #[test]
+    fn perimeter_point_walks_clockwise_from_top_center() {
+        let w = 96.0;
+        let h = 26.0;
+        let (x0, y0) = compute_stadium_perimeter_point(w, h, 1.25, 0.0);
+        assert!((x0 - 48.0).abs() < 1e-6);
+        assert!((y0 - 1.25).abs() < 1e-6);
+
+        let (x50, y50) = compute_stadium_perimeter_point(w, h, 1.25, 0.5);
+        assert!((x50 - 48.0).abs() < 0.5);
+        assert!((y50 - (h - 1.25)).abs() < 1e-6);
+
+        let (x100, y100) = compute_stadium_perimeter_point(w, h, 1.25, 1.0);
+        assert!((x100 - 48.0).abs() < 0.5);
+        assert!((y100 - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn renders_perimeter_pill_surface() {
+        let st = PortalVisualState::PerimeterPill {
+            is_outgoing: true,
+            is_image: false,
+            label: "1/3 · 42%".into(),
+            pct: 42,
+            hovered: false,
+            dark: true,
+        };
+        let surf = render_capsule_surface(&st, &PortalAnim::default());
+        assert!(surf.is_some());
     }
 }

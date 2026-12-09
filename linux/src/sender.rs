@@ -522,8 +522,21 @@ pub async fn send_files(
         } else {
             filename.clone()
         };
+        let t_key = batch_id.as_deref().unwrap_or(&transfer_id).to_string();
+        let b_idx = if total_files > 1 { Some(idx + 1) } else { None };
+        let b_tot = if total_files > 1 { Some(total_files) } else { None };
+        let is_img = is_image_mime(&mime, &filename);
         engine
-            .set_outgoing_progress(&transfer_id, &target.name, &label, 0, total_bytes)
+            .set_outgoing_progress(
+                &t_key,
+                &target.name,
+                &label,
+                0,
+                total_bytes,
+                b_idx,
+                b_tot,
+                is_img,
+            )
             .await;
 
         let mut uploaded_ok = false;
@@ -540,7 +553,7 @@ pub async fn send_files(
             };
 
             let engine_ref = engine.clone();
-            let tid_clone = transfer_id.clone();
+            let tid_clone = t_key.clone();
             let target_name = target.name.clone();
             let label_clone = label.clone();
             let cancel_clone = cancel_rx.clone();
@@ -565,8 +578,17 @@ pub async fn send_files(
                         let tn = target_name.clone();
                         let lbl = label_clone.clone();
                         tokio::spawn(async move {
-                            eng.set_outgoing_progress(&tid, &tn, &lbl, cur_total, total_bytes)
-                                .await;
+                            eng.set_outgoing_progress(
+                                &tid,
+                                &tn,
+                                &lbl,
+                                cur_total,
+                                total_bytes,
+                                b_idx,
+                                b_tot,
+                                is_img,
+                            )
+                            .await;
                         });
                     }
                     Ok::<Bytes, std::io::Error>(bytes)

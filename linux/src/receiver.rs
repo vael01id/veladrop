@@ -543,8 +543,28 @@ async fn handle_upload(
         }
     };
 
+    let batch_idx_1 = get_header(&headers, headers::BATCH_INDEX)
+        .parse::<usize>()
+        .ok()
+        .map(|i| i + 1);
+    let batch_total = get_header(&headers, headers::BATCH_TOTAL)
+        .parse::<usize>()
+        .ok()
+        .filter(|&t| t > 1);
+    let is_img = is_image_mime(&mime, &final_name);
+
     engine
-        .on_upload_start(&transfer_id, &from_id, &final_name, total_bytes, via)
+        .on_upload_start(
+            &transfer_id,
+            &from_id,
+            &final_name,
+            total_bytes,
+            via,
+            batch_id.as_deref(),
+            batch_idx_1,
+            batch_total,
+            is_img,
+        )
         .await;
 
     let mut stream = body.into_data_stream();
