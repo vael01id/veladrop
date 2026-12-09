@@ -101,6 +101,11 @@ export function Downloads({
       ? activeOptions.filter((option) => option.id !== primaryOption.id)
       : []
 
+  const secondaryLinuxOptions =
+    activeTab.id === 'linux' && primaryOption
+      ? linuxFilteredOptions.filter((option) => option.id !== primaryOption.id)
+      : []
+
   const primaryCtaLabel =
     activeTab.id === 'windows'
       ? 'Download Installer'
@@ -447,11 +452,11 @@ export function Downloads({
                   )}
 
                   {/* Zone 2: Linux compact package rows + copyable AppImage CLI bar */}
-                  {activeTab.id === 'linux' &&
-                    linuxFilteredOptions.length > 0 && (
-                      <>
+                  {activeTab.id === 'linux' && (
+                    <>
+                      {secondaryLinuxOptions.length > 0 && (
                         <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#1a1e28]/90 divide-y divide-[#232836] backdrop-blur-md">
-                          {linuxFilteredOptions.map((option) => (
+                          {secondaryLinuxOptions.map((option) => (
                             <a
                               key={option.id}
                               href={option.downloadUrl}
@@ -479,8 +484,9 @@ export function Downloads({
                             </a>
                           ))}
                         </div>
+                      )}
 
-                        {/* Copyable AppImage CLI bar */}
+                      {/* Copyable AppImage CLI bar */}
                         <div className="flex items-center justify-between gap-3 rounded-xl border border-[#232836] bg-[#14171e]/90 px-4 py-2.5 backdrop-blur-md">
                           <div className="min-w-0 flex-1">
                             <span className="block font-mono text-[10.5px] text-[#6d778a]">
@@ -512,8 +518,8 @@ export function Downloads({
                             )}
                           </button>
                         </div>
-                      </>
-                    )}
+                    </>
+                  )}
                 </div>
               )}
             </motion.div>
