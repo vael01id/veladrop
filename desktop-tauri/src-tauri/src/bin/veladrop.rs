@@ -58,6 +58,12 @@ fn try_send_cli_action(action: &str) -> Result<CliReply, std::io::Error> {
 
 #[cfg(target_os = "linux")]
 fn main() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        // Restrict glibc malloc to 1 arena so helper threads don't reserve extra 64MB virtual arenas / heap pages.
+        libc::mallopt(-8, 1);
+    }
+
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("veladrop {VERSION}");
@@ -115,9 +121,8 @@ fn main() {
         }
     }
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(4)
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(2)
         .enable_all()
         .build()
         .expect("Failed to build Vela Tokio runtime");

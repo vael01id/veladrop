@@ -16,7 +16,7 @@ Vela moves files, folders, and clipboard content directly between your devices o
 
 ### Core Capabilities
 
-- **Celestial Drag-to-Portal** — Drag files or folders to the top edge of your screen on Windows or Android to drop them straight onto your target device.
+- **Celestial Drag-to-Portal** — Drag files or folders to the top edge of your screen on Windows, Android, or Linux (Wayland/Hyprland) to drop them straight onto your target device.
 - **Quick Beam Mini-Gallery Overlay (Android)** — Pull from the edge pill in any app to browse albums (`All`, `Photos`, `Videos`, `Camera`, `Screenshots`, etc.), scroll older media with pagination, multi-select into a single drag stack, or open the `Files` picker — even on devices whose stock gallery lacks global drag-and-drop.
 - **Two-Way Clipboard Sync** — Sync copied text and images automatically across paired devices, or push manually with a single shortcut.
 - **Flexible Pairing & Guest Sharing** — Automatic LAN discovery, BLE proximity detection, Android NFC HCE tap-to-pair, manual IP/Tailscale pairing, `Everyone (10m)` guest mode, and **Web Drop QR** so any device with a browser can send or receive without installing the app.
@@ -33,7 +33,7 @@ Built natively per platform to stay silent in the background:
 | --- | --- | --- | --- |
 | **Windows** | Rust + Tauri v2 + native Win32 | `~2.6 MB` installer / `~7.4 MB` portable | `~5–8 MB` (`0` idle WebView2) |
 | **Android** | Kotlin + Jetpack Compose + R8 | `~3.2 MB` signed APK | `~29 MB` PSS |
-| **Linux** | Rust + GTK4 / libadwaita | `.AppImage`, `.deb`, `.rpm`, `.pkg.tar.zst` | Native GTK4 tray |
+| **Linux** | Rust daemon + Tauri v2 (on-demand WebKitGTK) | `~3.2–4.8 MB` (`.AppImage`, `.deb`, `.rpm`, `.pkg.tar.zst`) | `~4.6 MB` PSS / `~7.1 MB` RSS (`0` idle WebKitGTK) |
 
 ---
 
@@ -61,7 +61,7 @@ chmod +x Vela-<version>-linux-x86_64.AppImage
 sudo pacman -U veladrop-bin-<version>-1-x86_64.pkg.tar.zst
 ```
 
-For APT, DNF, AUR, Flatpak, and Wayland/X11 flags (`--x11`, `--wayland`, `--background`), see [packaging/linux/PUBLISHING.md](packaging/linux/PUBLISHING.md).
+For APT, DNF, AUR, Flatpak, and Linux CLI flags (`--background`, `--toggle-popover`, `--toggle-portal`, `--quit`), see [packaging/linux/PUBLISHING.md](packaging/linux/PUBLISHING.md).
 
 ---
 
@@ -91,9 +91,9 @@ For APT, DNF, AUR, Flatpak, and Wayland/X11 flags (`--x11`, `--wayland`, `--back
 
 | Path | Description |
 | --- | --- |
-| `desktop-tauri/` | Active Windows desktop app (Pure Rust backend, Win32 native drag probe/BLE, React + TypeScript UI) |
+| `desktop-tauri/` | Active Windows & Linux desktop app (Pure Rust backend + headless Linux daemon, on-demand Tauri v2 React + TypeScript UI) |
 | `android/` | Android app (Kotlin, Jetpack Compose, Foreground Service, NFC HCE, BLE proximity, Quick Beam overlay) |
-| `linux/` | Native Linux app (Rust, GTK4 / libadwaita, Wayland + X11) |
+| `linux/` | Legacy standalone GTK4 / libadwaita Linux client |
 | `packaging/` | Linux `.deb`, `.rpm`, Arch `PKGBUILD`, Flatpak manifests, and publishing docs |
 | `shared/` | Shared protocol types and specs |
 
@@ -118,12 +118,16 @@ cd android
 ./gradlew assembleRelease
 ```
 
-### Linux (`linux/`)
-Requires Rust (`stable`), GTK4 (`>= 4.12`), and libadwaita (`>= 1.5`) development headers.
+### Linux (`desktop-tauri/`)
+Requires Rust (`stable`), Node.js `20+`, and GTK3 / WebKitGTK 4.1 / gtk-layer-shell / D-Bus development headers.
 
 ```bash
-cd linux
-cargo build --release
+cd desktop-tauri
+npm ci
+npm run build
+cd src-tauri
+cargo build --release --no-default-features --features linux-daemon --bin veladrop
+cargo build --release --features linux-ui,custom-protocol --bin veladrop-ui
 ```
 
 ---
