@@ -73,6 +73,51 @@ body {
   animation: o-ring-plasma 9s ease-in-out infinite;
 }
 
+.neon-o-ring {
+  border-radius: 9999px;
+  border: clamp(10px, 1.35vw, 18px) solid #f4faff;
+  box-shadow:
+    0 0 4px 1px rgba(255, 255, 255, 0.92),
+    inset 0 0 4px 1px rgba(255, 255, 255, 0.92),
+    0 0 18px 3px rgba(125, 211, 252, 0.88),
+    inset 0 0 18px 3px rgba(125, 211, 252, 0.82),
+    0 0 48px 8px rgba(56, 189, 248, 0.68),
+    inset 0 0 44px 6px rgba(56, 189, 248, 0.62),
+    0 0 110px 18px rgba(37, 99, 235, 0.52),
+    inset 0 0 96px 12px rgba(37, 99, 235, 0.42),
+    0 0 190px 30px rgba(29, 78, 216, 0.28);
+}
+
+.neon-o-ring-aura {
+  border-radius: 9999px;
+  box-shadow:
+    0 0 120px 24px rgba(56, 189, 248, 0.35),
+    inset 0 0 90px 14px rgba(59, 130, 246, 0.28);
+}
+
+.neon-o-ring-sheen {
+  border-radius: 9999px;
+  padding: clamp(10px, 1.35vw, 18px);
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 255, 255, 0.95) 0deg,
+    rgba(186, 230, 253, 0.65) 55deg,
+    rgba(56, 189, 248, 0.12) 120deg,
+    transparent 185deg,
+    transparent 305deg,
+    rgba(186, 230, 253, 0.45) 345deg,
+    rgba(255, 255, 255, 0.95) 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
 .showcase-wallpaper {
   background-color: #05070d;
   background-image:

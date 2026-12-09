@@ -61,194 +61,21 @@ export function Main({ screenshotSrc }: MainProps) {
             {/* 650-particle bokeh starfield condensing onto exact ring circumference */}
             <SparkleRingCanvas />
 
-            {/* Multi-layered Neon-Tube SVG "O" Ring */}
-            <svg
-              viewBox="0 0 600 600"
-              overflow="visible"
-              className="h-full w-full -rotate-90 overflow-visible"
+            {/* Crisp HiDPI GPU Neon-Tube "O" Ring */}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{
+                duration: 0.75,
+                delay: 1.85,
+                ease: EASE_DAWN_SWEEP,
+              }}
+              className="relative h-[73.3333%] w-[73.3333%]"
             >
-              <defs>
-                <filter
-                  id="o-blur-outer"
-                  x="-50%"
-                  y="-50%"
-                  width="200%"
-                  height="200%"
-                >
-                  <feGaussianBlur stdDeviation="22" />
-                </filter>
-                <filter
-                  id="o-blur-mid"
-                  x="-50%"
-                  y="-50%"
-                  width="200%"
-                  height="200%"
-                >
-                  <feGaussianBlur stdDeviation="9" />
-                </filter>
-                <filter
-                  id="o-blur-core"
-                  x="-50%"
-                  y="-50%"
-                  width="200%"
-                  height="200%"
-                >
-                  <feGaussianBlur stdDeviation="1.8" />
-                </filter>
-                <filter
-                  id="o-blur-sheen"
-                  x="-50%"
-                  y="-50%"
-                  width="200%"
-                  height="200%"
-                >
-                  <feGaussianBlur stdDeviation="6" />
-                </filter>
-
-                <linearGradient
-                  id="o-ring-outer"
-                  x1="0%"
-                  y1="0%"
-                  x2="100%"
-                  y2="100%"
-                >
-                  <stop offset="0%" stopColor="#38bdf8" />
-                  <stop offset="35%" stopColor="#2563eb" />
-                  <stop offset="70%" stopColor="#1d4ed8" />
-                  <stop offset="100%" stopColor="#60a5fa" />
-                </linearGradient>
-
-                <linearGradient
-                  id="o-ring-bloom"
-                  x1="0%"
-                  y1="0%"
-                  x2="100%"
-                  y2="100%"
-                >
-                  <stop offset="0%" stopColor="#7dd3fc" />
-                  <stop offset="35%" stopColor="#38bdf8" />
-                  <stop offset="70%" stopColor="#3b82f6" />
-                  <stop offset="100%" stopColor="#60a5fa" />
-                </linearGradient>
-
-                <linearGradient
-                  id="o-ring-tube"
-                  x1="0%"
-                  y1="0%"
-                  x2="100%"
-                  y2="100%"
-                >
-                  <stop offset="0%" stopColor="#ffffff" />
-                  <stop offset="35%" stopColor="#f0f9ff" />
-                  <stop offset="70%" stopColor="#e0f2fe" />
-                  <stop offset="100%" stopColor="#ffffff" />
-                </linearGradient>
-
-                <linearGradient
-                  id="o-ring-wave"
-                  x1="0%"
-                  y1="0%"
-                  x2="100%"
-                  y2="0%"
-                >
-                  <stop offset="0%" stopColor="#ffffff" stopOpacity="0.9" />
-                  <stop offset="45%" stopColor="#bae6fd" stopOpacity="0.65" />
-                  <stop offset="80%" stopColor="#38bdf8" stopOpacity="0.2" />
-                  <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
-                </linearGradient>
-              </defs>
-
-              {/* Layer 1: Outer Blue Atmospheric Falloff */}
-              <g
-                className="animate-o-ring-breathe"
-                style={{ transformOrigin: '300px 300px' }}
-              >
-                <motion.circle
-                  cx="300"
-                  cy="300"
-                  r="220"
-                  fill="none"
-                  stroke="url(#o-ring-outer)"
-                  strokeWidth="42"
-                  strokeLinecap="round"
-                  filter="url(#o-blur-outer)"
-                  initial={{ opacity: 0, scale: 0.96 }}
-                  animate={{ opacity: 0.78, scale: 1 }}
-                  transition={{
-                    duration: 0.8,
-                    delay: 1.82,
-                    ease: EASE_DAWN_SWEEP,
-                  }}
-                  style={{ transformOrigin: '300px 300px' }}
-                />
-              </g>
-
-              {/* Layer 2: Tight Vibrant Blue Tube Bloom */}
-              <g
-                className="animate-o-ring-plasma"
-                style={{ transformOrigin: '300px 300px' }}
-              >
-                <motion.circle
-                  cx="300"
-                  cy="300"
-                  r="220"
-                  fill="none"
-                  stroke="url(#o-ring-bloom)"
-                  strokeWidth="22"
-                  strokeLinecap="round"
-                  filter="url(#o-blur-mid)"
-                  initial={{ opacity: 0, scale: 0.96 }}
-                  animate={{ opacity: 0.95, scale: 1 }}
-                  transition={{
-                    duration: 0.75,
-                    delay: 1.86,
-                    ease: EASE_DAWN_SWEEP,
-                  }}
-                  style={{ transformOrigin: '300px 300px' }}
-                />
-              </g>
-
-              {/* Layer 3: Creamy Luminous White-Ice Tube Core */}
-              <motion.circle
-                cx="300"
-                cy="300"
-                r="220"
-                fill="none"
-                stroke="url(#o-ring-tube)"
-                strokeWidth="11"
-                strokeLinecap="round"
-                filter="url(#o-blur-core)"
-                initial={{ opacity: 0, scale: 0.97 }}
-                animate={{ opacity: 0.98, scale: 1 }}
-                transition={{
-                  duration: 0.7,
-                  delay: 1.92,
-                  ease: EASE_DAWN_SWEEP,
-                }}
-                style={{ transformOrigin: '300px 300px' }}
-              />
-
-              {/* Layer 4: Subtle Orbiting Light Wave */}
-              <g
-                className="animate-o-ring-orbit"
-                style={{ transformOrigin: '300px 300px' }}
-              >
-                <motion.circle
-                  cx="300"
-                  cy="300"
-                  r="220"
-                  fill="none"
-                  stroke="url(#o-ring-wave)"
-                  strokeWidth="14"
-                  strokeLinecap="round"
-                  strokeDasharray="360 1060"
-                  filter="url(#o-blur-sheen)"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 0.65 }}
-                  transition={{ duration: 0.85, delay: 2.15 }}
-                />
-              </g>
-            </svg>
+              <div className="neon-o-ring-aura animate-o-ring-breathe absolute inset-0 rounded-full" />
+              <div className="neon-o-ring absolute inset-0" />
+              <div className="neon-o-ring-sheen animate-o-ring-orbit absolute inset-0 opacity-75" />
+            </motion.div>
           </motion.div>
 
           {/* Cursor-following blue specular spotlight */}
