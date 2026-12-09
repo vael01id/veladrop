@@ -2,6 +2,8 @@ package com.veladrop.app.ui.shaders
 
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -13,13 +15,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
@@ -899,7 +904,101 @@ private fun rememberPortalMoteBrushes(): Pair<Brush, Brush> {
 }
 
 /**
+ * 60fps Canvas fallback for API 26..32 (Android 8..12) where AGSL RuntimeShader is unavailable.
+ * Draws a crisp monochrome Obsidian & Lunar Pearl twilight portal dome matching the AGSL geometry.
+ */
+private fun DrawScope.drawCompatPortalDome(
+    expn: Float,
+    focusX: Float,
+    pull: Float,
+    ingest: Float,
+) {
+    val metrics = computePortalArchMetrics(
+        portalHeightPx = size.height,
+        expand = expn,
+        pull = pull,
+        ingest = ingest,
+    )
+    val fx = size.width * focusX.coerceIn(0.12f, 0.88f)
+    val domeRadius = max(size.width * 0.62f, metrics.archPeakPx * 2.15f).coerceAtLeast(1f)
+    val alphaBoost = (expn * (0.86f + 0.14f * pull + 0.14f * ingest)).coerceIn(0f, 1f)
+
+    // Twilight obsidian-slate atmospheric veil
+    drawRect(
+        brush = Brush.radialGradient(
+            0f to Color(0xFF283142).copy(alpha = 0.72f * alphaBoost),
+            0.42f to Color(0xFF151A24).copy(alpha = 0.56f * alphaBoost),
+            0.78f to Color(0xFF0B0E14).copy(alpha = 0.22f * alphaBoost),
+            1f to Color.Transparent,
+            center = Offset(fx, -size.height * 0.04f),
+            radius = domeRadius,
+        ),
+    )
+
+    // Restrained warm pearl-silver core bloom at portal mouth
+    val coreR = max(size.width * 0.34f, metrics.archPeakPx * 1.18f).coerceAtLeast(1f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            0f to Color(0xFFF5F7FA).copy(alpha = (0.34f + 0.22f * pull + 0.20f * ingest) * expn),
+            0.45f to Color(0xFFCBD5E1).copy(alpha = (0.14f + 0.10f * pull) * expn),
+            1f to Color.Transparent,
+            center = Offset(fx, metrics.archPeakPx * 0.38f),
+            radius = coreR,
+        ),
+        radius = coreR,
+        center = Offset(fx, metrics.archPeakPx * 0.38f),
+    )
+}
+
+private fun DrawScope.drawCompatPortalLip(
+    expn: Float,
+    focusX: Float,
+    pull: Float,
+    ingest: Float,
+) {
+    val metrics = computePortalArchMetrics(
+        portalHeightPx = size.height,
+        expand = expn,
+        pull = pull,
+        ingest = ingest,
+    )
+    val stripPx = min(size.height, PORTAL_LIP_STRIP_HEIGHT_DP * density)
+    val fx = size.width * focusX.coerceIn(0.12f, 0.88f)
+    val rimAlpha = ((0.38f + 0.24f * pull + 0.24f * ingest) * expn).coerceIn(0f, 0.85f)
+
+    // Subtle smoked obsidian overhang canopy fading smoothly downward
+    drawRect(
+        brush = Brush.verticalGradient(
+            0f to Color(0xCC0B0D12).copy(alpha = 0.82f * expn),
+            0.58f to Color(0x6614171E).copy(alpha = 0.42f * expn),
+            1f to Color.Transparent,
+            startY = 0f,
+            endY = stripPx,
+        ),
+        topLeft = Offset.Zero,
+        size = Size(size.width, stripPx),
+    )
+
+    // Luminous lunar-white horizon rim arc along arch peak
+    val ovalW = size.width * 1.18f
+    val ovalH = max(metrics.archPeakPx * 2f, 24f)
+    drawOval(
+        brush = Brush.radialGradient(
+            0f to Color(0xFFF5F7FA).copy(alpha = rimAlpha),
+            0.65f to Color(0xFFCBD5E1).copy(alpha = rimAlpha * 0.48f),
+            1f to Color.Transparent,
+            center = Offset(fx, metrics.archPeakPx),
+            radius = max(size.width * 0.56f, 1f),
+        ),
+        topLeft = Offset((size.width - ovalW) * 0.5f, -ovalH * 0.5f),
+        size = Size(ovalW, ovalH),
+        style = Stroke(width = (1.6f + 0.7f * pull) * density),
+    )
+}
+
+/**
  * Layer 1 (BEHIND card): Volumetric Celestial Light Dome (260dp tall, early-out uv.y > 0.72, 0 motes loop).
+ * Uses full AGSL RuntimeShader on Android 13+ (API 33+) and crisp 60fps Canvas fallback on API 26..32.
  */
 @Composable
 fun WhitePearlPortalDomeCanvas(
@@ -910,18 +1009,26 @@ fun WhitePearlPortalDomeCanvas(
     ingest: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
-    val shader = remember { RuntimeShader(DOWNWARD_ARCH_DOME_AGSL) }
-    val brush = remember(shader) { ShaderBrush(shader) }
-    Canvas(modifier = modifier) {
-        val expn = expand.coerceIn(0f, 1f)
-        if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
-        shader.setFloatUniform("iResolution", size.width, size.height)
-        shader.setFloatUniform("iTime", timeProvider())
-        shader.setFloatUniform("uExpand", expn)
-        shader.setFloatUniform("uFocusX", focusX.coerceIn(0.12f, 0.88f))
-        shader.setFloatUniform("uPull", pull.coerceIn(0f, 1f))
-        shader.setFloatUniform("uIngest", ingest.coerceIn(0f, 1f))
-        drawRect(brush = brush)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val shader = remember { RuntimeShader(DOWNWARD_ARCH_DOME_AGSL) }
+        val brush = remember(shader) { ShaderBrush(shader) }
+        Canvas(modifier = modifier) {
+            val expn = expand.coerceIn(0f, 1f)
+            if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
+            shader.setFloatUniform("iResolution", size.width, size.height)
+            shader.setFloatUniform("iTime", timeProvider())
+            shader.setFloatUniform("uExpand", expn)
+            shader.setFloatUniform("uFocusX", focusX.coerceIn(0.12f, 0.88f))
+            shader.setFloatUniform("uPull", pull.coerceIn(0f, 1f))
+            shader.setFloatUniform("uIngest", ingest.coerceIn(0f, 1f))
+            drawRect(brush = brush)
+        }
+    } else {
+        Canvas(modifier = modifier) {
+            val expn = expand.coerceIn(0f, 1f)
+            if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
+            drawCompatPortalDome(expn, focusX, pull.coerceIn(0f, 1f), ingest.coerceIn(0f, 1f))
+        }
     }
 }
 
@@ -942,41 +1049,62 @@ fun PortalForegroundLipOverlay(
     seamWidth: Float = 0.16f,
     modifier: Modifier = Modifier,
 ) {
-    val lipShader = remember { RuntimeShader(PORTAL_FOREGROUND_LIP_AGSL) }
-    val lipBrush = remember(lipShader) { ShaderBrush(lipShader) }
     val (pearlMoteBrush, bloomMoteBrush) = rememberPortalMoteBrushes()
-    Canvas(modifier = modifier) {
-        val expn = expand.coerceIn(0f, 1f)
-        if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
-        val t = timeProvider()
-        val fX = focusX.coerceIn(0.12f, 0.88f)
-        val p = pull.coerceIn(0f, 1f)
-        val ing = ingest.coerceIn(0f, 1f)
-        val stripPx = min(size.height, PORTAL_LIP_STRIP_HEIGHT_DP * density)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val lipShader = remember { RuntimeShader(PORTAL_FOREGROUND_LIP_AGSL) }
+        val lipBrush = remember(lipShader) { ShaderBrush(lipShader) }
+        Canvas(modifier = modifier) {
+            val expn = expand.coerceIn(0f, 1f)
+            if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
+            val t = timeProvider()
+            val fX = focusX.coerceIn(0.12f, 0.88f)
+            val p = pull.coerceIn(0f, 1f)
+            val ing = ingest.coerceIn(0f, 1f)
+            val stripPx = min(size.height, PORTAL_LIP_STRIP_HEIGHT_DP * density)
 
-        lipShader.setFloatUniform("iResolution", size.width, size.height)
-        lipShader.setFloatUniform("iTime", t)
-        lipShader.setFloatUniform("uExpand", expn)
-        lipShader.setFloatUniform("uFocusX", fX)
-        lipShader.setFloatUniform("uPull", p)
-        lipShader.setFloatUniform("uIngest", ing)
-        lipShader.setFloatUniform("uPierce", pierce.coerceIn(0f, 1f))
-        lipShader.setFloatUniform("uSeamCx", seamCx.coerceIn(0.1f, 0.9f))
-        lipShader.setFloatUniform("uSeamWidth", seamWidth.coerceIn(0.018f, 1f))
-        drawRect(
-            brush = lipBrush,
-            topLeft = Offset.Zero,
-            size = Size(size.width, stripPx),
-        )
-        drawPortalStardustMotes(
-            expn = expn,
-            fX = fX,
-            p = p,
-            ing = ing,
-            t = t,
-            pearlMoteBrush = pearlMoteBrush,
-            bloomMoteBrush = bloomMoteBrush,
-        )
+            lipShader.setFloatUniform("iResolution", size.width, size.height)
+            lipShader.setFloatUniform("iTime", t)
+            lipShader.setFloatUniform("uExpand", expn)
+            lipShader.setFloatUniform("uFocusX", fX)
+            lipShader.setFloatUniform("uPull", p)
+            lipShader.setFloatUniform("uIngest", ing)
+            lipShader.setFloatUniform("uPierce", pierce.coerceIn(0f, 1f))
+            lipShader.setFloatUniform("uSeamCx", seamCx.coerceIn(0.1f, 0.9f))
+            lipShader.setFloatUniform("uSeamWidth", seamWidth.coerceIn(0.018f, 1f))
+            drawRect(
+                brush = lipBrush,
+                topLeft = Offset.Zero,
+                size = Size(size.width, stripPx),
+            )
+            drawPortalStardustMotes(
+                expn = expn,
+                fX = fX,
+                p = p,
+                ing = ing,
+                t = t,
+                pearlMoteBrush = pearlMoteBrush,
+                bloomMoteBrush = bloomMoteBrush,
+            )
+        }
+    } else {
+        Canvas(modifier = modifier) {
+            val expn = expand.coerceIn(0f, 1f)
+            if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
+            val t = timeProvider()
+            val fX = focusX.coerceIn(0.12f, 0.88f)
+            val p = pull.coerceIn(0f, 1f)
+            val ing = ingest.coerceIn(0f, 1f)
+            drawCompatPortalLip(expn, fX, p, ing)
+            drawPortalStardustMotes(
+                expn = expn,
+                fX = fX,
+                p = p,
+                ing = ing,
+                t = t,
+                pearlMoteBrush = pearlMoteBrush,
+                bloomMoteBrush = bloomMoteBrush,
+            )
+        }
     }
 }
 
@@ -994,52 +1122,74 @@ fun WhitePearlPortalCanvas(
     ingest: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
-    val domeShader = remember { RuntimeShader(DOWNWARD_ARCH_DOME_AGSL) }
-    val domeBrush = remember(domeShader) { ShaderBrush(domeShader) }
-    val lipShader = remember { RuntimeShader(PORTAL_FOREGROUND_LIP_AGSL) }
-    val lipBrush = remember(lipShader) { ShaderBrush(lipShader) }
     val (pearlMoteBrush, bloomMoteBrush) = rememberPortalMoteBrushes()
-    Canvas(modifier = modifier) {
-        val expn = expand.coerceIn(0f, 1f)
-        if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
-        val t = timeProvider()
-        val fX = focusX.coerceIn(0.12f, 0.88f)
-        val p = pull.coerceIn(0f, 1f)
-        val ing = ingest.coerceIn(0f, 1f)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val domeShader = remember { RuntimeShader(DOWNWARD_ARCH_DOME_AGSL) }
+        val domeBrush = remember(domeShader) { ShaderBrush(domeShader) }
+        val lipShader = remember { RuntimeShader(PORTAL_FOREGROUND_LIP_AGSL) }
+        val lipBrush = remember(lipShader) { ShaderBrush(lipShader) }
+        Canvas(modifier = modifier) {
+            val expn = expand.coerceIn(0f, 1f)
+            if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
+            val t = timeProvider()
+            val fX = focusX.coerceIn(0.12f, 0.88f)
+            val p = pull.coerceIn(0f, 1f)
+            val ing = ingest.coerceIn(0f, 1f)
 
-        domeShader.setFloatUniform("iResolution", size.width, size.height)
-        domeShader.setFloatUniform("iTime", t)
-        domeShader.setFloatUniform("uExpand", expn)
-        domeShader.setFloatUniform("uFocusX", fX)
-        domeShader.setFloatUniform("uPull", p)
-        domeShader.setFloatUniform("uIngest", ing)
-        drawRect(brush = domeBrush)
+            domeShader.setFloatUniform("iResolution", size.width, size.height)
+            domeShader.setFloatUniform("iTime", t)
+            domeShader.setFloatUniform("uExpand", expn)
+            domeShader.setFloatUniform("uFocusX", fX)
+            domeShader.setFloatUniform("uPull", p)
+            domeShader.setFloatUniform("uIngest", ing)
+            drawRect(brush = domeBrush)
 
-        val stripPx = min(size.height, PORTAL_LIP_STRIP_HEIGHT_DP * density)
-        lipShader.setFloatUniform("iResolution", size.width, size.height)
-        lipShader.setFloatUniform("iTime", t)
-        lipShader.setFloatUniform("uExpand", expn)
-        lipShader.setFloatUniform("uFocusX", fX)
-        lipShader.setFloatUniform("uPull", p)
-        lipShader.setFloatUniform("uIngest", ing)
-        lipShader.setFloatUniform("uPierce", 0f)
-        lipShader.setFloatUniform("uSeamCx", 0.5f)
-        lipShader.setFloatUniform("uSeamWidth", 0.16f)
-        drawRect(
-            brush = lipBrush,
-            topLeft = Offset.Zero,
-            size = Size(size.width, stripPx),
-        )
+            val stripPx = min(size.height, PORTAL_LIP_STRIP_HEIGHT_DP * density)
+            lipShader.setFloatUniform("iResolution", size.width, size.height)
+            lipShader.setFloatUniform("iTime", t)
+            lipShader.setFloatUniform("uExpand", expn)
+            lipShader.setFloatUniform("uFocusX", fX)
+            lipShader.setFloatUniform("uPull", p)
+            lipShader.setFloatUniform("uIngest", ing)
+            lipShader.setFloatUniform("uPierce", 0f)
+            lipShader.setFloatUniform("uSeamCx", 0.5f)
+            lipShader.setFloatUniform("uSeamWidth", 0.16f)
+            drawRect(
+                brush = lipBrush,
+                topLeft = Offset.Zero,
+                size = Size(size.width, stripPx),
+            )
 
-        drawPortalStardustMotes(
-            expn = expn,
-            fX = fX,
-            p = p,
-            ing = ing,
-            t = t,
-            pearlMoteBrush = pearlMoteBrush,
-            bloomMoteBrush = bloomMoteBrush,
-        )
+            drawPortalStardustMotes(
+                expn = expn,
+                fX = fX,
+                p = p,
+                ing = ing,
+                t = t,
+                pearlMoteBrush = pearlMoteBrush,
+                bloomMoteBrush = bloomMoteBrush,
+            )
+        }
+    } else {
+        Canvas(modifier = modifier) {
+            val expn = expand.coerceIn(0f, 1f)
+            if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
+            val t = timeProvider()
+            val fX = focusX.coerceIn(0.12f, 0.88f)
+            val p = pull.coerceIn(0f, 1f)
+            val ing = ingest.coerceIn(0f, 1f)
+            drawCompatPortalDome(expn, fX, p, ing)
+            drawCompatPortalLip(expn, fX, p, ing)
+            drawPortalStardustMotes(
+                expn = expn,
+                fX = fX,
+                p = p,
+                ing = ing,
+                t = t,
+                pearlMoteBrush = pearlMoteBrush,
+                bloomMoteBrush = bloomMoteBrush,
+            )
+        }
     }
 }
 
@@ -1062,21 +1212,49 @@ fun LiquidMitosisCanvas(
     snapFlash: Float,
     modifier: Modifier = Modifier,
 ) {
-    val shader = remember { RuntimeShader(LIQUID_METABALL_MITOSIS_AGSL) }
-    val brush = remember(shader) { ShaderBrush(shader) }
-    Canvas(modifier = modifier) {
-        if (size.width < 4f || size.height < 4f || alpha <= 0.005f || hw0 <= 1f || hh0 <= 1f) return@Canvas
-        shader.setFloatUniform("iResolution", size.width, size.height)
-        shader.setFloatUniform("uRect0", cx0, cy0, hw0, hh0)
-        shader.setFloatUniform("uRect1", cx1, cy1, hw1, hh1)
-        shader.setFloatUniform("uRadius", cornerRadiusPx.coerceAtLeast(1f))
-        shader.setFloatUniform("uK", viscosityPx.coerceAtLeast(0f))
-        shader.setFloatUniform("uAlpha", alpha.coerceIn(0f, 1f))
-        shader.setFloatUniform("uHoverIdx", hoveredIndex.toFloat())
-        shader.setFloatUniform("uDark", if (isDark) 1f else 0f)
-        shader.setFloatUniform("uStrokePx", strokePx.coerceAtLeast(1f))
-        shader.setFloatUniform("uSnapFlash", snapFlash.coerceIn(0f, 1f))
-        drawRect(brush = brush)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val shader = remember { RuntimeShader(LIQUID_METABALL_MITOSIS_AGSL) }
+        val brush = remember(shader) { ShaderBrush(shader) }
+        Canvas(modifier = modifier) {
+            if (size.width < 4f || size.height < 4f || alpha <= 0.005f || hw0 <= 1f || hh0 <= 1f) return@Canvas
+            shader.setFloatUniform("iResolution", size.width, size.height)
+            shader.setFloatUniform("uRect0", cx0, cy0, hw0, hh0)
+            shader.setFloatUniform("uRect1", cx1, cy1, hw1, hh1)
+            shader.setFloatUniform("uRadius", cornerRadiusPx.coerceAtLeast(1f))
+            shader.setFloatUniform("uK", viscosityPx.coerceAtLeast(0f))
+            shader.setFloatUniform("uAlpha", alpha.coerceIn(0f, 1f))
+            shader.setFloatUniform("uHoverIdx", hoveredIndex.toFloat())
+            shader.setFloatUniform("uDark", if (isDark) 1f else 0f)
+            shader.setFloatUniform("uStrokePx", strokePx.coerceAtLeast(1f))
+            shader.setFloatUniform("uSnapFlash", snapFlash.coerceIn(0f, 1f))
+            drawRect(brush = brush)
+        }
+    } else {
+        Canvas(modifier = modifier) {
+            if (size.width < 4f || size.height < 4f || alpha <= 0.005f || hw0 <= 1f || hh0 <= 1f) return@Canvas
+            val a = alpha.coerceIn(0f, 1f)
+            val fillBase = if (isDark) Color(0xE814171E) else Color(0xE8F5F7FA)
+            val rimBase = if (isDark) Color(0x28FFFFFF) else Color(0x2814171E)
+            val rimHover = if (isDark) Color(0x55F5F7FA) else Color(0x5514171E)
+            val cr = CornerRadius(cornerRadiusPx.coerceAtLeast(1f), cornerRadiusPx.coerceAtLeast(1f))
+
+            fun drawPill(cx: Float, cy: Float, hw: Float, hh: Float, hovered: Boolean) {
+                if (hw <= 1f || hh <= 1f) return
+                val tl = Offset(cx - hw, cy - hh)
+                val sz = Size(hw * 2f, hh * 2f)
+                drawRoundRect(color = fillBase.copy(alpha = fillBase.alpha * a), topLeft = tl, size = sz, cornerRadius = cr)
+                val rim = if (hovered) rimHover else rimBase
+                drawRoundRect(
+                    color = rim.copy(alpha = (rim.alpha + snapFlash * 0.25f).coerceIn(0f, 1f) * a),
+                    topLeft = tl,
+                    size = sz,
+                    cornerRadius = cr,
+                    style = Stroke(width = strokePx.coerceAtLeast(1f)),
+                )
+            }
+            drawPill(cx0, cy0, hw0, hh0, hoveredIndex == 0)
+            drawPill(cx1, cy1, hw1, hh1, hoveredIndex == 1)
+        }
     }
 }
 
@@ -1152,7 +1330,8 @@ private class PortalBackdropWarpNode(
     var regionHeightNorm by mutableFloatStateOf(regionHeightNorm)
     var featherBottom by mutableStateOf(featherBottom)
     var dropBurst by mutableFloatStateOf(dropBurst)
-    private val shader = RuntimeShader(BACKDROP_PORTAL_WARP_AGSL)
+    private val shader: RuntimeShader? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) RuntimeShader(BACKDROP_PORTAL_WARP_AGSL) else null
 
     override fun MeasureScope.measure(
         measurable: Measurable,
@@ -1164,17 +1343,28 @@ private class PortalBackdropWarpNode(
                 val o = open.coerceIn(0f, 1f)
                 val b = dropBurst.coerceIn(0f, 1f)
                 val hasBurst = b > 0.002f && b < 0.998f
-                if ((o > 0.004f || hasBurst) && size.width > 4f && size.height > 4f) {
-                    shader.setFloatUniform("iResolution", size.width, size.height)
-                    shader.setFloatUniform("iTime", timeProvider())
-                    shader.setFloatUniform("uOpen", o)
-                    shader.setFloatUniform("uFocusX", focusX.coerceIn(0.12f, 0.88f))
-                    shader.setFloatUniform("uPull", pull.coerceIn(0f, 1f))
-                    shader.setFloatUniform("uRegionHeightNorm", regionHeightNorm.coerceIn(0.25f, 1f))
-                    shader.setFloatUniform("uFeatherBottom", if (featherBottom) 1f else 0f)
-                    shader.setFloatUniform("uDropBurst", b)
-                    renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "composable")
-                        .asComposeRenderEffect()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
+                    if ((o > 0.004f || hasBurst) && size.width > 4f && size.height > 4f) {
+                        shader.setFloatUniform("iResolution", size.width, size.height)
+                        shader.setFloatUniform("iTime", timeProvider())
+                        shader.setFloatUniform("uOpen", o)
+                        shader.setFloatUniform("uFocusX", focusX.coerceIn(0.12f, 0.88f))
+                        shader.setFloatUniform("uPull", pull.coerceIn(0f, 1f))
+                        shader.setFloatUniform("uRegionHeightNorm", regionHeightNorm.coerceIn(0.25f, 1f))
+                        shader.setFloatUniform("uFeatherBottom", if (featherBottom) 1f else 0f)
+                        shader.setFloatUniform("uDropBurst", b)
+                        renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "composable")
+                            .asComposeRenderEffect()
+                    } else {
+                        renderEffect = null
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val blurR = (o * 8f + pull * 4f).coerceIn(0f, 14f)
+                    renderEffect = if (blurR > 0.75f && size.width > 4f && size.height > 4f) {
+                        RenderEffect.createBlurEffect(blurR, blurR, Shader.TileMode.CLAMP).asComposeRenderEffect()
+                    } else {
+                        null
+                    }
                 } else {
                     renderEffect = null
                 }
@@ -1319,7 +1509,8 @@ private class PortalCardWarpNode(
     var rimPower by mutableFloatStateOf(rimPower)
     var throatGlow by mutableFloatStateOf(throatGlow)
     var timeProvider by mutableStateOf(timeProvider)
-    private val shader = RuntimeShader(CARD_GENIE_WARP_AGSL)
+    private val shader: RuntimeShader? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) RuntimeShader(CARD_GENIE_WARP_AGSL) else null
 
     override fun MeasureScope.measure(
         measurable: Measurable,
@@ -1330,28 +1521,43 @@ private class PortalCardWarpNode(
             placeable.placeWithLayer(0, 0) {
                 val w = warp.coerceIn(0f, 1f)
                 val sw = swipeX.coerceIn(-1f, 1f)
-                if ((w > 0.004f || abs(sw) > 0.004f) && size.width > 4f && size.height > 4f) {
-                    shader.setFloatUniform("iResolution", size.width, size.height)
-                    shader.setFloatUniform("iTime", timeProvider())
-                    shader.setFloatUniform("uWarp", w)
-                    shader.setFloatUniform("uAnchorX", anchorX.coerceIn(0.1f, 0.9f))
-                    shader.setFloatUniform("uSwipeX", sw)
-                    shader.setFloatUniform("uBlurPx", blurPx.coerceAtLeast(0f))
-                    shader.setFloatUniform("uTopWidth", topWidth)
-                    shader.setFloatUniform("uBotWidth", botWidth)
-                    shader.setFloatUniform("uPadPx", padPx.coerceAtLeast(0f))
-                    shader.setFloatUniform("uCornerRadiusPx", cornerRadiusPx.coerceAtLeast(0f))
-                    shader.setFloatUniform("uLipLocalY", lipLocalY)
-                    shader.setFloatUniform("uLipScaleY", lipScaleY.coerceAtLeast(0.1f))
-                    shader.setFloatUniform("uLipDecayPx", lipDecayPx.coerceAtLeast(1f))
-                    shader.setFloatUniform("uLipHeat", lipHeat.coerceIn(0f, 1f))
-                    shader.setFloatUniform("uHaloBoost", haloBoost.coerceIn(0f, 0.75f))
-                    shader.setFloatUniform("uRimPower", rimPower.coerceIn(0f, 1f))
-                    shader.setFloatUniform("uThroat", throatGlow.coerceIn(0f, 0.45f))
-                    renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "composable")
-                        .asComposeRenderEffect()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
+                    if ((w > 0.004f || abs(sw) > 0.004f) && size.width > 4f && size.height > 4f) {
+                        shader.setFloatUniform("iResolution", size.width, size.height)
+                        shader.setFloatUniform("iTime", timeProvider())
+                        shader.setFloatUniform("uWarp", w)
+                        shader.setFloatUniform("uAnchorX", anchorX.coerceIn(0.1f, 0.9f))
+                        shader.setFloatUniform("uSwipeX", sw)
+                        shader.setFloatUniform("uBlurPx", blurPx.coerceAtLeast(0f))
+                        shader.setFloatUniform("uTopWidth", topWidth)
+                        shader.setFloatUniform("uBotWidth", botWidth)
+                        shader.setFloatUniform("uPadPx", padPx.coerceAtLeast(0f))
+                        shader.setFloatUniform("uCornerRadiusPx", cornerRadiusPx.coerceAtLeast(0f))
+                        shader.setFloatUniform("uLipLocalY", lipLocalY)
+                        shader.setFloatUniform("uLipScaleY", lipScaleY.coerceAtLeast(0.1f))
+                        shader.setFloatUniform("uLipDecayPx", lipDecayPx.coerceAtLeast(1f))
+                        shader.setFloatUniform("uLipHeat", lipHeat.coerceIn(0f, 1f))
+                        shader.setFloatUniform("uHaloBoost", haloBoost.coerceIn(0f, 0.75f))
+                        shader.setFloatUniform("uRimPower", rimPower.coerceIn(0f, 1f))
+                        shader.setFloatUniform("uThroat", throatGlow.coerceIn(0f, 0.45f))
+                        renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "composable")
+                            .asComposeRenderEffect()
+                    } else {
+                        renderEffect = null
+                    }
                 } else {
-                    renderEffect = null
+                    // Smooth 60fps graphicsLayer Genie fallback for Android 8..12 (API 26..32)
+                    transformOrigin = TransformOrigin(anchorX.coerceIn(0.1f, 0.9f), 0f)
+                    scaleX = (1f - w * 0.24f).coerceIn(0.72f, 1f)
+                    scaleY = (1f - w * 0.14f).coerceIn(0.82f, 1f)
+                    translationX = sw * size.width * 0.16f
+                    alpha = (1f - w * 0.18f).coerceIn(0f, 1f)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx > 0.75f && size.width > 4f && size.height > 4f) {
+                        val br = blurPx.coerceIn(0.75f, 18f)
+                        renderEffect = RenderEffect.createBlurEffect(br, br, Shader.TileMode.CLAMP).asComposeRenderEffect()
+                    } else {
+                        renderEffect = null
+                    }
                 }
             }
         }

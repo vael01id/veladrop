@@ -57,25 +57,20 @@ class MainActivity : ComponentActivity() {
     private var nfcWriteStatus by mutableStateOf<String?>(null)
     private var nfcWriteSuccess by mutableStateOf(false)
     private var showPermissionDialog by mutableStateOf(false)
-    private var pendingSpecialAfterRuntime = false
     private var runtimePromptAttempts = 0
 
     private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
         runtimePromptAttempts++
-        app.setBleProximityEnabled(app.config.bleProximityEnabled)
+        if (app.config.bleProximityEnabled) {
+            app.setBleProximityEnabled(true)
+        }
         if (app.config.wifiDirectEnabled) {
             app.setWifiDirectEnabled(true)
         }
         VelaService.start(this)
         resumeTick++
-        if (pendingSpecialAfterRuntime) {
-            pendingSpecialAfterRuntime = false
-            if (buildPermissionStatuses().any { !it.granted }) {
-                showPermissionDialog = true
-            }
-        }
     }
 
     private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
@@ -176,12 +171,11 @@ class MainActivity : ComponentActivity() {
                     if (!app.config.permissionOnboardingPrompted) {
                         delay(220)
                         app.config.permissionOnboardingPrompted = true
-                        val missing = missingRuntimePermissions()
-                        if (missing.isNotEmpty()) {
-                            pendingSpecialAfterRuntime = true
-                            runtimePermissionLauncher.launch(missing.toTypedArray())
-                        } else if (buildPermissionStatuses().any { !it.granted }) {
-                            showPermissionDialog = true
+                        // Progressive startup: prompt ONLY POST_NOTIFICATIONS on API 33+ (0 popups on API 26..32).
+                        // Media, BLE, Overlay, and Battery Optimization are requested strictly just-in-time.
+                        val startupMissing = missingRuntimePermissions()
+                        if (startupMissing.isNotEmpty()) {
+                            runtimePermissionLauncher.launch(startupMissing.toTypedArray())
                         }
                     }
                 }
@@ -495,8 +489,10 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
         }
 
-    private fun requestRuntimePermissionsOrOpenSettings() {
-        val missing = missingRuntimePermissions()
+    private fun requestPermissionsOrOpenSettings(perms: List<String>) {
+        val missing = perms.filterNot { perm ->
+            ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        }
         if (missing.isEmpty()) {
             resumeTick++
             return
@@ -510,60 +506,125 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildPermissionStatuses(): List<PermissionStatusItem> {
-        val runtimeOk = missingRuntimePermissions().isEmpty()
         val overlayOk = Settings.canDrawOverlays(this)
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
+        val startupPerms = startupRuntimePermissions(Build.VERSION.SDK_INT)
+        val legacyWritePerms = legacyStorageWritePermissions(Build.VERSION.SDK_INT)
 
-        return listOf(
-            PermissionStatusItem(
-                id = "runtime",
-                label = "Alerts & Media",
-                granted = runtimeOk,
-                description = "Notifications, Photos & Bluetooth proximity",
-            ) {
-                requestRuntimePermissionsOrOpenSettings()
-            },
-            PermissionStatusItem(
-                id = "overlay",
-                label = "Portal Overlay",
-                granted = overlayOk,
-                description = "Show Celestial Portal & pill over other apps",
-            ) {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            },
-            PermissionStatusItem(
-                id = "battery",
-                label = "Background",
-                granted = batteryOk,
-                description = "Keep receiving smoothly when screen is off",
-            ) {
-                runCatching {
-                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-                }.onFailure {
-                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        return buildList {
+            add(
+                PermissionStatusItem(
+                    id = "overlay",
+                    label = "Portal Overlay",
+                    granted = overlayOk,
+                    description = "Show Celestial Portal & edge pill over other apps",
+                ) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                },
+            )
+            add(
+                PermissionStatusItem(
+                    id = "battery",
+                    label = "Background",
+                    granted = batteryOk,
+                    description = "Keep receiving smoothly when screen is off",
+                ) {
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                    }.onFailure {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
+                },
+            )
+            if (startupPerms.isNotEmpty()) {
+                val notifOk = startupPerms.all {
+                    ContextCompat.checkSelfPermission(this@MainActivity, it) == PackageManager.PERMISSION_GRANTED
                 }
-            },
-        )
+                add(
+                    PermissionStatusItem(
+                        id = "notifications",
+                        label = "Notifications",
+                        granted = notifOk,
+                        description = "Show incoming transfer & background service alerts",
+                    ) {
+                        requestPermissionsOrOpenSettings(startupPerms)
+                    },
+                )
+            }
+            if (legacyWritePerms.isNotEmpty()) {
+                val writeOk = legacyWritePerms.all {
+                    ContextCompat.checkSelfPermission(this@MainActivity, it) == PackageManager.PERMISSION_GRANTED
+                }
+                add(
+                    PermissionStatusItem(
+                        id = "legacy_storage",
+                        label = "Downloads Storage",
+                        granted = writeOk,
+                        description = "Save received files into public Downloads/Vela on Android 8–9",
+                    ) {
+                        requestPermissionsOrOpenSettings(legacyWritePerms)
+                    },
+                )
+            }
+        }
     }
 
     companion object {
-        internal fun requiredRuntimePermissions(sdkInt: Int): List<String> = buildList {
+        /**
+         * First-launch runtime permissions: strictly POST_NOTIFICATIONS on Android 13+ (API 33+),
+         * and empty on Android 8..12 (API 26..32) — zero startup permission blast.
+         */
+        internal fun startupRuntimePermissions(sdkInt: Int): List<String> = buildList {
             if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
-                add(Manifest.permission.READ_MEDIA_IMAGES)
-                add(Manifest.permission.READ_MEDIA_VIDEO)
-            }
-            if (sdkInt >= Build.VERSION_CODES.S) {
-                add(Manifest.permission.BLUETOOTH_SCAN)
-                add(Manifest.permission.BLUETOOTH_ADVERTISE)
-                add(Manifest.permission.BLUETOOTH_CONNECT)
             }
         }
+
+        /**
+         * Just-in-Time media gallery permissions requested ONLY when opening Quick Beam Mini-Gallery.
+         */
+        internal fun mediaGalleryRuntimePermissions(sdkInt: Int): List<String> =
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                listOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                )
+            } else {
+                listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+
+        /**
+         * Legacy public Downloads write permission needed ONLY on Android 8..9 (API 26..28);
+         * Android 10+ (API 29+) uses Scoped Storage MediaStore.Downloads with zero storage permission.
+         */
+        internal fun legacyStorageWritePermissions(sdkInt: Int): List<String> =
+            if (sdkInt < Build.VERSION_CODES.Q) {
+                listOf(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else {
+                emptyList()
+            }
+
+        /**
+         * Just-in-Time BLE proximity permissions requested ONLY when user toggles BLE Proximity ON.
+         */
+        internal fun bleRuntimePermissions(sdkInt: Int): List<String> =
+            if (sdkInt >= Build.VERSION_CODES.S) {
+                listOf(
+                    Manifest.permission.BLUETOOTH_SCAN,
+                    Manifest.permission.BLUETOOTH_ADVERTISE,
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                )
+            } else {
+                listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+
+        internal fun requiredRuntimePermissions(sdkInt: Int): List<String> =
+            startupRuntimePermissions(sdkInt)
 
         internal fun missingRuntimePermissions(
             sdkInt: Int,
             isGranted: (String) -> Boolean,
-        ): List<String> = requiredRuntimePermissions(sdkInt).filterNot(isGranted)
+        ): List<String> = startupRuntimePermissions(sdkInt).filterNot(isGranted)
     }
 }

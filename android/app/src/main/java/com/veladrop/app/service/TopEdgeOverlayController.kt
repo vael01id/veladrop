@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
@@ -1245,12 +1246,14 @@ class TopEdgeOverlayController(
 
     private fun resolveStatusBarHeightPx(): Int {
         val density = app.resources.displayMetrics.density
-        val insetsTop = runCatching {
-            val wi = wm.currentWindowMetrics.windowInsets
-            val barTop = wi.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top
-            val cutoutTop = wi.displayCutout?.safeInsetTop ?: 0
-            maxOf(barTop, cutoutTop)
-        }.getOrDefault(0)
+        val insetsTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val wi = wm.currentWindowMetrics.windowInsets
+                val barTop = wi.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top
+                val cutoutTop = wi.displayCutout?.safeInsetTop ?: 0
+                maxOf(barTop, cutoutTop)
+            }.getOrDefault(0)
+        } else 0
         if (insetsTop > 0) return insetsTop
         val resId = app.resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (resId > 0) app.resources.getDimensionPixelSize(resId) else (34f * density).toInt()
@@ -1274,7 +1277,9 @@ class TopEdgeOverlayController(
             gravity = Gravity.TOP or Gravity.START
             x = (10f * density).toInt()
             y = statusBarH + (stackIndex * 34f * density).toInt()
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
     }
 
@@ -2076,7 +2081,9 @@ class TopEdgeOverlayController(
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
     }
 

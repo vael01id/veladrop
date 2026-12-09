@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/vael01id/veladrop?style=flat-square&color=1e2330&labelColor=14171e)](https://github.com/vael01id/veladrop/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-1e2330?style=flat-square&labelColor=14171e)](LICENSE)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Android%2013%2B%20%7C%20Linux-1e2330?style=flat-square&labelColor=14171e)](#download--install)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Android%208.0%2B%20%7C%20Linux-1e2330?style=flat-square&labelColor=14171e)](#download--install)
 
 <!-- Milestone 4: Visual Demo Media (Hero side-by-side Animated WebP / 60 FPS MP4 via GitHub user-attachments) -->
 
@@ -16,11 +16,11 @@ Vela moves files, folders, and clipboard content directly between your devices o
 
 ### Core Capabilities
 
-- **Celestial Drag-to-Portal** — Drag files or folders to the top edge of your screen on Windows, Android, or Linux (Wayland/Hyprland) to drop them straight onto your target device.
-- **Quick Beam Mini-Gallery Overlay (Android)** — Pull from the edge pill in any app to browse albums (`All`, `Photos`, `Videos`, `Camera`, `Screenshots`, etc.), scroll older media with pagination, multi-select into a single drag stack, or open the `Files` picker — even on devices whose stock gallery lacks global drag-and-drop.
-- **Two-Way Clipboard Sync** — Sync copied text and images automatically across paired devices, or push manually with a single shortcut.
+- **Celestial Drag-to-Portal**: Drag files or folders to the top edge of your screen on Windows, Android, or Linux (Wayland/Hyprland) to drop them straight onto your target device.
+- **Quick Beam Mini-Gallery & Direct Share (Android)**: Pull from the edge pill in any app to browse albums (`All`, `Photos`, `Videos`, `Camera`, `Screenshots`, etc.), scroll older media with pagination, multi-select into a single drag stack, or open the `Files` / `Folder` picker, plus native Android Direct Share targets for 1-tap sending straight to paired devices.
+- **Two-Way Clipboard Sync & Text Selection Beam**: Sync copied text and images automatically across paired devices, push manually with a shortcut, or select any text on Android and tap **Vela** in the text-selection menu (`PROCESS_TEXT`) for 1-tap clipboard beaming.
 - **Flexible Pairing & Guest Sharing** — Automatic LAN discovery, BLE proximity detection, Android NFC HCE tap-to-pair, manual IP/Tailscale pairing, `Everyone (10m)` guest mode, and **Web Drop QR** so any device with a browser can send or receive without installing the app.
-- **Smart Incoming Organization** — Optional auto-sorting into `Images`, `Videos`, `Documents`, and `Archives`, plus drag-out support directly from incoming cards.
+- **Smart Incoming Organization & Custom Save Folder** — Optional auto-sorting into `Images`, `Videos`, `Documents`, and `Archives`, live custom **Save Folder** selection on Windows (across drives without restart), and drag-out support directly from incoming cards.
 - **Keyboard-First Desktop Tray** — Compact slate-obsidian tray launcher with live device filtering, quick actions, and full keyboard navigation.
 
 ---
@@ -45,9 +45,9 @@ Grab the latest signed binaries and `SHA256SUMS.txt` from [GitHub Releases](http
 - **Installer:** `Vela-Setup-<version>.exe`
 - **Portable:** `Vela-Portable-<version>.exe`
 
-### Android (Android 13+ / API 33+)
-- Install `Vela-<version>-android.apk` (signed with APK Signature Scheme v2).
-- Grant nearby devices / notification / overlay permissions when prompted to enable Drag-to-Portal and the Quick Beam edge handle.
+### Android (Android 8.0+ / API 26+)
+- Install `Vela-<version>-android.apk` (signed with APK Signature Scheme v2). Full AGSL portal shaders run on Android 13+, with a smooth 60 FPS fallback on Android 8.0–12.
+- Permissions are requested just-in-time only when you enable optional features (Quick Beam media gallery, BLE proximity, or top-edge portal overlay).
 
 ### Linux (`x86_64` & `arm64`, Wayland + X11)
 Prebuilt `.AppImage`, `.deb`, `.rpm`, and `.pkg.tar.zst` artifacts are published on every release.
@@ -111,7 +111,7 @@ npm run tauri:build
 ```
 
 ### Android (`android/`)
-Requires JDK `17+` and Android SDK (`compileSdk 35`, `minSdk 33`).
+Requires JDK `17+` and Android SDK (`compileSdk 35`, `minSdk 26`).
 
 ```bash
 cd android

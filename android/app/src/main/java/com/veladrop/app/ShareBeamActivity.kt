@@ -47,10 +47,12 @@ class ShareBeamActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        runCatching {
-            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            window.setBackgroundBlurRadius(24)
-            window.attributes = window.attributes.apply { blurBehindRadius = 24 }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.setBackgroundBlurRadius(24)
+                window.attributes = window.attributes.apply { blurBehindRadius = 24 }
+            }
         }
         VelaService.start(this)
 
@@ -110,7 +112,7 @@ class ShareBeamActivity : ComponentActivity() {
                     val firstUri = sharedUris.firstOrNull()
                     if (firstUri != null) {
                         previewThumb = withContext(Dispatchers.IO) {
-                            runCatching { contentResolver.loadThumbnail(firstUri, Size(240, 240), null) }.getOrNull()
+                            NetworkUtils.loadCompatThumbnail(this@ShareBeamActivity, firstUri, maxDim = 240)
                         }
                     }
                 }

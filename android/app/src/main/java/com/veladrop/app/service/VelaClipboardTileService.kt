@@ -1,5 +1,6 @@
 package com.veladrop.app.service
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -19,10 +20,13 @@ class VelaClipboardTileService : TileService() {
         val app = application as? VelaApp
         val hasOnline = app?.repository?.targetDevices()?.any { it.online && it.paired } == true
         tile.state = if (hasOnline) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.subtitle = if (hasOnline) "Tap to Sync" else "Paired PC Offline"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = if (hasOnline) "Tap to Sync" else "Paired PC Offline"
+        }
         tile.updateTile()
     }
 
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
         VelaService.start(this)

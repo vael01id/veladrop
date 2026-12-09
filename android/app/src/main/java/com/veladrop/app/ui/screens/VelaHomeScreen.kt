@@ -408,14 +408,22 @@ fun VelaHomeScreen(
                             contentPadding = PaddingValues(bottom = 26.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            // Compact Obsidian Glass setup banner whenever permissions remain ungranted
-                            val missingPerms = permissions.filter { !it.granted }
-                            if (missingPerms.isNotEmpty()) {
+                            // Calm optional monochrome card for Celestial Portal & Edge Pill (never forced at startup)
+                            val missingOverlay = permissions.firstOrNull { it.id == "overlay" && !it.granted }
+                            if (missingOverlay != null) {
+                                item {
+                                    OptionalPortalOverlayCard(
+                                        onEnable = missingOverlay.onGrant,
+                                    )
+                                }
+                            }
+                            val missingLegacyStorage = permissions.firstOrNull { it.id == "legacy_storage" && !it.granted }
+                            if (missingLegacyStorage != null) {
                                 item {
                                     CompactSetupBanner(
-                                        missingCount = missingPerms.size,
-                                        nextLabel = missingPerms.first().label,
-                                        onOpenSetup = { showManualSetupDialog = true },
+                                        missingCount = 1,
+                                        nextLabel = missingLegacyStorage.label,
+                                        onOpenSetup = missingLegacyStorage.onGrant,
                                     )
                                 }
                             }
@@ -1312,6 +1320,47 @@ fun VelaHomeScreen(
                 CelestialTextField(value = lan, onValueChange = { lan = it }, label = "Optional Relay Server (host:port)")
                 CelestialTextField(value = ts, onValueChange = { ts = it }, label = "Optional Fallback Relay")
                 CelestialTextField(value = tok, onValueChange = { tok = it }, label = "Optional Relay Token")
+                val optionalSettingsPerms = permissions.filter { it.id == "overlay" || it.id == "battery" || it.id == "legacy_storage" }
+                if (optionalSettingsPerms.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    optionalSettingsPerms.forEach { perm ->
+                        val rowShape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(palette.backgroundElevated)
+                                .border(0.75.dp, palette.hairline, rowShape)
+                                .clickable(enabled = !perm.granted) { perm.onGrant() }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (perm.id == "overlay") "Celestial Portal & Edge Pill" else perm.label,
+                                    color = palette.textPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = perm.description,
+                                    color = palette.textSecondary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    maxLines = 2,
+                                )
+                            }
+                            Text(
+                                text = if (perm.granted) "On" else "Enable",
+                                color = if (perm.granted) palette.textSecondary else palette.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(2.dp))
                 QuietGlassButton(
                     text = "Preview Celestial Incoming Portal",
@@ -1757,6 +1806,52 @@ private fun StripDivider() {
             .height(11.dp)
             .background(HmosTheme.colors.hairline),
     )
+}
+
+@Composable
+private fun OptionalPortalOverlayCard(
+    onEnable: () -> Unit,
+) {
+    val palette = HmosTheme.colors
+    CelestialGlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        cornerRadius = 20.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onEnable)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Enable Celestial Portal & Edge Pill",
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Optional floating drop portal & quick-beam handle over other apps",
+                    color = palette.textSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                )
+            }
+            QuietGlassButton(
+                text = "Enable",
+                height = 32.dp,
+                horizontalPadding = 12.dp,
+                onClick = onEnable,
+            )
+        }
+    }
 }
 
 @Composable

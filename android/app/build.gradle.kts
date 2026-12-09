@@ -20,7 +20,7 @@ android {
 
     defaultConfig {
         applicationId = "com.veladrop.app"
-        minSdk = 33
+        minSdk = 26
         targetSdk = 35
         versionCode = 16
         versionName = "2.1.5"

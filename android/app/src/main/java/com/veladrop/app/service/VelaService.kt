@@ -18,6 +18,7 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import android.os.Build
 import android.os.IBinder
 import android.util.Base64
 import android.util.Log
@@ -92,11 +93,15 @@ class VelaService : Service() {
     override fun onCreate() {
         super.onCreate()
         createMinimalSilentChannel()
-        startForeground(
-            NOTIFICATION_ID,
-            buildMinimalNotification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                buildMinimalNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, buildMinimalNotification())
+        }
 
         overlayController = TopEdgeOverlayController(app, serviceScope)
         overlayController.start()

@@ -118,7 +118,12 @@ fun rememberMediaThumbnail(uri: Uri?, kind: String): Bitmap? {
         }
         value = withContext(Dispatchers.IO) {
             runCatching {
-                context.contentResolver.loadThumbnail(uri, Size(168, 168), null)
+                com.veladrop.app.net.NetworkUtils.loadCompatThumbnail(
+                    context = context,
+                    uri = uri,
+                    maxDim = 168,
+                    isVideo = kind == "video",
+                )
             }.getOrNull()?.also { ThumbMemoryCache.put(uri.toString(), it) }
         }
     }

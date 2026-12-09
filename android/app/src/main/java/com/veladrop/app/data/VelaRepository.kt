@@ -3,6 +3,7 @@ package com.veladrop.app.data
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Log
@@ -1122,15 +1123,16 @@ class VelaRepository(
 
             runCatching {
                 val nowSec = System.currentTimeMillis() / 1000L
+                val pathColName = mediaStorePathColumn()
                 val projection = arrayOf(
                     MediaStore.Images.Media._ID,
                     MediaStore.Images.Media.DISPLAY_NAME,
                     MediaStore.Images.Media.SIZE,
                     MediaStore.Images.Media.MIME_TYPE,
                     MediaStore.Images.Media.DATE_ADDED,
-                    MediaStore.Images.Media.RELATIVE_PATH,
+                    pathColName,
                 )
-                val selection = "${MediaStore.MediaColumns.IS_TRASHED} = 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.SIZE} > 0 AND ${MediaStore.MediaColumns.DATE_ADDED} <= ?"
+                val selection = buildVisibleSelection(extraClauses = listOf("${MediaStore.MediaColumns.DATE_ADDED} <= ?"))
                 val selectionArgs = arrayOf((nowSec + FUTURE_SKEW_GRACE_SEC).toString())
                 val sort = buildMediaStoreSortOrder()
                 val imgItems = mutableListOf<QuickBeamItem>()
@@ -1146,7 +1148,7 @@ class VelaRepository(
                     val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
                     val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
                     val addedCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
-                    val relCol = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                    val relCol = cursor.getColumnIndex(pathColName)
                     while (cursor.moveToNext() && imgItems.size < 12) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: "IMG_$id.jpg"
@@ -1175,41 +1177,43 @@ class VelaRepository(
                 result += sortQuickBeamMedia(imgItems)
             }
 
-            runCatching {
-                val dlProj = arrayOf(
-                    MediaStore.Downloads._ID,
-                    MediaStore.Downloads.DISPLAY_NAME,
-                    MediaStore.Downloads.SIZE,
-                    MediaStore.Downloads.MIME_TYPE,
-                )
-                context.contentResolver.query(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    dlProj,
-                    null,
-                    null,
-                    "${MediaStore.Downloads.DATE_MODIFIED} DESC",
-                )?.use { cursor ->
-                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
-                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
-                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
-                    val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.MIME_TYPE)
-                    var count = 0
-                    while (cursor.moveToNext() && count < 8) {
-                        val id = cursor.getLong(idCol)
-                        val name = cursor.getString(nameCol) ?: continue
-                        val size = cursor.getLong(sizeCol)
-                        val mime = cursor.getString(mimeCol) ?: NetworkUtils.guessMimeFromName(name)
-                        val uri = Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
-                        result += QuickBeamItem(
-                            id = "dl_$id",
-                            label = name,
-                            subtitle = NetworkUtils.formatBytes(size),
-                            kind = if (mime.startsWith("image/")) "image" else "file",
-                            uri = uri,
-                            mime = mime,
-                            sizeBytes = size,
-                        )
-                        count++
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    val dlProj = arrayOf(
+                        MediaStore.Downloads._ID,
+                        MediaStore.Downloads.DISPLAY_NAME,
+                        MediaStore.Downloads.SIZE,
+                        MediaStore.Downloads.MIME_TYPE,
+                    )
+                    context.contentResolver.query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        dlProj,
+                        null,
+                        null,
+                        "${MediaStore.Downloads.DATE_MODIFIED} DESC",
+                    )?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                        val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+                        val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.MIME_TYPE)
+                        var count = 0
+                        while (cursor.moveToNext() && count < 8) {
+                            val id = cursor.getLong(idCol)
+                            val name = cursor.getString(nameCol) ?: continue
+                            val size = cursor.getLong(sizeCol)
+                            val mime = cursor.getString(mimeCol) ?: NetworkUtils.guessMimeFromName(name)
+                            val uri = Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
+                            result += QuickBeamItem(
+                                id = "dl_$id",
+                                label = name,
+                                subtitle = NetworkUtils.formatBytes(size),
+                                kind = if (mime.startsWith("image/")) "image" else "file",
+                                uri = uri,
+                                mime = mime,
+                                sizeBytes = size,
+                            )
+                            count++
+                        }
                     }
                 }
             }
@@ -1243,14 +1247,15 @@ class VelaRepository(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
         )
+        val pathColName = mediaStorePathColumn()
         val projection = arrayOf(
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
             MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.RELATIVE_PATH,
+            pathColName,
             MediaStore.MediaColumns.SIZE,
         )
-        val baseSelection = "${MediaStore.MediaColumns.IS_TRASHED} = 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.SIZE} > 0"
+        val baseSelection = buildVisibleSelection()
         val sortOrder = buildMediaStoreSortOrder()
         for (uri in uris) {
             runCatching {
@@ -1264,7 +1269,7 @@ class VelaRepository(
                     val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                     val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
                     val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-                    val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    val relCol = cursor.getColumnIndex(pathColName)
                     val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                     if (bucketCol < 0) return@use
                     while (cursor.moveToNext()) {
@@ -1373,6 +1378,7 @@ class VelaRepository(
         limit: Int,
     ): List<QuickBeamItem> {
         val nowSec = System.currentTimeMillis() / 1000L
+        val pathColName = mediaStorePathColumn()
         val projection = if (isVideo) {
             arrayOf(
                 MediaStore.Video.Media._ID,
@@ -1382,7 +1388,7 @@ class VelaRepository(
                 MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
                 MediaStore.Video.Media.DATE_ADDED,
                 MediaStore.Video.Media.DATE_MODIFIED,
-                MediaStore.Video.Media.RELATIVE_PATH,
+                pathColName,
                 MediaStore.Video.Media.DURATION,
             )
         } else {
@@ -1394,21 +1400,16 @@ class VelaRepository(
                 MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
                 MediaStore.Images.Media.DATE_ADDED,
                 MediaStore.Images.Media.DATE_MODIFIED,
-                MediaStore.Images.Media.RELATIVE_PATH,
+                pathColName,
             )
         }
-        val baseClauses = mutableListOf(
-            "${MediaStore.MediaColumns.IS_TRASHED} = 0",
-            "${MediaStore.MediaColumns.IS_PENDING} = 0",
-            "${MediaStore.MediaColumns.SIZE} > 0",
-            "${MediaStore.MediaColumns.DISPLAY_NAME} NOT LIKE '.%'",
-            "(${MediaStore.MediaColumns.RELATIVE_PATH} IS NULL OR (${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '%.thumbnails%' AND ${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '%/.%' AND ${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '.%'))",
-        )
-        val minimalBaseClauses = mutableListOf(
-            "${MediaStore.MediaColumns.IS_TRASHED} = 0",
-            "${MediaStore.MediaColumns.IS_PENDING} = 0",
-            "${MediaStore.MediaColumns.SIZE} > 0",
-        )
+        val minimalBaseClauses = buildVisibleClauses().toMutableList()
+        val baseClauses = minimalBaseClauses.toMutableList().apply {
+            add("${MediaStore.MediaColumns.DISPLAY_NAME} NOT LIKE '.%'")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add("(${MediaStore.MediaColumns.RELATIVE_PATH} IS NULL OR (${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '%.thumbnails%' AND ${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '%/.%' AND ${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '.%'))")
+            }
+        }
         val baseArgs = mutableListOf<String>()
         if (!bucketName.isNullOrBlank()) {
             baseClauses += "${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME} = ?"
@@ -1423,23 +1424,36 @@ class VelaRepository(
             queryLimit: Int,
         ): List<QuickBeamItem> {
             val selArgs = (baseArgs + extraArg).toTypedArray()
-            fun buildArgs(clauses: List<String>): Bundle = Bundle().apply {
-                // MUST use QUERY_ARG_SQL_SORT_ORDER (NEVER multi-column QUERY_ARG_SORT_COLUMNS):
-                // AOSP createSqlSortClause() emits "date_added, _id DESC" -> SQLite reads date_added ASC!
-                putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, buildMediaStoreSortOrder())
-                putInt(ContentResolver.QUERY_ARG_LIMIT, queryLimit)
-                putInt(ContentResolver.QUERY_ARG_OFFSET, queryOffset)
-                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, (clauses + extraClause).joinToString(" AND "))
-                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selArgs)
-            }
-
-            val cursorResult = runCatching {
-                context.contentResolver.query(uri, projection, buildArgs(baseClauses), null)
-            }.getOrElse {
-                // Safe fallback if a device ROM rejects RELATIVE_PATH LIKE clauses
+            val useBundleQuery = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            val cursorResult = if (useBundleQuery) {
+                fun buildArgs(clauses: List<String>): Bundle = Bundle().apply {
+                    // MUST use QUERY_ARG_SQL_SORT_ORDER (NEVER multi-column QUERY_ARG_SORT_COLUMNS):
+                    // AOSP createSqlSortClause() emits "date_added, _id DESC" -> SQLite reads date_added ASC!
+                    putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, buildMediaStoreSortOrder())
+                    putInt(ContentResolver.QUERY_ARG_LIMIT, queryLimit)
+                    putInt(ContentResolver.QUERY_ARG_OFFSET, queryOffset)
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, (clauses + extraClause).joinToString(" AND "))
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selArgs)
+                }
                 runCatching {
-                    context.contentResolver.query(uri, projection, buildArgs(minimalBaseClauses), null)
-                }.getOrNull()
+                    context.contentResolver.query(uri, projection, buildArgs(baseClauses), null)
+                }.getOrElse {
+                    runCatching {
+                        context.contentResolver.query(uri, projection, buildArgs(minimalBaseClauses), null)
+                    }.getOrNull()
+                }
+            } else {
+                // API 26..29 fallback: classic 5-arg query with explicit DATE_ADDED DESC, _ID DESC + Kotlin offset/limit slicing
+                val fullSel = (baseClauses + extraClause).joinToString(" AND ")
+                val minSel = (minimalBaseClauses + extraClause).joinToString(" AND ")
+                val sort = buildMediaStoreSortOrder()
+                runCatching {
+                    context.contentResolver.query(uri, projection, fullSel, selArgs, sort)
+                }.getOrElse {
+                    runCatching {
+                        context.contentResolver.query(uri, projection, minSel, selArgs, sort)
+                    }.getOrNull()
+                }
             }
 
             val out = ArrayList<QuickBeamItem>(queryLimit.coerceAtMost(128))
@@ -1451,8 +1465,10 @@ class VelaRepository(
                 val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                 val addedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
                 val modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                val relCol = cursor.getColumnIndex(pathColName)
                 val durCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
+                var skipped = 0
+                val skipTarget = if (useBundleQuery) 0 else queryOffset
                 while (cursor.moveToNext() && out.size < queryLimit) {
                     val id = cursor.getLong(idCol)
                     val defaultName = if (isVideo) "VID_$id.mp4" else "IMG_$id.jpg"
@@ -1460,6 +1476,10 @@ class VelaRepository(
                     val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
                     val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
                     if (!isVisibleQuickBeamMedia(name, relPath, size, isTrashed = 0, isPending = 0)) continue
+                    if (skipped < skipTarget) {
+                        skipped++
+                        continue
+                    }
                     val defaultMime = if (isVideo) "video/mp4" else "image/jpeg"
                     val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)?.takeIf { it.isNotBlank() } ?: defaultMime
                     val bucket = if (bucketCol >= 0) cursor.getString(bucketCol)?.trim().orEmpty() else ""
@@ -1520,6 +1540,25 @@ class VelaRepository(
         private const val MILLIS_THRESHOLD = 10_000_000_000L
         private const val FUTURE_SKEW_GRACE_SEC = 300L
         private const val MILLIS_COMPANION_LIMIT = 60
+
+        private fun mediaStorePathColumn(): String =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.MediaColumns.RELATIVE_PATH
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.MediaColumns.DATA
+            }
+
+        private fun buildVisibleClauses(sdkInt: Int = Build.VERSION.SDK_INT): List<String> = buildList {
+            if (sdkInt >= Build.VERSION_CODES.R) add("${MediaStore.MediaColumns.IS_TRASHED} = 0")
+            if (sdkInt >= Build.VERSION_CODES.Q) add("${MediaStore.MediaColumns.IS_PENDING} = 0")
+            add("${MediaStore.MediaColumns.SIZE} > 0")
+        }
+
+        private fun buildVisibleSelection(
+            sdkInt: Int = Build.VERSION.SDK_INT,
+            extraClauses: List<String> = emptyList(),
+        ): String = (buildVisibleClauses(sdkInt) + extraClauses).joinToString(" AND ")
 
         /**
          * Explicit SQL ORDER BY for MediaStore queries.

@@ -680,6 +680,8 @@ fun QuickBeamSheetOverlayScreen(
     items: List<QuickBeamItem>,
     albums: List<MediaAlbumBucket> = emptyList(),
     clipboardText: String? = null,
+    hasMediaPermission: Boolean = true,
+    onRequestMediaPermission: () -> Unit = {},
     activeFilter: MediaFilterKind = MediaFilterKind.ALL,
     activeBucket: String? = null,
     hasMore: Boolean = false,
@@ -1044,66 +1046,100 @@ fun QuickBeamSheetOverlayScreen(
                     }
                 }
 
-                // Compact Album Filter Chips: All, Photos, Videos + dynamic device buckets
-                Spacer(Modifier.height(9.dp))
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    item(key = "filter_all") {
-                        QuickAlbumChip(
-                            label = "All",
-                            selected = activeFilter == MediaFilterKind.ALL,
-                            onClick = {
-                                haptics.hoverTick()
-                                onSelectFilter(MediaFilterKind.ALL, null)
-                            },
-                        )
-                    }
-                    item(key = "filter_photos") {
-                        QuickAlbumChip(
-                            label = "Photos",
-                            selected = activeFilter == MediaFilterKind.PHOTOS,
-                            onClick = {
-                                haptics.hoverTick()
-                                onSelectFilter(MediaFilterKind.PHOTOS, null)
-                            },
-                        )
-                    }
-                    item(key = "filter_videos") {
-                        QuickAlbumChip(
-                            label = "Videos",
-                            selected = activeFilter == MediaFilterKind.VIDEOS,
-                            onClick = {
-                                haptics.hoverTick()
-                                onSelectFilter(MediaFilterKind.VIDEOS, null)
-                            },
-                        )
-                    }
-                    items(albums, key = { "album_${it.name}" }) { album ->
-                        val isSel = activeFilter == MediaFilterKind.ALBUM && activeBucket == album.name
-                        QuickAlbumChip(
-                            label = album.name,
-                            count = album.count,
-                            selected = isSel,
-                            onClick = {
-                                haptics.hoverTick()
-                                onSelectFilter(MediaFilterKind.ALBUM, album.name)
-                            },
-                        )
+                // Compact Album Filter Chips (shown once Photos & Videos access is granted)
+                if (hasMediaPermission) {
+                    Spacer(Modifier.height(9.dp))
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        item(key = "filter_all") {
+                            QuickAlbumChip(
+                                label = "All",
+                                selected = activeFilter == MediaFilterKind.ALL,
+                                onClick = {
+                                    haptics.hoverTick()
+                                    onSelectFilter(MediaFilterKind.ALL, null)
+                                },
+                            )
+                        }
+                        item(key = "filter_photos") {
+                            QuickAlbumChip(
+                                label = "Photos",
+                                selected = activeFilter == MediaFilterKind.PHOTOS,
+                                onClick = {
+                                    haptics.hoverTick()
+                                    onSelectFilter(MediaFilterKind.PHOTOS, null)
+                                },
+                            )
+                        }
+                        item(key = "filter_videos") {
+                            QuickAlbumChip(
+                                label = "Videos",
+                                selected = activeFilter == MediaFilterKind.VIDEOS,
+                                onClick = {
+                                    haptics.hoverTick()
+                                    onSelectFilter(MediaFilterKind.VIDEOS, null)
+                                },
+                            )
+                        }
+                        items(albums, key = { "album_${it.name}" }) { album ->
+                            val isSel = activeFilter == MediaFilterKind.ALBUM && activeBucket == album.name
+                            QuickAlbumChip(
+                                label = album.name,
+                                count = album.count,
+                                selected = isSel,
+                                onClick = {
+                                    haptics.hoverTick()
+                                    onSelectFilter(MediaFilterKind.ALBUM, album.name)
+                                },
+                            )
+                        }
                     }
                 }
 
                 Spacer(Modifier.height(9.dp))
 
-                // Modern dense 4-column Paginated Gallery Grid (starts immediately at slot 1 with newest media)
+                // Modern dense 4-column Paginated Gallery Grid (or calm JIT Photos & Videos prompt card)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                 ) {
-                    if (items.isEmpty() && !isLoadingMore) {
+                    if (!hasMediaPermission) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF1A1E28))
+                                .border(0.8.dp, Color(0x1CFFFFFF), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Browse Recent Photos & Videos",
+                                color = palette.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Allow gallery access to pick or drag recent media straight into Vela. Files, Folder, and Clipboard already work without it.",
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                            PearlPrimaryButton(
+                                text = "Allow Photos & Videos",
+                                height = 36.dp,
+                                onClick = {
+                                    haptics.hoverTick()
+                                    onRequestMediaPermission()
+                                },
+                            )
+                        }
+                    } else if (items.isEmpty() && !isLoadingMore) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

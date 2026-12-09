@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Vela is 100% offline/local (zero public internet endpoints).
+  Paired Android <-> PC transfers lock onto pinned TLS (:3112/:3113).
+  Android NetworkSecurityConfig <domain-config> does not accept CIDR ranges (192.168.0.0/16,
+  10.0.0.0/8, 100.64.0.0/10), so base-config permits local LAN/Tailscale cleartext solely for
+  initial /health discovery, /pair-request, Web Drop, and HTTP-only Linux peers while trusting
+  only system root CAs. Global android:usesCleartextTraffic="true" is removed from the manifest.
+-->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
 </network-security-config>

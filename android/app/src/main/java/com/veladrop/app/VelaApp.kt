@@ -1421,7 +1421,15 @@ class VelaApp : Application() {
             } else if (mime.startsWith("text/")) {
                 val text = when {
                     mediaStoreUri != null -> contentResolver.openInputStream(mediaStoreUri)?.use { input ->
-                        val bytes = input.readNBytes(262_145)
+                        val maxLen = 262_145
+                        val baos = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (baos.size() < maxLen) {
+                            val n = input.read(buf, 0, minOf(buf.size, maxLen - baos.size()))
+                            if (n <= 0) break
+                            baos.write(buf, 0, n)
+                        }
+                        val bytes = baos.toByteArray()
                         if (bytes.size in 1..262_144) bytes.toString(Charsets.UTF_8) else ""
                     }.orEmpty()
                     file != null && file.exists() && file.length() in 1L..262_144L -> file.readText(Charsets.UTF_8)

@@ -1,6 +1,9 @@
 package com.veladrop.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -8,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,6 +41,13 @@ class QuickBeamSheetActivity : ComponentActivity() {
     private var nfcTriggeredTarget by mutableStateOf<DeviceRecord?>(null)
     private var pendingFilesTarget: DeviceRecord? = null
     private var pendingFolderTarget: DeviceRecord? = null
+    private var mediaPermVersion by mutableIntStateOf(0)
+
+    private val mediaPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        mediaPermVersion++
+    }
 
     private val filesPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -70,10 +81,12 @@ class QuickBeamSheetActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        runCatching {
-            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            window.setBackgroundBlurRadius(24)
-            window.attributes = window.attributes.apply { blurBehindRadius = 24 }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.setBackgroundBlurRadius(24)
+                window.attributes = window.attributes.apply { blurBehindRadius = 24 }
+            }
         }
         VelaService.start(this)
 
@@ -86,6 +99,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
                     val paired = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
                     VelaRepository.sortQuickTargetDevices(paired, activeTargetId)
                 }
+                val hasMediaPermission = remember(mediaPermVersion) { hasGalleryReadPermission() }
 
                 var albums by remember { mutableStateOf<List<MediaAlbumBucket>>(emptyList()) }
                 var activeFilter by remember { mutableStateOf(MediaFilterKind.ALL) }
@@ -93,15 +107,29 @@ class QuickBeamSheetActivity : ComponentActivity() {
                 var items by remember { mutableStateOf<List<QuickBeamItem>>(emptyList()) }
                 var nextOffset by remember { mutableIntStateOf(0) }
                 var hasMore by remember { mutableStateOf(false) }
-                var isLoadingPage by remember { mutableStateOf(true) }
+                var isLoadingPage by remember { mutableStateOf(false) }
                 var cachedClip by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(Unit) {
                     cachedClip = app.readClipboardText()
-                    albums = app.repository.loadMediaAlbums()
                 }
 
-                LaunchedEffect(activeFilter, activeBucket) {
+                LaunchedEffect(hasMediaPermission, mediaPermVersion) {
+                    if (hasMediaPermission) {
+                        albums = app.repository.loadMediaAlbums()
+                    } else {
+                        albums = emptyList()
+                    }
+                }
+
+                LaunchedEffect(hasMediaPermission, mediaPermVersion, activeFilter, activeBucket) {
+                    if (!hasMediaPermission) {
+                        items = emptyList()
+                        nextOffset = 0
+                        hasMore = false
+                        isLoadingPage = false
+                        return@LaunchedEffect
+                    }
                     isLoadingPage = true
                     val page = app.repository.loadQuickGalleryPage(
                         filterKind = activeFilter,
@@ -120,6 +148,13 @@ class QuickBeamSheetActivity : ComponentActivity() {
                     items = items,
                     albums = albums,
                     clipboardText = cachedClip,
+                    hasMediaPermission = hasMediaPermission,
+                    onRequestMediaPermission = {
+                        val req = MainActivity.mediaGalleryRuntimePermissions(Build.VERSION.SDK_INT)
+                        if (req.isNotEmpty()) {
+                            mediaPermissionLauncher.launch(req.toTypedArray())
+                        }
+                    },
                     activeFilter = activeFilter,
                     activeBucket = activeBucket,
                     hasMore = hasMore,
@@ -195,6 +230,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        mediaPermVersion++
         NfcProximityManager.enableReaderMode(
             activity = this,
             onPeerDiscovered = { peer, viaHce ->
@@ -213,6 +249,21 @@ class QuickBeamSheetActivity : ComponentActivity() {
     override fun onStop() {
         ThumbMemoryCache.clear()
         super.onStop()
+    }
+
+    private fun hasGalleryReadPermission(): Boolean {
+        val granted = { perm: String ->
+            ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            granted(Manifest.permission.READ_MEDIA_IMAGES) ||
+                granted(Manifest.permission.READ_MEDIA_VIDEO) ||
+                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            granted(Manifest.permission.READ_MEDIA_IMAGES) || granted(Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

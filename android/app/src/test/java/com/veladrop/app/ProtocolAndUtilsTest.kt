@@ -1208,32 +1208,64 @@ class ProtocolAndUtilsTest {
 
     @Test
     fun runtimePermissionHelperCoversApiLevelsAndFiltersGranted() {
-        val api35 = MainActivity.requiredRuntimePermissions(35)
+        // 1. Progressive startup: ONLY POST_NOTIFICATIONS on API 33+, ZERO popups on API 26..32
+        assertEquals(listOf(android.Manifest.permission.POST_NOTIFICATIONS), MainActivity.startupRuntimePermissions(35))
+        assertEquals(listOf(android.Manifest.permission.POST_NOTIFICATIONS), MainActivity.startupRuntimePermissions(33))
+        assertTrue(MainActivity.startupRuntimePermissions(32).isEmpty())
+        assertTrue(MainActivity.startupRuntimePermissions(30).isEmpty())
+        assertTrue(MainActivity.startupRuntimePermissions(28).isEmpty())
+        assertTrue(MainActivity.startupRuntimePermissions(26).isEmpty())
+
+        // 2. Just-in-Time Media Gallery permissions across API 26..35
         assertEquals(
             listOf(
-                android.Manifest.permission.POST_NOTIFICATIONS,
                 android.Manifest.permission.READ_MEDIA_IMAGES,
                 android.Manifest.permission.READ_MEDIA_VIDEO,
+            ),
+            MainActivity.mediaGalleryRuntimePermissions(33),
+        )
+        assertEquals(
+            listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE),
+            MainActivity.mediaGalleryRuntimePermissions(32),
+        )
+        assertEquals(
+            listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE),
+            MainActivity.mediaGalleryRuntimePermissions(26),
+        )
+
+        // 3. Legacy Downloads write permission ONLY on API 26..28 (API 29+ uses Scoped Storage)
+        assertEquals(listOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), MainActivity.legacyStorageWritePermissions(26))
+        assertEquals(listOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), MainActivity.legacyStorageWritePermissions(28))
+        assertTrue(MainActivity.legacyStorageWritePermissions(29).isEmpty())
+        assertTrue(MainActivity.legacyStorageWritePermissions(35).isEmpty())
+
+        // 4. Just-in-Time BLE permissions (API 31+ Bluetooth runtime, API 26..30 Fine Location)
+        assertEquals(
+            listOf(
                 android.Manifest.permission.BLUETOOTH_SCAN,
                 android.Manifest.permission.BLUETOOTH_ADVERTISE,
                 android.Manifest.permission.BLUETOOTH_CONNECT,
             ),
-            api35,
+            MainActivity.bleRuntimePermissions(31),
+        )
+        assertEquals(
+            listOf(android.Manifest.permission.ACCESS_FINE_LOCATION),
+            MainActivity.bleRuntimePermissions(30),
+        )
+        assertEquals(
+            listOf(android.Manifest.permission.ACCESS_FINE_LOCATION),
+            MainActivity.bleRuntimePermissions(26),
         )
 
-        val api31 = MainActivity.requiredRuntimePermissions(31)
-        assertEquals(3, api31.size)
-        assertFalse(api31.contains(android.Manifest.permission.POST_NOTIFICATIONS))
-
-        val missing = MainActivity.missingRuntimePermissions(35) { perm ->
-            perm == android.Manifest.permission.POST_NOTIFICATIONS ||
-                perm == android.Manifest.permission.BLUETOOTH_SCAN
-        }
-        assertEquals(4, missing.size)
-        assertFalse(missing.contains(android.Manifest.permission.POST_NOTIFICATIONS))
-        assertFalse(missing.contains(android.Manifest.permission.BLUETOOTH_SCAN))
-        assertTrue(missing.contains(android.Manifest.permission.READ_MEDIA_IMAGES))
-        assertTrue(missing.contains(android.Manifest.permission.BLUETOOTH_CONNECT))
+        // 5. Missing startup runtime filter
+        assertEquals(
+            listOf(android.Manifest.permission.POST_NOTIFICATIONS),
+            MainActivity.missingRuntimePermissions(35) { false },
+        )
+        assertTrue(
+            MainActivity.missingRuntimePermissions(35) { it == android.Manifest.permission.POST_NOTIFICATIONS }.isEmpty(),
+        )
+        assertTrue(MainActivity.missingRuntimePermissions(31) { false }.isEmpty())
     }
 
     @Test
@@ -2161,6 +2193,97 @@ class ProtocolAndUtilsTest {
         )
         assertNull(
             com.veladrop.app.data.DirectShareShortcutManager.resolveDirectTarget("vela_peer_unknown", null, peers),
+        )
+    }
+
+    @Test
+    fun processTextExtractionAndOnlineTargetResolution() {
+        // 1. Extraction trims whitespace and ignores null / empty / blank strings
+        assertNull(ProcessTextBeamActivity.extractProcessText(null))
+        assertNull(ProcessTextBeamActivity.extractProcessText(""))
+        assertNull(ProcessTextBeamActivity.extractProcessText("   \n\t  "))
+        assertEquals("https://example.com", ProcessTextBeamActivity.extractProcessText("  https://example.com \n"))
+
+        // 2. Target resolution prefers online active paired device, ignores self/unpaired/offline
+        val selfDev = DeviceRecord(deviceId = "self-1", name = "Garnet", kind = "phone", online = true, paired = true)
+        val stranger = DeviceRecord(deviceId = "stranger", name = "StrangerPC", kind = "pc", online = true, paired = false)
+        val offlinePc = DeviceRecord(deviceId = "pc-off", name = "OfflinePC", kind = "pc", online = false, paired = true)
+        val onlinePc = DeviceRecord(deviceId = "pc-1", name = "Workstation", kind = "pc", online = true, paired = true)
+        val onlineOther = DeviceRecord(deviceId = "pc-2", name = "AlphaPC", kind = "pc", online = true, paired = true)
+        val alwaysOn = DeviceRecord(deviceId = "srv-1", name = "Vault", kind = "server", online = true, paired = true, alwaysOn = true)
+
+        assertEquals(
+            onlinePc,
+            ProcessTextBeamActivity.resolveProcessTextTarget(
+                allDevices = listOf(selfDev, stranger, offlinePc, onlineOther, onlinePc, alwaysOn),
+                selfDeviceId = "self-1",
+                activeTargetId = "pc-1",
+            ),
+        )
+        // Offline active target falls back to online paired peer
+        assertEquals(
+            onlineOther,
+            ProcessTextBeamActivity.resolveProcessTextTarget(
+                allDevices = listOf(selfDev, stranger, offlinePc, onlineOther, alwaysOn),
+                selfDeviceId = "self-1",
+                activeTargetId = "pc-off",
+            ),
+        )
+        // Returns null when no paired peer is online
+        assertNull(
+            ProcessTextBeamActivity.resolveProcessTextTarget(
+                allDevices = listOf(selfDev, stranger, offlinePc),
+                selfDeviceId = "self-1",
+                activeTargetId = "pc-off",
+            ),
+        )
+    }
+
+    @Test
+    fun legacyDownloadsApi26To28VsScopedStorageApi29Plus() {
+        assertFalse(NetworkUtils.usesScopedMediaStore(26))
+        assertFalse(NetworkUtils.usesScopedMediaStore(28))
+        assertTrue(NetworkUtils.usesScopedMediaStore(29))
+        assertTrue(NetworkUtils.usesScopedMediaStore(35))
+
+        val downloadsRoot = java.io.File("/storage/emulated/0/Download")
+        val photoPlan = NetworkUtils.planSmartDestination(
+            defaultDropDir = VelaConfig.DEFAULT_DROP_DIR,
+            rawName = "shot.jpg",
+            mime = "image/jpeg",
+            sortByCategory = true,
+        )
+        val legacyPhotoDir = NetworkUtils.planLegacyDownloadsDir(downloadsRoot, photoPlan, relPath = null)
+        assertEquals(
+            java.io.File("/storage/emulated/0/Download/Vela/Images").path,
+            legacyPhotoDir.path,
+        )
+
+        val flatPlan = NetworkUtils.planSmartDestination(
+            defaultDropDir = VelaConfig.DEFAULT_DROP_DIR,
+            rawName = "archive.zip",
+            mime = "application/zip",
+            sortByCategory = false,
+        )
+        val legacyFlatDir = NetworkUtils.planLegacyDownloadsDir(downloadsRoot, flatPlan, relPath = null)
+        assertEquals(
+            java.io.File("/storage/emulated/0/Download/Vela").path,
+            legacyFlatDir.path,
+        )
+
+        val nestedRel = NetworkUtils.sanitizeRelativePath("ProjectX/docs/spec.pdf")
+        assertTrue(nestedRel != null)
+        val nestedPlan = NetworkUtils.planSmartDestination(
+            defaultDropDir = VelaConfig.DEFAULT_DROP_DIR,
+            rawName = "spec.pdf",
+            mime = "application/pdf",
+            sortByCategory = true,
+            relPath = nestedRel,
+        )
+        val legacyNestedDir = NetworkUtils.planLegacyDownloadsDir(downloadsRoot, nestedPlan, relPath = nestedRel)
+        assertEquals(
+            java.io.File("/storage/emulated/0/Download/Vela/ProjectX/docs").path,
+            legacyNestedDir.path,
         )
     }
 }

@@ -6,7 +6,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -55,6 +57,8 @@ class ScopedSaveTarget(
     val contentUri: Uri?,
     val fallbackFile: File?,
     initialDisplayName: String,
+    private val needsMediaScan: Boolean = false,
+    private val mimeType: String = "application/octet-stream",
 ) {
     @Volatile
     var displayName: String = initialDisplayName
@@ -84,10 +88,12 @@ class ScopedSaveTarget(
     fun commit(): String {
         val uri = contentUri
         if (uri != null) {
-            val done = ContentValues().apply {
-                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val done = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                runCatching { context.contentResolver.update(uri, done, null, null) }
             }
-            runCatching { context.contentResolver.update(uri, done, null, null) }
             runCatching {
                 context.contentResolver.query(
                     uri,
@@ -100,6 +106,19 @@ class ScopedSaveTarget(
                         val name = cursor.getString(0)
                         if (!name.isNullOrBlank()) displayName = name
                     }
+                }
+            }
+        } else if (needsMediaScan) {
+            val fb = fallbackFile
+            if (fb != null && fb.exists()) {
+                // API 26..28 legacy Downloads path: trigger MediaScanner so received media appears immediately in Gallery
+                runCatching {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(fb.absolutePath),
+                        arrayOf(mimeType),
+                        null,
+                    )
                 }
             }
         }
@@ -444,6 +463,31 @@ object NetworkUtils {
         return rel.trimStart('/')
     }
 
+    fun usesScopedMediaStore(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.Q
+
+    /**
+     * Pure planner for API 26..28 (Android 8..9) public Downloads/Vela/... directory path,
+     * preserving smart category folders and nested folder-drop relative paths safely.
+     */
+    fun planLegacyDownloadsDir(
+        downloadsRoot: File,
+        plan: SmartDestinationPlan,
+        relPath: SanitizedRelPath? = null,
+    ): File {
+        val nestedRelDir = relPath?.relDir?.trim()?.trim('/').orEmpty()
+        if (nestedRelDir.isNotEmpty()) {
+            return File(downloadsRoot, "Vela/$nestedRelDir")
+        }
+        val msRel = mediaStoreRelativePath(plan).trim('/')
+        val sub = when {
+            msRel.equals("Download", ignoreCase = true) -> "Vela"
+            msRel.startsWith("Download/", ignoreCase = true) -> msRel.substring("Download/".length).ifBlank { "Vela" }
+            msRel.startsWith("Downloads/", ignoreCase = true) -> msRel.substring("Downloads/".length).ifBlank { "Vela" }
+            else -> "Vela/${plan.category}"
+        }
+        return File(downloadsRoot, sub)
+    }
+
     fun openScopedSaveTarget(
         context: Context,
         defaultDropDir: String,
@@ -456,26 +500,47 @@ object NetworkUtils {
         val hasNestedDir = relPath != null && relPath.relDir.isNotEmpty()
         val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: guessMimeFromName(plan.safeName)
-        val msRelPath = mediaStoreRelativePath(plan)
-        val collection: Uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        val mediaUri = runCatching {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, plan.safeName)
-                put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, msRelPath)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            context.contentResolver.insert(collection, values)
-        }.getOrNull()
 
-        if (mediaUri != null) {
-            return ScopedSaveTarget(
-                context = context,
-                plan = plan,
-                contentUri = mediaUri,
-                fallbackFile = null,
-                initialDisplayName = plan.safeName,
-            )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val msRelPath = mediaStoreRelativePath(plan)
+            val collection: Uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            val mediaUri = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, plan.safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, msRelPath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                context.contentResolver.insert(collection, values)
+            }.getOrNull()
+
+            if (mediaUri != null) {
+                return ScopedSaveTarget(
+                    context = context,
+                    plan = plan,
+                    contentUri = mediaUri,
+                    fallbackFile = null,
+                    initialDisplayName = plan.safeName,
+                    mimeType = resolvedMime,
+                )
+            }
+        } else {
+            // API 26..28 (Android 8..9): write directly to public Downloads/Vela/... and MediaScan on commit
+            @Suppress("DEPRECATION")
+            val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val legacyDir = planLegacyDownloadsDir(downloadsRoot, plan, relPath)
+            if ((legacyDir.exists() || legacyDir.mkdirs()) && legacyDir.canWrite()) {
+                val targetFile = resolveUniqueFileInDir(context, legacyDir.absolutePath, plan.safeName)
+                return ScopedSaveTarget(
+                    context = context,
+                    plan = plan.copy(dirPath = legacyDir.absolutePath),
+                    contentUri = null,
+                    fallbackFile = targetFile,
+                    initialDisplayName = targetFile.name,
+                    needsMediaScan = true,
+                    mimeType = resolvedMime,
+                )
+            }
         }
 
         val fallbackBase = File(
@@ -489,6 +554,8 @@ object NetworkUtils {
             contentUri = null,
             fallbackFile = fallbackFile,
             initialDisplayName = fallbackFile.name,
+            needsMediaScan = true,
+            mimeType = resolvedMime,
         )
     }
 
@@ -619,6 +686,65 @@ object NetworkUtils {
         Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }.getOrNull()
 
+    /**
+     * API 26+ thumbnail loader: uses ContentResolver.loadThumbnail on API 29+ and
+     * MediaMetadataRetriever / sampled BitmapFactory decode on API 26..28.
+     */
+    fun loadCompatThumbnail(
+        context: Context,
+        uri: Uri,
+        maxDim: Int = 168,
+        isVideo: Boolean = false,
+    ): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val native = runCatching {
+                context.contentResolver.loadThumbnail(uri, Size(maxDim, maxDim), null)
+            }.getOrNull()
+            if (native != null) return native
+        }
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        if (isVideo || mime.startsWith("video/")) {
+            return runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: return null
+                    val scale = maxDim.toFloat() / max(frame.width, frame.height).coerceAtLeast(1)
+                    if (scale < 1f) {
+                        Bitmap.createScaledBitmap(
+                            frame,
+                            (frame.width * scale).roundToInt().coerceAtLeast(1),
+                            (frame.height * scale).roundToInt().coerceAtLeast(1),
+                            true,
+                        ).also { if (it !== frame) frame.recycle() }
+                    } else frame
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()
+        }
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
+                sample *= 2
+            }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(
+                    it,
+                    null,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    },
+                )
+            }
+        }.getOrNull()
+    }
+
     fun createMediaMicroThumbBase64(
         context: Context,
         uri: Uri,
@@ -631,17 +757,7 @@ object NetworkUtils {
         }
         if (mime.startsWith("video/")) {
             return runCatching {
-                val frame = runCatching {
-                    context.contentResolver.loadThumbnail(uri, Size(maxDim, maxDim), null)
-                }.getOrNull() ?: runCatching {
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(context, uri)
-                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    } finally {
-                        runCatching { retriever.release() }
-                    }
-                }.getOrNull() ?: return null
+                val frame = loadCompatThumbnail(context, uri, maxDim = maxDim, isVideo = true) ?: return null
                 val scale = maxDim.toFloat() / max(frame.width, frame.height).coerceAtLeast(1)
                 val scaled = if (scale < 1f) {
                     Bitmap.createScaledBitmap(

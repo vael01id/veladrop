@@ -1,5 +1,6 @@
 package com.veladrop.app.service
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -16,14 +17,17 @@ class VelaTileService : TileService() {
         val app = application as VelaApp
         val status = app.repository.connection.value
         tile.state = if (status is ConnectionStatus.Connected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.subtitle = when (status) {
-            is ConnectionStatus.Connected -> "${status.routeLabel} Ready"
-            is ConnectionStatus.Connecting -> "Connecting"
-            is ConnectionStatus.Disconnected -> "Tap to Beam"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = when (status) {
+                is ConnectionStatus.Connected -> "${status.routeLabel} Ready"
+                is ConnectionStatus.Connecting -> "Connecting"
+                is ConnectionStatus.Disconnected -> "Tap to Beam"
+            }
         }
         tile.updateTile()
     }
 
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
         VelaService.start(this)

@@ -77,7 +77,7 @@ class VelaConfig(context: Context) {
         }
 
     var bleProximityEnabled: Boolean
-        get() = prefs.getBoolean(KEY_BLE_PROXIMITY_ENABLED, true)
+        get() = prefs.getBoolean(KEY_BLE_PROXIMITY_ENABLED, false)
         set(value) {
             prefs.edit().putBoolean(KEY_BLE_PROXIMITY_ENABLED, value).apply()
         }

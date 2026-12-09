@@ -71,7 +71,7 @@ class WifiDirectManager(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
         } else {
-            emptyArray()
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
     @SuppressLint("MissingPermission")
@@ -139,7 +139,9 @@ class WifiDirectManager(
         val ch = channel
         if (mgr != null && ch != null) {
             runCatching { mgr.stopPeerDiscovery(ch, null) }
-            runCatching { ch.close() }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                runCatching { ch.close() }
+            }
         }
         channel = null
         p2pManager = null
