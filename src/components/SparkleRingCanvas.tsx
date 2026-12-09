@@ -89,7 +89,7 @@ function createParticles(): BokehParticle[] {
       spriteIndex,
       delay: Math.random() * 0.18 + (isStrayOuter ? 0.18 + Math.random() * 0.17 : 0),
       isStrayOuter,
-      ambient: i < 140,
+      ambient: i < 36,
       ambientSpeed: (i % 2 === 0 ? 1 : -1) * (0.08 + Math.random() * 0.16),
       twinklePhase: Math.random() * Math.PI * 2,
       twinkleSpeed: 2.2 + Math.random() * 3.4,
@@ -231,7 +231,7 @@ export function SparkleRingCanvas() {
               const livingR = finalR + wave * settleT
               x = cx + Math.cos(orbitAngle) * livingR
               y = cy + Math.sin(orbitAngle) * livingR
-              alpha = (0.32 + 0.48 * twinkle) * (0.55 + 0.45 * settleT)
+              alpha = (0.18 + 0.3 * twinkle) * (0.55 + 0.45 * settleT)
             } else {
               const fadeT = Math.min(1, postT / 0.55)
               x = finalX
