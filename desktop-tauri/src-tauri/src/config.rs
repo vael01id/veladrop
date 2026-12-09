@@ -184,9 +184,12 @@ pub fn load_config() -> DesktopConfig {
     let config_dir = app_data.join("Vela");
     let config_path = config_dir.join("config.json");
     let paired_path = config_dir.join("paired.json");
-    let default_drop_dir = dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Downloads")
+    let default_drop_dir = dirs::download_dir()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Downloads")
+        })
         .join("Vela");
 
     // One-time auto-migration from legacy %APPDATA%\FluxBeam -> %APPDATA%\Vela
@@ -214,6 +217,24 @@ pub fn load_config() -> DesktopConfig {
                     } else {
                         let _ = fs::copy(&legacy_cfg, &config_path);
                     }
+                }
+            }
+        }
+    }
+
+    // One-time auto-migration from legacy ~/.config/veladrop -> ~/.config/Vela on Linux
+    #[cfg(target_os = "linux")]
+    {
+        let linux_legacy_dir = app_data.join("veladrop");
+        if !config_dir.exists() && linux_legacy_dir.exists() {
+            if fs::create_dir_all(&config_dir).is_ok() {
+                let lp = linux_legacy_dir.join("paired.json");
+                if lp.exists() {
+                    let _ = fs::copy(&lp, &paired_path);
+                }
+                let lc = linux_legacy_dir.join("config.json");
+                if lc.exists() {
+                    let _ = fs::copy(&lc, &config_path);
                 }
             }
         }

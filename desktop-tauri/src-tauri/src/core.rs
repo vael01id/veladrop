@@ -515,6 +515,15 @@ impl VelaCore {
 
         // Schedule initial idle working-set trim 3s after boot
         self.schedule_idle_trim();
+
+        #[cfg(target_os = "linux")]
+        if !std::env::args().any(|a| a == "--background") {
+            let c_show = self.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                c_show.show_popover();
+            });
+        }
     }
 
     pub fn shutdown(&self) {
@@ -1048,6 +1057,8 @@ impl VelaCore {
         if let Some(hwnd) = window_hwnd(&win) {
             win32_native::install_overlay_noactivate_subclass(hwnd);
         }
+        #[cfg(target_os = "linux")]
+        crate::linux_native::setup_linux_overlay_window(&win);
 
         // Authoritative Rust-side WindowEvent::DragDrop handler (zero JS listener race!)
         if let Some(core_arc) = app.try_state::<Arc<VelaCore>>().map(|s| s.inner().clone()) {
@@ -1148,6 +1159,8 @@ impl VelaCore {
                     false,
                 );
             }
+            #[cfg(target_os = "linux")]
+            crate::linux_native::show_linux_overlay(&ov, &[], true);
         }
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if !self.escape_registered.swap(true, Ordering::SeqCst) {
@@ -1181,6 +1194,10 @@ impl VelaCore {
             g.last_overlay_clickable = false;
         }
         self.sync_overlay_window();
+        #[cfg(target_os = "linux")]
+        if let Some(ref probe) = *self.native_probe.read().unwrap() {
+            probe.show(0, 0, 0, 0);
+        }
         self.broadcast_state();
     }
 
@@ -1270,6 +1287,8 @@ impl VelaCore {
                     if let Some(hwnd) = window_hwnd(&ov) {
                         win32_native::configure_overlay_window_styles(hwnd, false, true);
                     }
+                    #[cfg(target_os = "linux")]
+                    crate::linux_native::apply_linux_overlay_input_rects(&ov, &[], true);
                 }
             }
             return;
@@ -1284,16 +1303,28 @@ impl VelaCore {
                 if let Some(hwnd) = window_hwnd(&ov) {
                     win32_native::configure_overlay_window_styles(hwnd, ignore, true);
                 }
+                #[cfg(target_os = "linux")]
+                crate::linux_native::apply_linux_overlay_input_rects(&ov, &[], !ignore);
             }
         }
     }
 
     pub fn set_interactive_rects(&self, rects: Vec<InteractiveRect>) {
-        let needs_hit = {
+        let (needs_hit, full_interactive) = {
             let mut g = self.state.write().unwrap();
-            g.interactive_rects = rects;
-            g.needs_interactive_hit_test()
+            g.interactive_rects = rects.clone();
+            (
+                g.needs_interactive_hit_test(),
+                g.overlay_mode == OverlayMode::Portal || g.drag_armed,
+            )
         };
+        #[cfg(target_os = "linux")]
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(ov) = app.get_webview_window("overlay") {
+                crate::linux_native::apply_linux_overlay_input_rects(&ov, &rects, full_interactive);
+            }
+        }
+        let _ = full_interactive;
         if needs_hit {
             self.poll_cursor_hit_test();
         }
@@ -1328,6 +1359,8 @@ impl VelaCore {
                         false,
                     );
                 }
+                #[cfg(target_os = "linux")]
+                crate::linux_native::show_linux_overlay(&ov, &[], true);
             }
             return;
         }
@@ -1353,6 +1386,11 @@ impl VelaCore {
                         !keep_clickable,
                     );
                 }
+                #[cfg(target_os = "linux")]
+                {
+                    let rects = self.state.read().unwrap().interactive_rects.clone();
+                    crate::linux_native::show_linux_overlay(&ov, &rects, keep_clickable);
+                }
                 if needs_hit {
                     self.poll_cursor_hit_test();
                     self.hit_test_wake.notify_one();
@@ -1367,8 +1405,14 @@ impl VelaCore {
                     if let Some(hwnd) = window_hwnd(&ov) {
                         win32_native::hide_overlay_click_through(hwnd);
                     }
+                    #[cfg(target_os = "linux")]
+                    crate::linux_native::hide_linux_overlay(&ov);
                     let _ = ov.hide();
                 }
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(ref probe) = *self.native_probe.read().unwrap() {
+                probe.show(0, 0, 0, 0);
             }
             self.schedule_idle_trim();
         }
@@ -1527,8 +1571,14 @@ impl VelaCore {
 
         if let Ok(win) = builder.build() {
             let core_blur = self.clone();
+            let opened_at = std::time::Instant::now();
             win.on_window_event(move |ev| {
                 if let tauri::WindowEvent::Focused(false) = ev {
+                    #[cfg(target_os = "linux")]
+                    if opened_at.elapsed() < Duration::from_millis(280) {
+                        return;
+                    }
+                    let _ = &opened_at;
                     if !core_blur.is_dialog_open() {
                         core_blur.destroy_popover();
                     }
@@ -1788,6 +1838,10 @@ impl VelaCore {
             }
         }
         self.sync_overlay_window();
+        #[cfg(target_os = "linux")]
+        if let Some(ref probe) = *self.native_probe.read().unwrap() {
+            probe.show(0, 0, 0, 0);
+        }
         self.broadcast_state();
     }
 
@@ -2521,6 +2575,10 @@ impl VelaCore {
             let _ = tx.send(accepted);
         }
         self.sync_overlay_window();
+        #[cfg(target_os = "linux")]
+        if let Some(ref probe) = *self.native_probe.read().unwrap() {
+            probe.show(0, 0, 0, 0);
+        }
         self.broadcast_state();
         true
     }

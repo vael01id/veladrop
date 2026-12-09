@@ -35,7 +35,7 @@ pub struct CursorPoint {
 }
 
 pub struct DragWatcherHandle {
-    stop_flag: Arc<AtomicBool>,
+    pub(crate) stop_flag: Arc<AtomicBool>,
 }
 
 impl DragWatcherHandle {
@@ -51,7 +51,7 @@ impl Drop for DragWatcherHandle {
 }
 
 pub struct ClipboardWatcherHandle {
-    stop_flag: Arc<AtomicBool>,
+    pub(crate) stop_flag: Arc<AtomicBool>,
 }
 
 impl ClipboardWatcherHandle {
@@ -1726,7 +1726,10 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+use crate::linux_native as imp;
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 mod imp {
     use super::*;
 

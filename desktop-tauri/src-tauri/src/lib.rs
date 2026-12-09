@@ -11,6 +11,8 @@ pub mod sender;
 pub mod state;
 pub mod tls;
 pub mod webdrop;
+#[cfg(target_os = "linux")]
+pub mod linux_native;
 pub mod win32_native;
 
 #[cfg(test)]
