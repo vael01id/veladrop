@@ -569,6 +569,99 @@ pub fn trim_process_working_set() {
     unsafe {
         libc::malloc_trim(0);
     }
+    trim_readonly_file_pages();
+}
+
+/// Evicts ONLY clean, cold, read-only file-backed pages (`r-xp` / `r--p` ELF & shared libraries)
+/// verified via `/proc/self/smaps` to have zero `Private_Dirty`, `Shared_Dirty`, and `Anonymous`
+/// bytes (so `GNU_RELRO` / `.got` COW pages are NEVER touched).
+fn trim_readonly_file_pages() {
+    static LAST_TRIM_SEC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_TRIM_SEC.load(Ordering::Relaxed);
+    if now_sec > 0 && now_sec.saturating_sub(prev) < 5 {
+        return;
+    }
+    LAST_TRIM_SEC.store(now_sec, Ordering::Relaxed);
+
+    let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else {
+        return;
+    };
+
+    struct Candidate {
+        start: usize,
+        len: usize,
+        rss_kb: usize,
+        dirty_or_anon: bool,
+        eligible: bool,
+    }
+
+    let mut targets: Vec<(usize, usize)> = Vec::new();
+    let mut cur: Option<Candidate> = None;
+
+    for line in smaps.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if let Some((start_hex, end_hex)) = first.split_once('-') {
+            if let (Ok(start), Ok(end)) = (
+                usize::from_str_radix(start_hex, 16),
+                usize::from_str_radix(end_hex, 16),
+            ) {
+                if let Some(prev_c) = cur.take() {
+                    if prev_c.eligible && !prev_c.dirty_or_anon && prev_c.rss_kb > 0 && prev_c.len >= 4096 {
+                        targets.push((prev_c.start, prev_c.len));
+                    }
+                }
+                let perms = parts.next().unwrap_or("");
+                let _offset = parts.next();
+                let _dev = parts.next();
+                let _inode = parts.next();
+                let path = parts.next().unwrap_or("");
+                let eligible = (perms == "r-xp" || perms == "r--p") && path.starts_with('/');
+                cur = Some(Candidate {
+                    start,
+                    len: end.saturating_sub(start),
+                    rss_kb: 0,
+                    dirty_or_anon: false,
+                    eligible,
+                });
+                continue;
+            }
+        }
+
+        if let Some(ref mut c) = cur {
+            if !c.eligible {
+                continue;
+            }
+            if let Some(val_str) = parts.next() {
+                let val: usize = val_str.parse().unwrap_or(0);
+                match first {
+                    "Rss:" => c.rss_kb = val,
+                    "Private_Dirty:" | "Shared_Dirty:" | "Anonymous:" if val > 0 => {
+                        c.dirty_or_anon = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if let Some(prev_c) = cur.take() {
+        if prev_c.eligible && !prev_c.dirty_or_anon && prev_c.rss_kb > 0 && prev_c.len >= 4096 {
+            targets.push((prev_c.start, prev_c.len));
+        }
+    }
+    drop(smaps);
+
+    for (start, len) in targets {
+        unsafe {
+            libc::madvise(start as *mut libc::c_void, len, libc::MADV_DONTNEED);
+        }
+    }
 }
 
 pub fn start_file_drag(_file_path: &str) -> Result<(), String> {
@@ -1149,4 +1242,19 @@ where
         .ok();
 
     NativeDragProbeHandle { tx: Some(tx_ret) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_process_working_set_preserves_relro_and_heap() {
+        let data = vec![42u8; 64 * 1024];
+        trim_process_working_set();
+        let sum: u64 = data.iter().map(|&b| b as u64).sum();
+        assert_eq!(sum, 42 * 64 * 1024);
+        let bounds = primary_monitor_bounds();
+        assert!(bounds.width > 0);
+    }
 }

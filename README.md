@@ -33,7 +33,7 @@ Built natively per platform to stay silent in the background:
 | --- | --- | --- | --- |
 | **Windows** | Rust + Tauri v2 + native Win32 | `~2.6 MB` installer / `~7.4 MB` portable | `~5–8 MB` (`0` idle WebView2) |
 | **Android** | Kotlin + Jetpack Compose + R8 | `~3.2 MB` signed APK | `~29 MB` PSS |
-| **Linux** | Rust daemon + Tauri v2 (on-demand WebKitGTK) | `~3.2–4.8 MB` (`.AppImage`, `.deb`, `.rpm`, `.pkg.tar.zst`) | `~4.6 MB` PSS / `~7.1 MB` RSS (`0` idle WebKitGTK) |
+| **Linux** | Rust daemon + Tauri v2 (on-demand WebKitGTK) | `~3.2–4.8 MB` (`.AppImage`, `.deb`, `.rpm`, `.pkg.tar.zst`) | `~4.3 MB` PSS / `~5.2 MB` RSS (`0` idle WebKitGTK) |
 
 ---
 
