@@ -139,7 +139,7 @@ function buildMockPreviewState(
       online: true,
       rttMs: 0,
       lastSeen: now,
-      accentColor: '#93C5FD',
+      accentColor: '#CBD5E1',
     },
     devices: [
       {
@@ -154,7 +154,7 @@ function buildMockPreviewState(
         paired: true,
         rttMs: 4,
         lastSeen: now,
-        accentColor: '#93C5FD',
+        accentColor: '#CBD5E1',
         route: 'lan',
         probeRttMs: 4,
       },
@@ -186,7 +186,7 @@ function buildMockPreviewState(
         paired: false,
         rttMs: 9,
         lastSeen: now,
-        accentColor: '#93C5FD',
+        accentColor: '#CBD5E1',
         route: 'lan',
         probeRttMs: 9,
       },

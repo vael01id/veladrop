@@ -178,7 +178,7 @@ function CelestialPerimeterPill({
           strokeDasharray="100"
           strokeDashoffset={100 - clampedPct}
         />
-        <circle cx={tipX} cy={tipY} r={4.2} fill="rgba(186, 230, 253, 0.36)" />
+        <circle cx={tipX} cy={tipY} r={4.2} fill="rgba(245, 247, 250, 0.28)" />
         <circle cx={tipX} cy={tipY} r={1.85} fill="#FFFFFF" />
       </svg>
 
@@ -384,18 +384,18 @@ async function buildIngestCardCanvas(opts: {
       ctx.fillStyle = glow;
       ctx.fillRect(0, 0, S, S);
 
-      // Blue/slate icon tile
+      // Slate monochrome icon tile
       traceRoundedRect(ctx, 24, 26, 76, 76, 20);
-      ctx.fillStyle = 'rgba(10, 89, 247, 0.11)';
+      ctx.fillStyle = 'rgba(20, 23, 30, 0.08)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(10, 89, 247, 0.18)';
+      ctx.strokeStyle = 'rgba(20, 23, 30, 0.14)';
       ctx.lineWidth = 2;
       ctx.stroke();
 
       // Vector file icon glyph
       ctx.save();
       ctx.translate(45, 43);
-      ctx.strokeStyle = '#0a59f7';
+      ctx.strokeStyle = '#1e2330';
       ctx.lineWidth = 3.2;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
@@ -424,9 +424,9 @@ async function buildIngestCardCanvas(opts: {
       const badgeW = Math.min(114, Math.max(66, ctx.measureText(extLabel).width + 26));
       const badgeX = S - 24 - badgeW;
       traceRoundedRect(ctx, badgeX, 34, badgeW, 38, 19);
-      ctx.fillStyle = 'rgba(10, 89, 247, 0.13)';
+      ctx.fillStyle = 'rgba(20, 23, 30, 0.10)';
       ctx.fill();
-      ctx.fillStyle = '#0a59f7';
+      ctx.fillStyle = '#1e2330';
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'center';
       ctx.fillText(extLabel, badgeX + badgeW * 0.5, 54);
@@ -450,7 +450,7 @@ async function buildIngestCardCanvas(opts: {
       ctx.font = '700 18px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
       const cw = Math.max(46, ctx.measureText(countText).width + 20);
       traceRoundedRect(ctx, S - cw - 16, 16, cw, 32, 16);
-      ctx.fillStyle = 'rgba(10, 89, 247, 0.94)';
+      ctx.fillStyle = 'rgba(20, 23, 30, 0.92)';
       ctx.fill();
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
@@ -659,8 +659,8 @@ function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
       const cx = 23;
       const cy = h * 0.5;
       const checkGlow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 14);
-      checkGlow.addColorStop(0, 'rgba(186, 230, 253, 0.45)');
-      checkGlow.addColorStop(1, 'rgba(186, 230, 253, 0)');
+      checkGlow.addColorStop(0, 'rgba(245, 247, 250, 0.28)');
+      checkGlow.addColorStop(1, 'rgba(245, 247, 250, 0)');
       ctx.fillStyle = checkGlow;
       ctx.beginPath();
       ctx.arc(cx, cy, 14, 0, Math.PI * 2);
@@ -686,9 +686,9 @@ function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
       const ox = 18;
       const oy = h * 0.5;
       const orbGlow = ctx.createRadialGradient(ox, oy, 1, ox, oy, 11);
-      orbGlow.addColorStop(0, 'rgba(242, 250, 255, 0.98)');
-      orbGlow.addColorStop(0.4, 'rgba(186, 230, 253, 0.65)');
-      orbGlow.addColorStop(1, 'rgba(125, 211, 252, 0)');
+      orbGlow.addColorStop(0, 'rgba(245, 247, 250, 0.94)');
+      orbGlow.addColorStop(0.4, 'rgba(203, 213, 225, 0.48)');
+      orbGlow.addColorStop(1, 'rgba(203, 213, 225, 0)');
       ctx.fillStyle = orbGlow;
       ctx.beginPath();
       ctx.arc(ox, oy, 11, 0, Math.PI * 2);
@@ -710,9 +710,9 @@ function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
       ctx.stroke();
 
       const ringGrad = ctx.createLinearGradient(ringX, ringY, ringX + 46, ringY + 46);
-      ringGrad.addColorStop(0, '#F2FAFF');
-      ringGrad.addColorStop(0.52, '#BAE6FD');
-      ringGrad.addColorStop(1, '#7DD3FC');
+      ringGrad.addColorStop(0, '#F5F7FA');
+      ringGrad.addColorStop(0.55, '#E2E8F0');
+      ringGrad.addColorStop(1, '#CBD5E1');
       const perim = 152;
       const frac = Math.max(0.05, Math.min(1, spec.ringPct / 100));
       ctx.save();
@@ -793,9 +793,9 @@ function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
     ctx.fillStyle = dark ? 'rgba(226, 240, 255, 0.10)' : 'rgba(14, 23, 42, 0.08)';
     ctx.fillRect(0, h - 2.2, w, 2.2);
     const filGrad = ctx.createLinearGradient(0, 0, fillW, 0);
-    filGrad.addColorStop(0, 'rgba(242, 250, 255, 0.74)');
-    filGrad.addColorStop(0.62, '#bae6fd');
-    filGrad.addColorStop(1, '#ffffff');
+    filGrad.addColorStop(0, 'rgba(245, 247, 250, 0.85)');
+    filGrad.addColorStop(0.62, '#CBD5E1');
+    filGrad.addColorStop(1, '#F5F7FA');
     ctx.fillStyle = filGrad;
     ctx.fillRect(0, h - 2.2, fillW, 2.2);
   }
@@ -2397,14 +2397,14 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
             <path d={concaveArchClipPath} />
           </clipPath>
           <linearGradient id="island-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#F2FAFF" />
-            <stop offset="52%" stopColor="#BAE6FD" />
-            <stop offset="100%" stopColor="#7DD3FC" />
+            <stop offset="0%" stopColor="#F5F7FA" />
+            <stop offset="55%" stopColor="#E2E8F0" />
+            <stop offset="100%" stopColor="#CBD5E1" />
           </linearGradient>
           <linearGradient id="perimeter-pill-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#F2FAFF" />
-            <stop offset="52%" stopColor="#BAE6FD" />
-            <stop offset="100%" stopColor="#7DD3FC" />
+            <stop offset="0%" stopColor="#F5F7FA" />
+            <stop offset="55%" stopColor="#E2E8F0" />
+            <stop offset="100%" stopColor="#CBD5E1" />
           </linearGradient>
         </defs>
       </svg>
