@@ -2718,8 +2718,8 @@ body,
 
 .tray-group-row {
   width: 100%;
-  min-height: 40px;
-  padding: 8px 13px;
+  min-height: 36px;
+  padding: 7px 13px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2730,6 +2730,75 @@ body,
   font-family: inherit;
   text-align: left;
   box-sizing: border-box;
+}
+
+.tray-save-folder-row {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.tray-save-folder-trigger {
+  min-width: 0;
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tray-save-folder-trigger:disabled {
+  cursor: default;
+}
+
+.tray-save-folder-path {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-save-folder-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tray-ghost-link {
+  border: none;
+  background: transparent;
+  color: var(--tray-text-sec);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: color 110ms ease, background 110ms ease;
+}
+
+.tray-ghost-link:hover:not(:disabled) {
+  color: var(--tray-text);
+  background: var(--tray-row-active);
+}
+
+.tray-ghost-link:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tray-inline-error {
+  font-size: 11px;
+  color: #e57373;
+  line-height: 1.25;
+  margin-top: 1px;
 }
 
 .tray-group-row + .tray-group-row,

@@ -104,6 +104,8 @@ pub fn run() {
             vela_open_external_url,
             vela_reveal_in_folder,
             vela_open_drop_folder,
+            vela_pick_drop_dir,
+            vela_reset_drop_dir,
             vela_start_web_drop,
             vela_stop_web_drop,
             vela_pick_web_drop_files,

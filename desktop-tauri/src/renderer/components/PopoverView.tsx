@@ -74,6 +74,29 @@ function readStoredAppearance(): AppearancePref {
   return 'dark';
 }
 
+function normalizeFsPath(p?: string | null): string {
+  return (p || '')
+    .trim()
+    .replace(/[\\/]+/g, '\\')
+    .replace(/\\+$/, '')
+    .toLowerCase();
+}
+
+function formatCompactDropDir(fullPath?: string | null): string {
+  const clean = (fullPath || '').trim().replace(/[\\/]+$/, '');
+  if (!clean) return 'Downloads\\Vela';
+  const userMatch = clean.match(/^[A-Za-z]:\\Users\\[^\\]+\\(.+)$/i);
+  if (userMatch && userMatch[1]) {
+    return userMatch[1];
+  }
+  if (clean.length <= 28) return clean;
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 3) {
+    return `${parts[0]}\\…\\${parts[parts.length - 2]}\\${parts[parts.length - 1]}`;
+  }
+  return clean;
+}
+
 function formatCountdown(expiresAt: number | null, nowMs: number): string | null {
   if (!expiresAt) return null;
   const sec = Math.max(0, Math.ceil((expiresAt - nowMs) / 1000));
@@ -250,6 +273,8 @@ function buildMockPreviewState(
         timestamp: now - 420_000,
       },
     ],
+    dropDir: base.dropDir || 'C:\\Users\\User\\Downloads\\Vela',
+    defaultDropDir: base.defaultDropDir || 'C:\\Users\\User\\Downloads\\Vela',
   };
 }
 
@@ -372,6 +397,9 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   const [manualIp, setManualIp] = useState('');
   const [manualBusy, setManualBusy] = useState(false);
   const [manualStatus, setManualStatus] = useState<string | null>(null);
+  const [dropDirBusy, setDropDirBusy] = useState(false);
+  const [dropDirError, setDropDirError] = useState<string | null>(null);
+  const [mockDropDirOverride, setMockDropDirOverride] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -1006,6 +1034,54 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   const primaryIpLabel = state.selfDevice.tailscaleIp ? 'Tailscale' : 'LAN IP';
   const primaryIpValue = state.selfDevice.tailscaleIp || state.selfDevice.lanIp || 'Unavailable';
 
+  const effectiveDropDir = (isMockPreview && mockDropDirOverride) || state.dropDir || '';
+  const isCustomDropDir = Boolean(
+    state.defaultDropDir &&
+      effectiveDropDir &&
+      normalizeFsPath(effectiveDropDir) !== normalizeFsPath(state.defaultDropDir)
+  );
+
+  const handlePickDropDir = useCallback(async () => {
+    if (dropDirBusy) return;
+    setDropDirBusy(true);
+    setDropDirError(null);
+    try {
+      const res = await window.vela.pickDropDir();
+      if (res.cancelled) return;
+      if (!res.ok) {
+        setDropDirError(res.error || 'Selected folder is not writable');
+        return;
+      }
+      if (isMockPreview && res.dropDir) {
+        setMockDropDirOverride(res.dropDir);
+      }
+    } catch (err) {
+      setDropDirError(err instanceof Error ? err.message : 'Could not change save folder');
+    } finally {
+      setDropDirBusy(false);
+    }
+  }, [dropDirBusy, isMockPreview]);
+
+  const handleResetDropDir = useCallback(async () => {
+    if (dropDirBusy) return;
+    setDropDirBusy(true);
+    setDropDirError(null);
+    try {
+      const res = await window.vela.resetDropDir();
+      if (!res.ok) {
+        setDropDirError(res.error || 'Could not reset save folder');
+        return;
+      }
+      if (isMockPreview) {
+        setMockDropDirOverride(res.dropDir || null);
+      }
+    } catch (err) {
+      setDropDirError(err instanceof Error ? err.message : 'Could not reset save folder');
+    } finally {
+      setDropDirBusy(false);
+    }
+  }, [dropDirBusy, isMockPreview]);
+
   const registerRowRef = useCallback(
     (key: string) => (el: HTMLElement | null) => {
       if (el) rowRefs.current.set(key, el);
@@ -1542,6 +1618,42 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
                   label="Sort by Category"
                   onToggle={() => void window.vela.setSortByCategory(!state.sortByCategory)}
                 />
+              </div>
+
+              <div className="tray-group-row tray-save-folder-row">
+                <button
+                  type="button"
+                  className="tray-save-folder-trigger"
+                  title={effectiveDropDir || 'Downloads\\Vela'}
+                  disabled={dropDirBusy}
+                  onClick={() => void handlePickDropDir()}
+                >
+                  <div className="tray-group-label">Save Folder</div>
+                  <div className="tray-group-sub tray-mono tray-save-folder-path">
+                    {formatCompactDropDir(effectiveDropDir)}
+                  </div>
+                  {dropDirError && <div className="tray-inline-error">{dropDirError}</div>}
+                </button>
+                <div className="tray-save-folder-actions">
+                  {isCustomDropDir && (
+                    <button
+                      type="button"
+                      className="tray-ghost-link"
+                      disabled={dropDirBusy}
+                      onClick={() => void handleResetDropDir()}
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="tray-pill-btn"
+                    disabled={dropDirBusy}
+                    onClick={() => void handlePickDropDir()}
+                  >
+                    Change
+                  </button>
+                </div>
               </div>
 
               <div className="tray-group-row">

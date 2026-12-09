@@ -1,12 +1,13 @@
 //! Windows Native Win32 integration (owned by @rust-win32-worker).
 //! 100% native Rust Win32 APIs — zero external helper executables.
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 pub enum NativeProbeEvent {
     FileEnter(Vec<String>),
+    DragOver(i32, i32),
     FileDrop(Vec<String>),
     NotFiles,
     Leave,
@@ -78,7 +79,7 @@ mod imp {
     use std::ptr::{copy_nonoverlapping, null_mut};
     use std::sync::mpsc;
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use image::ImageFormat;
     use windows::core::{implement, w, Error, HRESULT, PCWSTR};
@@ -135,8 +136,8 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
         GetCursorPos, GetGUIThreadInfo, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
-        GetWindowThreadProcessId, IsWindow, PostMessageW, PostQuitMessage, RegisterClassExW,
-        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
         SystemParametersInfoW, TranslateMessage, GUITHREADINFO, GUI_INMOVESIZE,
         GWLP_USERDATA, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, MSG,
         SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
@@ -581,6 +582,22 @@ mod imp {
         screen_saver_top: bool,
         click_through: bool,
     ) {
+        show_overlay_noactivate_below(hwnd, 0, x, y, width, height, screen_saver_top, click_through);
+    }
+
+    /// Shows/positions `overlay` without stealing focus. When `above_hwnd` is a valid visible
+    /// topmost window (e.g. the active native Win32 `IDropTarget` probe HWND), places `overlay`
+    /// directly beneath it so OLE drag hit-testing never experiences a Z-order inversion.
+    pub fn show_overlay_noactivate_below(
+        hwnd: isize,
+        above_hwnd: isize,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        screen_saver_top: bool,
+        click_through: bool,
+    ) {
         if hwnd == 0 {
             return;
         }
@@ -596,9 +613,19 @@ mod imp {
             apply_overlay_ex_style(h, click_through, !click_through && !screen_saver_top);
             let w = width.max(1);
             let ht = height.max(1);
+            let insert_after = if above_hwnd != 0 {
+                let ah = HWND(above_hwnd as *mut _);
+                if IsWindow(ah).as_bool() && IsWindowVisible(ah).as_bool() {
+                    ah
+                } else {
+                    HWND_TOPMOST
+                }
+            } else {
+                HWND_TOPMOST
+            };
             let _ = SetWindowPos(
                 h,
-                HWND_TOPMOST,
+                insert_after,
                 x,
                 y,
                 w,
@@ -609,7 +636,7 @@ mod imp {
             if screen_saver_top {
                 let _ = SetWindowPos(
                     h,
-                    HWND_TOPMOST,
+                    insert_after,
                     x,
                     y,
                     w,
@@ -742,6 +769,10 @@ mod imp {
     }
 
     impl NativeDragProbeHandle {
+        pub fn hwnd_raw(&self) -> isize {
+            self.hwnd.load(Ordering::Acquire)
+        }
+
         pub fn show(&self, x: i32, y: i32, width: i32, height: i32) {
             if self.stopped.load(Ordering::Acquire) {
                 return;
@@ -842,6 +873,8 @@ mod imp {
         hwnd_raw: isize,
         on_event: Arc<dyn Fn(NativeProbeEvent) + Send + Sync + 'static>,
         current_is_files: AtomicBool,
+        created_at: Instant,
+        last_over_ms: AtomicU64,
     }
 
     impl IDropTarget_Impl for NativeProbeDropTarget_Impl {
@@ -849,7 +882,7 @@ mod imp {
             &self,
             pdataobj: Option<&IDataObject>,
             _grfkeystate: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
             let is_files = pdataobj.is_some_and(data_object_has_hdrop);
@@ -866,6 +899,8 @@ mod imp {
             }
 
             self.current_is_files.store(true, Ordering::SeqCst);
+            let now_ms = (self.created_at.elapsed().as_millis() as u64).max(1);
+            self.last_over_ms.store(now_ms, Ordering::Relaxed);
             let paths = pdataobj.map(extract_hdrop_paths).unwrap_or_default();
             unsafe {
                 if !pdweffect.is_null() {
@@ -873,13 +908,14 @@ mod imp {
                 }
             }
             (self.on_event)(NativeProbeEvent::FileEnter(paths));
+            (self.on_event)(NativeProbeEvent::DragOver(pt.x, pt.y));
             Ok(())
         }
 
         fn DragOver(
             &self,
             _grfkeystate: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
             let is_files = self.current_is_files.load(Ordering::SeqCst);
@@ -890,6 +926,14 @@ mod imp {
                     } else {
                         DROPEFFECT_NONE
                     };
+                }
+            }
+            if is_files {
+                let now_ms = (self.created_at.elapsed().as_millis() as u64).max(1);
+                let prev = self.last_over_ms.load(Ordering::Relaxed);
+                if prev == 0 || now_ms.saturating_sub(prev) >= 16 {
+                    self.last_over_ms.store(now_ms, Ordering::Relaxed);
+                    (self.on_event)(NativeProbeEvent::DragOver(pt.x, pt.y));
                 }
             }
             Ok(())
@@ -1044,6 +1088,8 @@ mod imp {
                     hwnd_raw: hwnd.0 as isize,
                     on_event,
                     current_is_files: AtomicBool::new(false),
+                    created_at: Instant::now(),
+                    last_over_ms: AtomicU64::new(0),
                 }
                 .into();
 
@@ -1795,6 +1841,18 @@ mod imp {
     ) {
     }
 
+    pub fn show_overlay_noactivate_below(
+        _hwnd: isize,
+        _above_hwnd: isize,
+        _x: i32,
+        _y: i32,
+        _width: i32,
+        _height: i32,
+        _screen_saver_top: bool,
+        _click_through: bool,
+    ) {
+    }
+
     pub fn hide_overlay_click_through(_hwnd: isize) {}
 
     pub fn trim_process_working_set() {}
@@ -1802,6 +1860,9 @@ mod imp {
     pub struct NativeDragProbeHandle;
 
     impl NativeDragProbeHandle {
+        pub fn hwnd_raw(&self) -> isize {
+            0
+        }
         pub fn show(&self, _x: i32, _y: i32, _width: i32, _height: i32) {}
         pub fn hide(&self) {}
         pub fn stop(&self) {}
@@ -1880,10 +1941,10 @@ pub use imp::{
     is_system_dark_mode, open_external_url, open_path, primary_monitor_bounds, primary_work_area,
     read_clipboard_image_png, read_clipboard_text, refresh_explorer,
     remove_overlay_noactivate_subclass, reveal_in_folder, set_overlay_interactive_hover,
-    set_start_on_login, show_overlay_noactivate, start_clipboard_watcher, start_drag_edge_watcher,
-    start_file_drag, start_native_drag_probe, trim_process_working_set, write_clipboard_files,
-    write_clipboard_image_file, write_clipboard_image_png, write_clipboard_text,
-    NativeDragProbeHandle,
+    set_start_on_login, show_overlay_noactivate, show_overlay_noactivate_below,
+    start_clipboard_watcher, start_drag_edge_watcher, start_file_drag, start_native_drag_probe,
+    trim_process_working_set, write_clipboard_files, write_clipboard_image_file,
+    write_clipboard_image_png, write_clipboard_text, NativeDragProbeHandle,
 };
 
 #[cfg(all(test, windows))]
@@ -2051,6 +2112,75 @@ mod tests {
             assert_ne!(ex_hidden & (WS_EX_NOACTIVATE.0 as isize), 0);
 
             let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn portal_show_restores_noactivate_even_after_prior_interactive_hover() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{HINSTANCE, HWND};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        };
+
+        unsafe {
+            let overlay = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                w!("STATIC"),
+                w!("VelaPortalNoActivateTest"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                HWND::default(),
+                None,
+                HINSTANCE::default(),
+                None,
+            )
+            .expect("create overlay test HWND");
+            let probe = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("VelaProbeZOrderTest"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                HWND::default(),
+                None,
+                HINSTANCE::default(),
+                None,
+            )
+            .expect("create probe test HWND");
+
+            let ov_raw = overlay.0 as isize;
+            let probe_raw = probe.0 as isize;
+
+            // Simulate prior interactive card hover stripping WS_EX_NOACTIVATE
+            set_overlay_interactive_hover(ov_raw, true);
+            assert_eq!(
+                GetWindowLongPtrW(overlay, GWL_EXSTYLE) & (WS_EX_NOACTIVATE.0 as isize),
+                0
+            );
+
+            // Opening Portal (screen_saver_top = true, click_through = false) MUST restore WS_EX_NOACTIVATE
+            show_overlay_noactivate(ov_raw, 0, 0, 200, 120, true, false);
+            let ex_manual = GetWindowLongPtrW(overlay, GWL_EXSTYLE);
+            assert_ne!(ex_manual & (WS_EX_NOACTIVATE.0 as isize), 0);
+            assert_eq!(ex_manual & (WS_EX_TRANSPARENT.0 as isize), 0);
+
+            // Repeat via show_overlay_noactivate_below (drag-opened Portal beneath probe HWND)
+            set_overlay_interactive_hover(ov_raw, true);
+            show_overlay_noactivate_below(ov_raw, probe_raw, 0, 0, 200, 120, true, false);
+            let ex_drag = GetWindowLongPtrW(overlay, GWL_EXSTYLE);
+            assert_ne!(ex_drag & (WS_EX_NOACTIVATE.0 as isize), 0);
+            assert_eq!(ex_drag & (WS_EX_TRANSPARENT.0 as isize), 0);
+
+            let _ = DestroyWindow(probe);
+            let _ = DestroyWindow(overlay);
         }
     }
 }

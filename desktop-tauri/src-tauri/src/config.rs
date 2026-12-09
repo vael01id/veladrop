@@ -20,6 +20,7 @@ pub struct DesktopConfig {
     pub signaling_urls: Vec<String>,
     pub vault_urls: Vec<String>,
     pub drop_dir: PathBuf,
+    pub default_drop_dir: PathBuf,
     pub auto_clipboard_sync: bool,
     pub auto_open_received: bool,
     pub sort_by_category: bool,
@@ -184,13 +185,7 @@ pub fn load_config() -> DesktopConfig {
     let config_dir = app_data.join("Vela");
     let config_path = config_dir.join("config.json");
     let paired_path = config_dir.join("paired.json");
-    let default_drop_dir = dirs::download_dir()
-        .unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("Downloads")
-        })
-        .join("Vela");
+    let default_drop_dir = default_drop_dir();
 
     // One-time auto-migration from legacy %APPDATA%\FluxBeam -> %APPDATA%\Vela
     if !config_dir.exists() && legacy_dir.exists() {
@@ -308,8 +303,11 @@ pub fn load_config() -> DesktopConfig {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or(default_drop_dir);
-    let _ = fs::create_dir_all(&drop_dir);
+        .filter(|p| validate_writable_dir(p).is_ok())
+        .unwrap_or_else(|| {
+            let _ = fs::create_dir_all(&default_drop_dir);
+            default_drop_dir.clone()
+        });
 
     let http_port = stored.http_port.unwrap_or(ports::DESKTOP);
     let https_port = http_port.saturating_add(ports::HTTPS_PORT_OFFSET);
@@ -354,6 +352,7 @@ pub fn load_config() -> DesktopConfig {
             .filter(|s| !s.trim().is_empty())
             .collect(),
         drop_dir,
+        default_drop_dir,
         auto_clipboard_sync: stored.auto_clipboard_sync.unwrap_or(true),
         auto_open_received: stored.auto_open_received.unwrap_or(true),
         sort_by_category: stored.sort_by_category.unwrap_or(true),
@@ -416,6 +415,46 @@ pub fn save_user_preference(config_path: &Path, patch: StoredConfig) {
     }
     if let Ok(json) = serde_json::to_string_pretty(&serde_json::Value::Object(current)) {
         let _ = fs::write(config_path, json);
+    }
+}
+
+pub fn default_drop_dir() -> PathBuf {
+    dirs::download_dir()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Downloads")
+        })
+        .join("Vela")
+}
+
+pub fn validate_writable_dir(dir: &Path) -> Result<PathBuf, String> {
+    if dir.as_os_str().is_empty() {
+        return Err("Save folder path is empty".to_string());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("Cannot access folder: {e}"))?;
+    let meta = fs::metadata(dir).map_err(|e| format!("Cannot inspect folder: {e}"))?;
+    if !meta.is_dir() {
+        return Err("Selected path is not a folder".to_string());
+    }
+    let probe = dir.join(format!(".vela-write-probe-{}.tmp", uuid::Uuid::new_v4()));
+    fs::write(&probe, b"1").map_err(|e| format!("Selected folder is not writable: {e}"))?;
+    let _ = fs::remove_file(&probe);
+    Ok(dir.to_path_buf())
+}
+
+pub fn remove_user_preference_key(config_path: &Path, key: &str) {
+    let Ok(raw) = fs::read_to_string(config_path) else {
+        return;
+    };
+    let Ok(mut current) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw)
+    else {
+        return;
+    };
+    if current.remove(key).is_some() {
+        if let Ok(json) = serde_json::to_string_pretty(&serde_json::Value::Object(current)) {
+            let _ = fs::write(config_path, json);
+        }
     }
 }
 
