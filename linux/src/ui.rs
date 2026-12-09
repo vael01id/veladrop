@@ -12,7 +12,7 @@ use libadwaita::prelude::*;
 use tokio::sync::watch;
 
 use crate::clipboard;
-use crate::portal_render::{render_portal_cairo, PortalVisualState};
+use crate::portal_render::{render_portal_cairo, PortalAnim, PortalVisualState};
 use crate::portal_wayland::{self, PortalCommand};
 use crate::protocol::{DeviceKind, PairDirection, PeerRoute, TransferKind};
 use crate::sender;
@@ -544,6 +544,22 @@ pub fn build_ui(
                         fb_pump.present();
                     }
                 }
+                UiEvent::BeamTriggered {
+                    label,
+                    ext,
+                    count,
+                    path,
+                } => {
+                    if let Some(ref tx) = portal_tx_pump {
+                        let _ = tx.send(PortalCommand::StartGenieBeam {
+                            label,
+                            ext,
+                            count,
+                            path,
+                            start_x: 0.5,
+                        });
+                    }
+                }
                 UiEvent::ShowWindow => {
                     refs.window.set_visible(true);
                     refs.window.present();
@@ -586,7 +602,7 @@ fn build_fallback_portal_window(
         .application(app)
         .title("Vela Portal")
         .default_width(580)
-        .default_height(176)
+        .default_height(200)
         .decorated(false)
         .resizable(false)
         .build();
@@ -594,18 +610,45 @@ fn build_fallback_portal_window(
 
     let area = gtk4::DrawingArea::new();
     area.set_content_width(580);
-    area.set_content_height(176);
+    area.set_content_height(200);
     let armed = Rc::new(RefCell::new(false));
+    let open_since = Rc::new(RefCell::new(std::time::Instant::now()));
     {
         let armed_c = armed.clone();
         let dark_c = is_dark.clone();
+        let since_c = open_since.clone();
         area.set_draw_func(move |_, cr, w, h| {
+            let elapsed = since_c.borrow().elapsed().as_secs_f64();
+            let anim = PortalAnim {
+                time: elapsed,
+                open: (elapsed / 0.24).clamp(0.0, 1.0),
+                opening: true,
+                pull: if *armed_c.borrow() { 0.85 } else { 0.2 },
+                ingest: 0.0,
+                pointer_x: 0.5,
+                genie_in: 0.0,
+                genie_out: 0.0,
+                capsule_hidden: false,
+            };
             let st = PortalVisualState::DragPortal {
                 target_name: String::new(),
                 armed: *armed_c.borrow(),
                 dark: *dark_c.borrow(),
             };
-            render_portal_cairo(cr, w as f64, h as f64, &st);
+            render_portal_cairo(cr, w as f64, h as f64, &st, &anim, None);
+        });
+    }
+    {
+        let win_c = win.clone();
+        let since_c = open_since.clone();
+        win.connect_show(move |_| {
+            *since_c.borrow_mut() = std::time::Instant::now();
+        });
+        area.add_tick_callback(move |a, _| {
+            if win_c.is_visible() {
+                a.queue_draw();
+            }
+            glib::ControlFlow::Continue
         });
     }
 
@@ -762,6 +805,7 @@ fn dispatch_send_files(
             engine.flash_notice("Pair with this device first").await;
             return;
         }
+        engine.notify_beam(&paths);
         let (tx, rx) = watch::channel(false);
         engine.register_outgoing_cancel(tx).await;
         let _ = sender::send_files(engine, peer, paths, rx).await;

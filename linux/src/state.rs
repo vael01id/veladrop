@@ -93,6 +93,12 @@ pub enum UiEvent {
     SetClipboardImagePng(Vec<u8>),
     SetClipboardFiles(Vec<String>),
     TogglePortal,
+    BeamTriggered {
+        label: String,
+        ext: String,
+        count: usize,
+        path: Option<PathBuf>,
+    },
     ShowWindow,
     ToggleWindow,
     QuitApp,
@@ -170,6 +176,26 @@ impl AppEngine {
 
     pub fn ui_sender(&self) -> async_channel::Sender<UiEvent> {
         self.ui_tx.clone()
+    }
+
+    pub fn notify_beam(&self, paths: &[PathBuf]) {
+        if let Some(first) = paths.first() {
+            let label = first
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".to_string());
+            let ext = first
+                .extension()
+                .map(|e| e.to_string_lossy().to_uppercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "FILE".to_string());
+            let _ = self.ui_tx.try_send(UiEvent::BeamTriggered {
+                label,
+                ext: ext.chars().take(5).collect(),
+                count: paths.len(),
+                path: Some(first.clone()),
+            });
+        }
     }
 
     pub async fn trigger_scan(&self) {
