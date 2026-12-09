@@ -63,8 +63,12 @@ arch = ${ARCH}
 license = GPL-3.0-or-later
 conflict = veladrop
 provides = veladrop
-depend = gtk4
-depend = libadwaita
+depend = gtk3
+depend = webkit2gtk-4.1
+depend = gtk-layer-shell
+depend = libayatana-appindicator
+optdepend = wl-clipboard: Wayland clipboard sync
+optdepend = xclip: X11 clipboard sync
 optdepend = tailscale: zero-config P2P fallback outside local LAN
 EOF
 
