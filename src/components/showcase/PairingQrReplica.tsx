@@ -280,7 +280,7 @@ export function PairingQrReplica() {
                         aria-label="Copy Web Drop URL"
                         className={`inline-flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] transition-colors hover:bg-[#1e2330] ${
                           copiedUrl
-                            ? 'text-[#34d399]'
+                            ? 'bg-[#232936] text-[#f5f7fa]'
                             : 'text-[#9aa5b6] hover:text-[#f5f7fa]'
                         }`}
                       >
@@ -485,7 +485,7 @@ export function PairingQrReplica() {
             {pairStatus === 'accepted' && (
               <>
                 <div className="relative z-10 flex items-center gap-[11px]">
-                  <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[12px] border border-[#34d399]/30 bg-[#34d399]/15 text-[#34d399]">
+                  <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[12px] border border-white/[0.14] bg-[#232936] text-[#f5f7fa]">
                     <Check size={16} />
                   </div>
                   <div className="min-w-0 flex-1">
@@ -499,8 +499,8 @@ export function PairingQrReplica() {
                 </div>
 
                 <div className="relative z-10 mt-[11px] flex items-center justify-between gap-[8px] border-t border-[#e2f0ff]/[0.10] pt-[10px]">
-                  <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#34d399]">
-                    <span className="h-[6px] w-[6px] rounded-full bg-[#34d399]" />
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#d6dde8]">
+                    <span className="h-[5.5px] w-[5.5px] rounded-full bg-[#f5f7fa]" />
                     Connected
                   </span>
                   <button

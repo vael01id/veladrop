@@ -157,7 +157,7 @@
   width: 46px;
   height: 46px;
   pointer-events: none;
-  filter: drop-shadow(0 0 6px rgba(186, 230, 253, 0.55));
+  filter: drop-shadow(0 0 5px rgba(245, 247, 250, 0.32));
 }
 
 .vela-replica .island-ring-track {
@@ -223,7 +223,7 @@
 }
 
 .vela-replica .island-meta.is-copied {
-  color: #6ee7b7;
+  color: #d6dde8;
   font-weight: 560;
 }
 
@@ -287,10 +287,10 @@
 }
 
 .vela-replica .island-circle-btn.is-copied {
-  background: rgba(52, 211, 153, 0.22);
-  border-color: rgba(110, 231, 183, 0.52);
-  color: #6ee7b7;
-  transform: scale(1.05);
+  background: #232936;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #f5f7fa;
+  transform: scale(1.04);
 }
 
 .vela-replica .island-circle-btn.is-skip {
@@ -315,11 +315,11 @@
   height: 100%;
   background: linear-gradient(
     90deg,
-    rgba(242, 250, 255, 0.72) 0%,
-    #bae6fd 62%,
-    #7dd3fc 100%
+    rgba(245, 247, 250, 0.85) 0%,
+    #e2e8f0 56%,
+    #cbd5e1 100%
   );
-  box-shadow: 0 0 10px rgba(186, 230, 253, 0.78);
+  box-shadow: 0 0 8px rgba(245, 247, 250, 0.34);
   transition: width 110ms linear;
 }
 
@@ -329,11 +329,11 @@
   right: 0;
   top: -2px;
   bottom: -2px;
-  width: 14px;
+  width: 12px;
   background: radial-gradient(
     circle at 100% 50%,
-    #ffffff 0%,
-    rgba(186, 230, 253, 0.75) 55%,
+    #f5f7fa 0%,
+    rgba(203, 213, 225, 0.5) 55%,
     transparent 100%
   );
 }
@@ -344,8 +344,13 @@
   right: 0;
   bottom: 0;
   height: 2px;
-  background: linear-gradient(90deg, #f2faff 0%, #bae6fd 52%, #7dd3fc 100%);
-  box-shadow: 0 0 10px rgba(186, 230, 253, 0.72);
+  background: linear-gradient(
+    90deg,
+    rgba(245, 247, 250, 0.85) 0%,
+    #e2e8f0 55%,
+    #cbd5e1 100%
+  );
+  box-shadow: 0 0 8px rgba(245, 247, 250, 0.28);
   transform-origin: left center;
   animation: velaAutohide 5500ms linear forwards;
   pointer-events: none;
@@ -390,7 +395,7 @@
   justify-content: center;
   background: var(--island-pearl-bg);
   color: var(--island-pearl-ink);
-  box-shadow: 0 0 12px rgba(186, 230, 253, 0.45);
+  box-shadow: 0 0 10px rgba(245, 247, 250, 0.28);
   position: relative;
   z-index: 2;
 }
@@ -400,8 +405,8 @@
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: radial-gradient(circle, #ffffff 0%, #bae6fd 58%, #7dd3fc 100%);
-  box-shadow: 0 0 10px rgba(186, 230, 253, 0.82);
+  background: radial-gradient(circle, #ffffff 0%, #e2e8f0 58%, #cbd5e1 100%);
+  box-shadow: 0 0 8px rgba(245, 247, 250, 0.55);
   position: relative;
   z-index: 2;
   animation: velaOrbPulse 1.5s ease-in-out infinite;
@@ -411,11 +416,11 @@
   0%,
   100% {
     transform: scale(0.92);
-    box-shadow: 0 0 8px rgba(186, 230, 253, 0.65);
+    box-shadow: 0 0 6px rgba(245, 247, 250, 0.4);
   }
   50% {
-    transform: scale(1.18);
-    box-shadow: 0 0 14px rgba(242, 250, 255, 0.98);
+    transform: scale(1.16);
+    box-shadow: 0 0 12px rgba(245, 247, 250, 0.78);
   }
 }
 
@@ -477,7 +482,7 @@
   --tray-text-muted: #555e70;
   --tray-section: #6e788a;
   --tray-icon: #9aa5b6;
-  --tray-online: #34d399;
+  --tray-online: #f5f7fa;
   --tray-toggle-on-bg: #f5f7fa;
   --tray-toggle-on-knob: #14171e;
   --tray-toggle-off-bg: #2b3140;
@@ -535,7 +540,7 @@
   --tray-text-muted: #98a1b2;
   --tray-section: #6c7587;
   --tray-icon: #5b6475;
-  --tray-online: #10b981;
+  --tray-online: #111827;
   --tray-toggle-on-bg: #11141b;
   --tray-toggle-on-knob: #ffffff;
   --tray-toggle-off-bg: #d5dbe6;
@@ -620,7 +625,7 @@
 }
 
 .vela-replica .tray-icon-btn.is-copied {
-  color: var(--tray-online);
+  color: var(--tray-text);
 }
 
 .vela-replica .tray-icon-xs {
@@ -1319,7 +1324,7 @@
 }
 
 .vela-replica .tray-hist-meta.is-copied {
-  color: var(--tray-online);
+  color: var(--tray-text);
   font-weight: 550;
 }
 

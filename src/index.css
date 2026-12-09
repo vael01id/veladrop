@@ -7,7 +7,7 @@
   --color-vela-active: #1e2330;
   --color-vela-ink: #f5f7fa;
   --color-vela-muted: #8b95a5;
-  --color-vela-online: #34d399;
+  --color-vela-online: #f5f7fa;
 }
 
 :root {
@@ -21,7 +21,7 @@
   --text-primary: #f5f7fa;
   --text-secondary: #8b95a5;
   --text-muted: #5a6475;
-  --status-online: #34d399;
+  --status-online: #f5f7fa;
 }
 
 html {

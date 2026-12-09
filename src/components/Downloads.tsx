@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   ArrowUpRight,
+  Check,
+  Copy,
   Download,
   FileCheck2,
   Monitor,
@@ -56,6 +58,17 @@ export function Downloads({
   const [selectedLinuxArch, setSelectedLinuxArch] = useState<LinuxArch>(() =>
     detectVisitorLinuxArch(),
   )
+  const [copiedCli, setCopiedCli] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+  const horizonUid = useId().replace(/:/g, '')
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   const activeTab =
     PLATFORM_TABS.find((tab) => tab.id === selectedPlatform) ?? PLATFORM_TABS[0]
@@ -95,13 +108,105 @@ export function Downloads({
         ? 'Download APK'
         : 'Download AppImage'
 
+  const versionClean = release.version.replace(/^v/, '')
+  const fallbackAppImageName = `Vela-${versionClean}-linux-${
+    selectedLinuxArch === 'arm64' ? 'aarch64' : 'x86_64'
+  }.AppImage`
+  const activeAppImageName =
+    activeTab.id === 'linux' && primaryOption?.format === 'AppImage'
+      ? primaryOption.fileName
+      : fallbackAppImageName
+  const linuxQuickRunCmd = `chmod +x ${activeAppImageName} && ./${activeAppImageName}`
+
+  const handleCopyCli = () => {
+    navigator.clipboard?.writeText(linuxQuickRunCmd).catch(() => {})
+    setCopiedCli(true)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedCli(false)
+      copyTimerRef.current = null
+    }, 1800)
+  }
+
   return (
     <section
       id="downloads"
-      className="scroll-mt-28 border-t border-white/[0.08] px-4 py-16 sm:px-6 sm:py-20 lg:py-24"
+      className="relative scroll-mt-28 overflow-hidden border-t border-white/[0.07] bg-[#0b0d12] px-4 pt-16 pb-24 sm:px-6 sm:pt-22 sm:pb-28 lg:pt-28 lg:pb-32"
     >
-      <div className="mx-auto max-w-5xl">
-        {/* Compact section header with quiet version link shown once */}
+      {/* Celestial Portal Horizon Finale: inverted bottom twilight arch glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-[340px] sm:h-[380px]"
+      >
+        {/* Cool steel-slate astronomical twilight mist */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 78% 68% at 50% 102%, rgba(94, 113, 143, 0.24) 0%, rgba(38, 51, 74, 0.14) 44%, transparent 78%)',
+          }}
+        />
+        {/* Warm champagne-pearl apex highlight at bottom center */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 36% 32% at 50% 100%, rgba(243, 234, 220, 0.18) 0%, rgba(232, 223, 210, 0.06) 52%, transparent 100%)',
+          }}
+        />
+        {/* Razor-crisp inverted lunar horizon rim curve */}
+        <svg
+          viewBox="0 0 1440 160"
+          preserveAspectRatio="none"
+          className="absolute inset-x-0 bottom-0 h-[120px] w-full sm:h-[150px]"
+        >
+          <defs>
+            <linearGradient
+              id={`${horizonUid}-rim`}
+              x1="0%"
+              y1="0%"
+              x2="100%"
+              y2="0%"
+            >
+              <stop offset="0%" stopColor="#a9b9d0" stopOpacity="0" />
+              <stop offset="22%" stopColor="#a9b9d0" stopOpacity="0.34" />
+              <stop offset="50%" stopColor="#fffaf2" stopOpacity="0.88" />
+              <stop offset="78%" stopColor="#a9b9d0" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="#a9b9d0" stopOpacity="0" />
+            </linearGradient>
+            <linearGradient
+              id={`${horizonUid}-soft`}
+              x1="0%"
+              y1="0%"
+              x2="100%"
+              y2="0%"
+            >
+              <stop offset="0%" stopColor="#5e718f" stopOpacity="0" />
+              <stop offset="28%" stopColor="#a9b9d0" stopOpacity="0.18" />
+              <stop offset="50%" stopColor="#f3eadc" stopOpacity="0.36" />
+              <stop offset="72%" stopColor="#a9b9d0" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="#5e718f" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M0,154 Q720,48 1440,154"
+            fill="none"
+            stroke={`url(#${horizonUid}-soft)`}
+            strokeWidth="7"
+          />
+          <path
+            d="M0,154 Q720,48 1440,154"
+            fill="none"
+            stroke={`url(#${horizonUid}-rim)`}
+            strokeWidth="1.5"
+          />
+        </svg>
+      </div>
+
+      <div className="relative z-10 mx-auto max-w-5xl">
+        {/* Compact section header with quiet monochrome version link shown once */}
         <div className="flex flex-col items-start justify-between gap-3.5 sm:flex-row sm:items-end sm:gap-4">
           <div>
             <h2 className="text-2xl font-semibold tracking-[-0.03em] text-[#f5f7fa] sm:text-3xl">
@@ -116,10 +221,10 @@ export function Downloads({
             href={release.releaseUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex shrink-0 items-center gap-2 text-[13px] text-[#8b95a5] transition-colors hover:text-[#f5f7fa]"
+            className="inline-flex shrink-0 items-center gap-2 rounded-full border border-white/[0.08] bg-[#14171e]/85 px-3 py-1.5 text-[12.5px] text-[#8b95a5] backdrop-blur-md transition-colors hover:border-white/[0.15] hover:text-[#f5f7fa]"
           >
             <span
-              className={`h-1.5 w-1.5 rounded-full bg-[#34d399] ${
+              className={`h-1.5 w-1.5 rounded-full bg-[#f5f7fa] ${
                 isLoading ? 'animate-pulse' : ''
               }`}
             />
@@ -134,7 +239,7 @@ export function Downloads({
           <div
             role="tablist"
             aria-label="Choose download platform"
-            className="grid w-full grid-cols-3 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e] p-1 sm:inline-flex sm:w-auto"
+            className="grid w-full grid-cols-3 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e]/90 p-1 backdrop-blur-md sm:inline-flex sm:w-auto"
           >
             {PLATFORM_TABS.map((platform) => {
               const Icon = platform.icon
@@ -182,7 +287,7 @@ export function Downloads({
               <div
                 role="group"
                 aria-label="Linux architecture"
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e] p-1"
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e]/90 p-1 backdrop-blur-md"
               >
                 {LINUX_ARCH_OPTIONS.map((archOption) => {
                   const isActive = selectedLinuxArch === archOption.id
@@ -238,13 +343,13 @@ export function Downloads({
               transition={{ duration: 0.16, ease: 'easeOut' }}
             >
               {!primaryOption ? (
-                <div className="rounded-2xl border border-white/[0.09] bg-[#14171e] p-6 text-center text-[13.5px] text-[#8b95a5]">
+                <div className="rounded-2xl border border-white/[0.09] bg-[#14171e]/92 p-6 text-center text-[13.5px] text-[#8b95a5] backdrop-blur-md">
                   No {activeTab.label} downloads available for this release.
                 </div>
               ) : (
                 <div className="space-y-3">
                   {/* Zone 1: Primary Recommended Card */}
-                  <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-white/[0.09] bg-[#14171e] p-5 sm:flex-row sm:items-center sm:gap-6 sm:p-6">
+                  <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-white/[0.10] bg-[#14171e]/92 p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_20px_52px_-20px_rgba(0,0,0,0.8)] backdrop-blur-md sm:flex-row sm:items-center sm:gap-6 sm:p-6">
                     <div className="w-full min-w-0 sm:flex-1">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                         <h3 className="text-[16.5px] font-semibold tracking-[-0.02em] text-[#f5f7fa] sm:text-[17px]">
@@ -269,7 +374,7 @@ export function Downloads({
                       download={primaryOption.fileName}
                       whileHover={{ scale: 1.01 }}
                       whileTap={{ scale: 0.99 }}
-                      className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#f5f7fa] px-5 py-2.5 text-[13.5px] font-semibold text-[#0b0d12] transition-colors hover:bg-white sm:w-auto"
+                      className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#f5f7fa] px-5 py-2.5 text-[13.5px] font-semibold text-[#0b0d12] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_8px_24px_rgba(0,0,0,0.45)] transition-colors hover:bg-white sm:w-auto"
                     >
                       <Download className="h-4 w-4 shrink-0" />
                       {primaryCtaLabel}
@@ -279,7 +384,7 @@ export function Downloads({
                   {/* Zone 2: Windows secondary compact rows */}
                   {activeTab.id === 'windows' &&
                     secondaryWindowsOptions.length > 0 && (
-                      <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#1a1e28] divide-y divide-[#232836]">
+                      <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#1a1e28]/90 divide-y divide-[#232836] backdrop-blur-md">
                         {secondaryWindowsOptions.map((option) => (
                           <a
                             key={option.id}
@@ -312,7 +417,7 @@ export function Downloads({
 
                   {/* Zone 2: Android quiet install note (and extra APKs if present) */}
                   {activeTab.id === 'mobile' && (
-                    <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#1a1e28] divide-y divide-[#232836]">
+                    <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#1a1e28]/90 divide-y divide-[#232836] backdrop-blur-md">
                       {secondaryAndroidOptions.map((option) => (
                         <a
                           key={option.id}
@@ -341,38 +446,73 @@ export function Downloads({
                     </div>
                   )}
 
-                  {/* Zone 2: Linux compact package rows (stacked label/hint on < sm, aligned 1-line on sm+) */}
+                  {/* Zone 2: Linux compact package rows + copyable AppImage CLI bar */}
                   {activeTab.id === 'linux' &&
                     linuxFilteredOptions.length > 0 && (
-                      <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#1a1e28] divide-y divide-[#232836]">
-                        {linuxFilteredOptions.map((option) => (
-                          <a
-                            key={option.id}
-                            href={option.downloadUrl}
-                            download={option.fileName}
-                            className="group flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[#1e2330] sm:gap-4"
-                          >
-                            <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-5">
-                              <span className="font-mono text-[12.5px] font-medium text-[#f5f7fa] sm:w-28 sm:shrink-0">
-                                {option.format}
-                              </span>
-                              <span className="truncate text-[12.5px] text-[#8b95a5] sm:text-[13px]">
-                                {option.distroHint ?? option.title}
-                              </span>
-                            </div>
+                      <>
+                        <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#1a1e28]/90 divide-y divide-[#232836] backdrop-blur-md">
+                          {linuxFilteredOptions.map((option) => (
+                            <a
+                              key={option.id}
+                              href={option.downloadUrl}
+                              download={option.fileName}
+                              className="group flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[#1e2330] sm:gap-4"
+                            >
+                              <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-5">
+                                <span className="font-mono text-[12.5px] font-medium text-[#f5f7fa] sm:w-28 sm:shrink-0">
+                                  {option.format}
+                                </span>
+                                <span className="truncate text-[12.5px] text-[#8b95a5] sm:text-[13px]">
+                                  {option.distroHint ?? option.title}
+                                </span>
+                              </div>
 
-                            <div className="flex shrink-0 items-center gap-3 sm:gap-6">
-                              <span className="font-mono text-[11.5px] tabular-nums text-[#6d778a] sm:text-[12px]">
-                                {option.size}
-                              </span>
-                              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#d6dde8] transition-colors group-hover:text-[#f5f7fa] sm:text-[13px]">
-                                <Download className="h-3.5 w-3.5 shrink-0 text-[#8b95a5] transition-colors group-hover:text-[#f5f7fa]" />
-                                <span>Download</span>
-                              </span>
-                            </div>
-                          </a>
-                        ))}
-                      </div>
+                              <div className="flex shrink-0 items-center gap-3 sm:gap-6">
+                                <span className="font-mono text-[11.5px] tabular-nums text-[#6d778a] sm:text-[12px]">
+                                  {option.size}
+                                </span>
+                                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#d6dde8] transition-colors group-hover:text-[#f5f7fa] sm:text-[13px]">
+                                  <Download className="h-3.5 w-3.5 shrink-0 text-[#8b95a5] transition-colors group-hover:text-[#f5f7fa]" />
+                                  <span>Download</span>
+                                </span>
+                              </div>
+                            </a>
+                          ))}
+                        </div>
+
+                        {/* Copyable AppImage CLI bar */}
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#232836] bg-[#14171e]/90 px-4 py-2.5 backdrop-blur-md">
+                          <div className="min-w-0 flex-1">
+                            <span className="block font-mono text-[10.5px] text-[#6d778a]">
+                              Quick run
+                            </span>
+                            <code className="mt-0.5 block truncate font-mono text-[11.5px] text-[#d6dde8] sm:text-[12px]">
+                              {linuxQuickRunCmd}
+                            </code>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleCopyCli}
+                            className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                              copiedCli
+                                ? 'border-white/[0.14] bg-[#232936] text-[#f5f7fa]'
+                                : 'border-white/[0.09] bg-[#1a1e28] text-[#d6dde8] hover:border-white/[0.16] hover:bg-[#1e2330] hover:text-[#f5f7fa]'
+                            }`}
+                          >
+                            {copiedCli ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 shrink-0 text-[#f5f7fa]" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5 shrink-0 text-[#8b95a5]" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </>
                     )}
                 </div>
               )}
@@ -381,7 +521,7 @@ export function Downloads({
         </div>
 
         {/* Quiet bottom utility row: SHA256SUMS.txt + All releases on GitHub */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-white/[0.06] pt-4 text-[12.5px] text-[#8b95a5]">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-white/[0.08] pt-4 text-[12.5px] text-[#8b95a5]">
           <div>
             {release.checksumUrl ? (
               <a

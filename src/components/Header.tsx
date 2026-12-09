@@ -48,14 +48,14 @@ export function Header() {
   const closeMobileMenu = () => setMobileMenuOpen(false)
 
   return (
-    <header
-      className={`fixed inset-x-0 top-0 z-50 border-b backdrop-blur-md transition-colors duration-200 ${
-        scrolledPastHero || mobileMenuOpen
-          ? 'border-white/[0.08] bg-[#0b0d12]/90'
-          : 'border-white/[0.05] bg-[#0b0d12]/62'
-      }`}
-    >
-      <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
+    <header className="fixed inset-x-0 top-3 z-50 px-3 sm:top-4 sm:px-4">
+      <div
+        className={`mx-auto flex h-13 max-w-4xl items-center justify-between gap-3 rounded-2xl border px-3.5 backdrop-blur-xl transition-all duration-200 sm:h-14 sm:px-4 ${
+          scrolledPastHero || mobileMenuOpen
+            ? 'border-white/[0.11] bg-[#0b0d12]/88 shadow-[0_14px_40px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.08)]'
+            : 'border-white/[0.08] bg-[#0b0d12]/72 shadow-[0_10px_32px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.06)]'
+        }`}
+      >
         <a
           href="#main"
           onClick={closeMobileMenu}
@@ -90,10 +90,10 @@ export function Header() {
           <a
             href="#downloads"
             onClick={closeMobileMenu}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-all duration-200 sm:px-3.5 sm:text-[13px] ${
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-all duration-200 sm:px-4 sm:text-[13px] ${
               scrolledPastHero
                 ? 'border border-transparent bg-[#f5f7fa] font-semibold text-[#0b0d12] hover:bg-white'
-                : 'border border-white/12 bg-white/[0.04] text-[#f5f7fa] hover:bg-white/[0.08]'
+                : 'border border-white/14 bg-white/[0.05] text-[#f5f7fa] hover:bg-white/[0.1]'
             }`}
           >
             <Download className="h-3.5 w-3.5" />
@@ -106,7 +106,7 @@ export function Header() {
             aria-expanded={mobileMenuOpen}
             aria-controls="mobile-nav-drawer"
             onClick={() => setMobileMenuOpen((open) => !open)}
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-white/12 bg-white/[0.04] text-[#f5f7fa] transition-colors hover:bg-white/[0.08] md:hidden"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/14 bg-white/[0.05] text-[#f5f7fa] transition-colors hover:bg-white/[0.1] md:hidden"
           >
             {mobileMenuOpen ? (
               <X className="h-4 w-4" />
@@ -118,13 +118,10 @@ export function Header() {
       </div>
 
       {mobileMenuOpen && (
-        <div
-          id="mobile-nav-drawer"
-          className="border-t border-white/[0.08] bg-[#0b0d12]/96 px-4 pt-2.5 pb-4 backdrop-blur-xl md:hidden"
-        >
+        <div id="mobile-nav-drawer" className="mx-auto mt-2 max-w-4xl md:hidden">
           <nav
             aria-label="Mobile"
-            className="mx-auto max-w-5xl divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/[0.09] bg-[#14171e] shadow-[0_20px_48px_rgba(0,0,0,0.68)]"
+            className="divide-y divide-white/[0.06] overflow-hidden rounded-2xl border border-white/[0.09] bg-[#14171e]/96 shadow-[0_20px_48px_rgba(0,0,0,0.68)] backdrop-blur-xl"
           >
             {NAV_LINKS.map((link) => (
               <a

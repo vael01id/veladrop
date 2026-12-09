@@ -216,14 +216,14 @@ export function SceneArtwork({ scene, className = 'h-full w-full' }: SceneArtwor
               <stop offset="100%" stopColor="#090d0e" />
             </radialGradient>
             <linearGradient id={`${uid}-leaf1`} x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="#6ee7b7" />
-              <stop offset="35%" stopColor="#10b981" />
-              <stop offset="100%" stopColor="#064e3b" />
+              <stop offset="0%" stopColor="#94b89c" />
+              <stop offset="35%" stopColor="#3e6b52" />
+              <stop offset="100%" stopColor="#142b21" />
             </linearGradient>
             <linearGradient id={`${uid}-leaf2`} x1="1" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#34d399" />
-              <stop offset="55%" stopColor="#059669" />
-              <stop offset="100%" stopColor="#042f2e" />
+              <stop offset="0%" stopColor="#6f997b" />
+              <stop offset="55%" stopColor="#264a38" />
+              <stop offset="100%" stopColor="#0f2019" />
             </linearGradient>
           </defs>
           <rect width="160" height="160" fill={`url(#${uid}-studio)`} />
@@ -308,7 +308,7 @@ export function SceneArtwork({ scene, className = 'h-full w-full' }: SceneArtwor
           <line x1="18" y1="47" x2="142" y2="47" stroke="#ffffff" strokeOpacity="0.07" />
           {/* Active row */}
           <rect x="26" y="57" width="108" height="24" rx="7" fill="#1e2330" />
-          <circle cx="38" cy="69" r="3.5" fill="#34d399" />
+          <circle cx="38" cy="69" r="3.5" fill="#f5f7fa" />
           <rect x="48" y="64" width="46" height="5" rx="2.5" fill="#f5f7fa" />
           <rect x="48" y="72" width="24" height="3.5" rx="1.75" fill="#8b95a5" />
           <rect x="108" y="64" width="20" height="10" rx="4" fill="#2a3244" />
@@ -344,7 +344,7 @@ export function SceneArtwork({ scene, className = 'h-full w-full' }: SceneArtwor
           {/* Swatches row */}
           <rect x="56" y="98" width="26" height="46" rx="8" fill="#14171e" stroke="#ffffff" strokeOpacity="0.08" />
           <rect x="88" y="98" width="26" height="46" rx="8" fill="#1e2330" stroke="#ffffff" strokeOpacity="0.08" />
-          <rect x="120" y="98" width="26" height="46" rx="8" fill="#34d399" opacity="0.88" />
+          <rect x="120" y="98" width="26" height="46" rx="8" fill="#f5f7fa" opacity="0.92" />
         </svg>
       )
 

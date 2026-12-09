@@ -253,8 +253,8 @@ function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
       const cx = 23
       const cy = h * 0.5
       const checkGlow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 14)
-      checkGlow.addColorStop(0, 'rgba(186, 230, 253, 0.45)')
-      checkGlow.addColorStop(1, 'rgba(186, 230, 253, 0)')
+      checkGlow.addColorStop(0, 'rgba(245, 247, 250, 0.32)')
+      checkGlow.addColorStop(1, 'rgba(245, 247, 250, 0)')
       ctx.fillStyle = checkGlow
       ctx.beginPath()
       ctx.arc(cx, cy, 14, 0, Math.PI * 2)
@@ -279,9 +279,9 @@ function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
       const ox = 18
       const oy = h * 0.5
       const orbGlow = ctx.createRadialGradient(ox, oy, 1, ox, oy, 11)
-      orbGlow.addColorStop(0, 'rgba(242, 250, 255, 0.98)')
-      orbGlow.addColorStop(0.4, 'rgba(186, 230, 253, 0.65)')
-      orbGlow.addColorStop(1, 'rgba(125, 211, 252, 0)')
+      orbGlow.addColorStop(0, 'rgba(245, 247, 250, 0.96)')
+      orbGlow.addColorStop(0.42, 'rgba(226, 232, 240, 0.52)')
+      orbGlow.addColorStop(1, 'rgba(203, 213, 225, 0)')
       ctx.fillStyle = orbGlow
       ctx.beginPath()
       ctx.arc(ox, oy, 11, 0, Math.PI * 2)
@@ -309,9 +309,9 @@ function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
         ringX + 46,
         ringY + 46,
       )
-      ringGrad.addColorStop(0, '#F2FAFF')
-      ringGrad.addColorStop(0.52, '#BAE6FD')
-      ringGrad.addColorStop(1, '#7DD3FC')
+      ringGrad.addColorStop(0, 'rgba(245, 247, 250, 0.9)')
+      ringGrad.addColorStop(0.55, '#E2E8F0')
+      ringGrad.addColorStop(1, '#CBD5E1')
       const perim = 152
       const frac = Math.max(0.05, Math.min(1, spec.ringPct / 100))
       ctx.save()
@@ -366,9 +366,9 @@ function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
     ctx.fillStyle = 'rgba(226, 240, 255, 0.10)'
     ctx.fillRect(0, h - 2.2, w, 2.2)
     const filGrad = ctx.createLinearGradient(0, 0, fillW, 0)
-    filGrad.addColorStop(0, 'rgba(242, 250, 255, 0.74)')
-    filGrad.addColorStop(0.62, '#bae6fd')
-    filGrad.addColorStop(1, '#ffffff')
+    filGrad.addColorStop(0, 'rgba(245, 247, 250, 0.85)')
+    filGrad.addColorStop(0.6, '#e2e8f0')
+    filGrad.addColorStop(1, '#cbd5e1')
     ctx.fillStyle = filGrad
     ctx.fillRect(0, h - 2.2, fillW, 2.2)
   }
@@ -732,9 +732,9 @@ export function CelestialPortalReplica() {
             x2="100%"
             y2="100%"
           >
-            <stop offset="0%" stopColor="#F2FAFF" />
-            <stop offset="52%" stopColor="#BAE6FD" />
-            <stop offset="100%" stopColor="#7DD3FC" />
+            <stop offset="0%" stopColor="#F5F7FA" stopOpacity="0.88" />
+            <stop offset="55%" stopColor="#E2E8F0" />
+            <stop offset="100%" stopColor="#CBD5E1" />
           </linearGradient>
         </defs>
       </svg>
@@ -934,7 +934,7 @@ export function CelestialPortalReplica() {
       {/* Quiet Stage Footer Controls OUTSIDE the Monitor Frame */}
       <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 px-0.5">
         <span className="inline-flex min-w-0 items-center gap-2 text-[12px] text-[#8b95a5] sm:text-[12.5px]">
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34d399]" />
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#f5f7fa]" />
           <span className="truncate">{statusNote}</span>
         </span>
 

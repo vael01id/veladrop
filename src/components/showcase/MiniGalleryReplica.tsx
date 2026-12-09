@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUp,
   Check,
-  CheckCircle2,
+  Clipboard,
   Laptop,
   Monitor,
   Paperclip,
@@ -48,14 +48,13 @@ const GALLERY_ITEMS: GalleryMediaItem[] = [
   { id: 'm6', label: 'night-skyline.mov', scene: 'nebula', mediaType: 'video', album: 'camera', duration: '0:26' },
   { id: 'm7', label: 'tray-capture.png', scene: 'trayshot', mediaType: 'photo', album: 'screenshots' },
   { id: 'm8', label: 'layout-spec.png', scene: 'specshot', mediaType: 'photo', album: 'screenshots' },
-  { id: 'm9', label: 'desk-dusk.jpg', scene: 'desk', mediaType: 'photo', album: 'camera' },
 ]
 
 const FILTER_CHIPS: { id: FilterKind; label: string; count?: number }[] = [
   { id: 'all', label: 'All' },
   { id: 'photos', label: 'Photos' },
   { id: 'videos', label: 'Videos' },
-  { id: 'camera', label: 'Camera', count: 7 },
+  { id: 'camera', label: 'Camera', count: 6 },
   { id: 'screenshots', label: 'Screenshots', count: 2 },
 ]
 
@@ -68,9 +67,7 @@ function DeviceGlyph({ kind, className }: { kind: TargetDevice['kind']; classNam
 export function MiniGalleryReplica() {
   const [selectedTargetId, setSelectedTargetId] = useState<string>(TARGET_DEVICES[0].id)
   const [activeFilter, setActiveFilter] = useState<FilterKind>('all')
-  const [multiSelectMode, setMultiSelectMode] = useState<boolean>(false)
-  const [selectedOrder, setSelectedOrder] = useState<string[]>([])
-  const [focusedItemId, setFocusedItemId] = useState<string>(GALLERY_ITEMS[0].id)
+  const [selectedOrder, setSelectedOrder] = useState<string[]>([GALLERY_ITEMS[0].id])
   const [beamStatus, setBeamStatus] = useState<'idle' | 'beaming' | 'sent'>('idle')
   const [beamSummary, setBeamSummary] = useState<string>('')
   const [filesNotice, setFilesNotice] = useState<boolean>(false)
@@ -94,8 +91,12 @@ export function MiniGalleryReplica() {
     timersRef.current = []
   }
 
+  const orderedDevices = [...TARGET_DEVICES].sort(
+    (a, b) => Number(b.online) - Number(a.online),
+  )
+
   const selectedTarget =
-    TARGET_DEVICES.find((d) => d.id === selectedTargetId) ?? TARGET_DEVICES[0]
+    orderedDevices.find((d) => d.id === selectedTargetId) ?? orderedDevices[0]
 
   const visibleItems = GALLERY_ITEMS.filter((item) => {
     if (activeFilter === 'photos') return item.mediaType === 'photo'
@@ -105,68 +106,51 @@ export function MiniGalleryReplica() {
     return true
   })
 
-  const activeFocusedId = visibleItems.some((item) => item.id === focusedItemId)
-    ? focusedItemId
-    : (visibleItems[0]?.id ?? null)
-
-  const activeBatchCount =
-    selectedOrder.length > 0 ? selectedOrder.length : activeFocusedId ? 1 : 0
-
-  const subtitleText =
-    selectedOrder.length > 0
-      ? `${selectedOrder.length} selected · Drag up or tap Send`
-      : multiSelectMode
-        ? 'Tap items to select multiple'
-        : 'Hold & drag up to portal'
+  const selectedCount = selectedOrder.length
 
   const ctaText =
     beamStatus === 'beaming'
       ? `Sending to ${selectedTarget.name}...`
       : beamStatus === 'sent'
         ? beamSummary
-        : activeBatchCount > 1
-          ? `Send ${activeBatchCount} to ${selectedTarget.name}`
-          : `Send to ${selectedTarget.name}`
+        : selectedCount > 1
+          ? `Send ${selectedCount} to ${selectedTarget.name}`
+          : selectedCount === 1
+            ? `Send to ${selectedTarget.name}`
+            : `Select items for ${selectedTarget.name}`
 
-  const triggerBeam = (count: number) => {
-    if (count <= 0 || beamStatus === 'beaming') return
+  const triggerBeam = (label: string, clearSelection: boolean) => {
+    if (beamStatus === 'beaming') return
     clearScheduled()
-    const itemWord = count === 1 ? '1 item' : `${count} items`
     setBeamStatus('beaming')
-    setBeamSummary(`Sent ${itemWord} to ${selectedTarget.name}`)
+    setBeamSummary(label)
 
     scheduleTimer(() => {
       setBeamStatus('sent')
-      setSelectedOrder([])
-      setMultiSelectMode(false)
-    }, 620)
+      if (clearSelection) {
+        setSelectedOrder([])
+      }
+    }, 600)
 
     scheduleTimer(() => {
       setBeamStatus('idle')
-    }, 2400)
+    }, 2200)
   }
 
-  const handleToggleSelectMode = () => {
-    if (multiSelectMode) {
-      setMultiSelectMode(false)
-      setSelectedOrder([])
-    } else {
-      setMultiSelectMode(true)
-    }
+  const handleSendSelected = () => {
+    if (selectedCount <= 0) return
+    const itemWord = selectedCount === 1 ? '1 item' : `${selectedCount} items`
+    triggerBeam(`Sent ${itemWord} to ${selectedTarget.name}`, true)
+  }
+
+  const handleSendClipboard = () => {
+    triggerBeam(`Sent clipboard to ${selectedTarget.name}`, false)
   }
 
   const handleTileTap = (item: GalleryMediaItem) => {
-    if (multiSelectMode) {
-      setSelectedOrder((prev) =>
-        prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
-      )
-      return
-    }
-    if (activeFocusedId === item.id) {
-      triggerBeam(1)
-    } else {
-      setFocusedItemId(item.id)
-    }
+    setSelectedOrder((prev) =>
+      prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
+    )
   }
 
   const handleFilesTap = () => {
@@ -176,10 +160,8 @@ export function MiniGalleryReplica() {
 
   const handleSheetReset = () => {
     clearScheduled()
-    setMultiSelectMode(false)
     setSelectedOrder([])
     setActiveFilter('all')
-    setFocusedItemId(GALLERY_ITEMS[0].id)
     setBeamStatus('idle')
   }
 
@@ -187,44 +169,38 @@ export function MiniGalleryReplica() {
 
   return (
     <div className="mx-auto flex w-full max-w-[368px] flex-col items-center">
-      {/* Authentic Android QuickBeamSheetOverlayScreen viewport */}
-      <div
-        className="relative flex w-full flex-col justify-end overflow-hidden rounded-[30px] border border-[#e2f0ff]/[0.13] bg-[#05070d] shadow-[0_24px_64px_-14px_rgba(0,0,0,0.82)]"
-        style={{
-          backgroundImage:
-            'radial-gradient(ellipse 84% 48% at 50% 0%, rgba(28, 44, 74, 0.52) 0%, rgba(8, 12, 22, 0.92) 55%, #05070d 100%)',
-        }}
-      >
-        {/* Top Celestial Edge Portal Glow (ignites when beaming) */}
+      {/* Streamlined Android QuickBeamSheetOverlayScreen viewport */}
+      <div className="relative flex w-full flex-col justify-end overflow-hidden rounded-[30px] border border-white/[0.11] bg-[#0b0d12] shadow-[0_24px_64px_-14px_rgba(0,0,0,0.82)]">
+        {/* Restrained Lunar Top-Edge Portal Glow (ignites when beaming) */}
         <motion.div
           aria-hidden="true"
           animate={{
-            opacity: portalActive ? 1 : 0.28,
-            scaleX: portalActive ? 1.06 : 0.94,
+            opacity: portalActive ? 1 : 0.22,
+            scaleX: portalActive ? 1.05 : 0.94,
           }}
-          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-          className="pointer-events-none absolute inset-x-0 top-0 h-[112px]"
+          transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+          className="pointer-events-none absolute inset-x-0 top-0 h-[104px]"
           style={{
             background: portalActive
-              ? 'radial-gradient(ellipse 72% 80% at 50% 0%, rgba(242, 250, 255, 0.72) 0%, rgba(186, 230, 253, 0.34) 36%, rgba(125, 211, 252, 0.12) 64%, transparent 100%)'
-              : 'radial-gradient(ellipse 56% 52% at 50% 0%, rgba(186, 230, 253, 0.18) 0%, transparent 100%)',
+              ? 'radial-gradient(ellipse 68% 78% at 50% 0%, rgba(245, 247, 250, 0.52) 0%, rgba(203, 213, 225, 0.2) 40%, transparent 100%)'
+              : 'radial-gradient(ellipse 52% 48% at 50% 0%, rgba(245, 247, 250, 0.14) 0%, transparent 100%)',
           }}
         />
 
         {/* Android Status Bar + Top Scrim Area */}
-        <div className="relative z-10 flex items-center justify-between px-5 pt-3 pb-2 text-[11px] font-medium text-[#d8e7fa]/80">
+        <div className="relative z-10 flex items-center justify-between px-5 pt-3 pb-2 text-[11px] font-medium text-[#d6dde8]/80">
           <span className="tabular-nums">9:41</span>
-          <div className="h-[14px] w-[14px] rounded-full bg-[#0b0f18] ring-1 ring-white/[0.08]" />
-          <div className="flex items-center gap-1.5 text-[#d8e7fa]/75">
+          <div className="h-[14px] w-[14px] rounded-full bg-[#101319] ring-1 ring-white/[0.08]" />
+          <div className="flex items-center gap-1.5 text-[#d6dde8]/75">
             <Wifi className="h-3 w-3" />
             <span className="inline-flex h-[9px] w-[16px] items-center rounded-[2.5px] border border-white/40 p-[1px]">
-              <span className="h-full w-[78%] rounded-[1px] bg-[#f4f8ff]" />
+              <span className="h-full w-[78%] rounded-[1px] bg-[#f5f7fa]" />
             </span>
           </div>
         </div>
 
-        {/* Celestial Whisper Pill during Beam Suction */}
-        <div className="relative z-10 flex h-[38px] items-center justify-center px-4">
+        {/* Lunar Whisper Pill during Beam */}
+        <div className="relative z-10 flex h-[36px] items-center justify-center px-4">
           <AnimatePresence mode="wait">
             {portalActive ? (
               <motion.div
@@ -232,10 +208,10 @@ export function MiniGalleryReplica() {
                 initial={{ opacity: 0, y: -8, scale: 0.92 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -6, scale: 0.94 }}
-                transition={{ duration: 0.22 }}
-                className="inline-flex items-center gap-2 rounded-full border border-[#e2f0ff]/35 bg-[#0e1525]/90 px-3.5 py-1 text-[11.5px] font-medium text-[#f2faff] shadow-[0_10px_28px_rgba(0,0,0,0.45),0_0_18px_rgba(186,230,253,0.28)]"
+                transition={{ duration: 0.2 }}
+                className="inline-flex items-center gap-2 rounded-full border border-white/[0.16] bg-[#14171e]/95 px-3.5 py-1 text-[11.5px] font-medium text-[#f5f7fa] shadow-[0_10px_28px_rgba(0,0,0,0.45)]"
               >
-                <span className="h-[6px] w-[6px] rounded-full bg-[#bae6fd] shadow-[0_0_8px_rgba(186,230,253,0.9)]" />
+                <span className="h-[5.5px] w-[5.5px] rounded-full bg-[#f5f7fa]" />
                 <span>Beaming to {selectedTarget.name}</span>
               </motion.div>
             ) : filesNotice ? (
@@ -244,9 +220,9 @@ export function MiniGalleryReplica() {
                 initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#14171e]/92 px-3 py-1 text-[11px] text-[#c7d0df]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#14171e] px-3 py-1 text-[11px] text-[#d6dde8]"
               >
-                <Paperclip className="h-3 w-3 text-[#bae6fd]" />
+                <Paperclip className="h-3 w-3 text-[#d6dde8]" />
                 <span>System document picker opens on Android</span>
               </motion.div>
             ) : (
@@ -263,108 +239,78 @@ export function MiniGalleryReplica() {
           </AnimatePresence>
         </div>
 
-        {/* Exact QuickBeamSheetOverlayScreen Bottom Sheet */}
-        <div
-          className="relative z-10 flex flex-col rounded-t-[28px] pt-[10px] pb-[14px]"
-          style={{
-            background:
-              'radial-gradient(ellipse 62% 70% at 50% 0%, rgba(186, 230, 253, 0.12) 0%, rgba(226, 240, 255, 0.02) 52%, transparent 100%), linear-gradient(180deg, rgba(17, 25, 43, 0.96) 0%, rgba(8, 12, 21, 0.99) 100%)',
-            boxShadow:
-              '0 -12px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(226, 240, 255, 0.30)',
-          }}
-        >
-          {/* Specular side-rim overlay matching drawRoundRect top-fade stroke */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-t-[28px] border-x border-t border-[#e2f0ff]/[0.16]"
-          />
+        {/* Clean Solid Cool Slate-Obsidian Bottom Sheet (#14171E, zero blue wash) */}
+        <div className="relative z-10 flex flex-col rounded-t-[26px] border-x border-t border-white/[0.10] bg-[#14171e] pt-[10px] pb-[14px] shadow-[0_-12px_32px_rgba(0,0,0,0.55)]">
+          {/* Grab handle */}
+          <div className="mx-auto h-[4px] w-[36px] rounded-full bg-white/[0.18]" />
 
-          {/* Ice-pearl grab handle (36dp x 4dp, Color(0x38E2F0FF)) */}
-          <div className="mx-auto h-[4px] w-[36px] rounded-full bg-[#e2f0ff]/[0.22]" />
-
-          {/* Header: Vela emblem + Quick Beam title + Select + Files + Close */}
-          <div className="mt-[11px] flex items-center justify-between gap-1.5 px-[12px] sm:gap-2 sm:px-[16px]">
-            <div className="flex min-w-0 flex-1 items-center gap-[7px] sm:gap-[9px]">
-              <div className="flex h-[25px] w-[25px] shrink-0 items-center justify-center rounded-[7px] border border-white/[0.1] bg-[#14171e] sm:h-[28px] sm:w-[28px] sm:rounded-[8px]">
-                <VelaLogo className="h-[15px] w-[15px] text-[#f5f7fa] sm:h-[17px] sm:w-[17px]" />
+          {/* Streamlined Header: Vela mark + Quick Beam | Clear (when selected) + Files + Close */}
+          <div className="mt-[10px] flex items-center justify-between gap-2 px-[12px] sm:px-[16px]">
+            <div className="flex min-w-0 items-center gap-[8px]">
+              <div className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px] border border-white/[0.10] bg-[#1a1e28]">
+                <VelaLogo className="h-[15px] w-[15px] text-[#f5f7fa]" />
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[13.5px] font-semibold leading-tight tracking-[-0.015em] text-[#f5f7fa] sm:text-[15px]">
-                  Quick Beam
-                </div>
-                <div className="truncate text-[10px] leading-snug text-[#8b95a5] sm:text-[10.5px]">
-                  {subtitleText}
-                </div>
-              </div>
+              <span className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[#f5f7fa]">
+                Quick Beam
+              </span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-[4px] sm:gap-[5px]">
-              {/* Select / Cancel pill */}
-              <button
-                type="button"
-                onClick={handleToggleSelectMode}
-                aria-pressed={multiSelectMode}
-                className={`inline-flex h-[27px] cursor-pointer items-center gap-[3.5px] rounded-full border px-[7.5px] text-[10.5px] font-medium transition-colors sm:h-[29px] sm:gap-[4px] sm:px-[9px] sm:text-[11px] ${
-                  multiSelectMode
-                    ? 'border-white/[0.16] bg-[#1e2330] text-[#f5f7fa]'
-                    : 'border-white/[0.08] bg-[#14171e] text-[#8b95a5] hover:text-[#d6dde8]'
-                }`}
-              >
-                <CheckCircle2
-                  className={`h-[12px] w-[12px] shrink-0 sm:h-[12.5px] sm:w-[12.5px] ${
-                    multiSelectMode ? 'text-[#bae6fd]' : 'text-[#8b95a5]'
-                  }`}
-                />
-                <span>{multiSelectMode ? 'Cancel' : 'Select'}</span>
-              </button>
+            <div className="flex shrink-0 items-center gap-[5px]">
+              {selectedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrder([])}
+                  className="inline-flex h-[28px] cursor-pointer items-center rounded-[9px] border border-white/[0.10] bg-[#1e2330] px-[9px] text-[11px] font-medium text-[#d6dde8] transition-colors hover:bg-[#252b38] hover:text-[#f5f7fa]"
+                >
+                  Clear ({selectedCount})
+                </button>
+              )}
 
-              {/* QuietGlassButton "Files" */}
               <button
                 type="button"
                 onClick={handleFilesTap}
-                className="inline-flex h-[27px] cursor-pointer items-center gap-[3.5px] rounded-[9px] border border-white/[0.08] bg-[#242a38] px-[7.5px] text-[10.5px] font-medium text-[#f5f7fa] transition-colors hover:bg-[#2c3344] sm:h-[29px] sm:gap-[4px] sm:rounded-[10px] sm:px-[9px] sm:text-[11px]"
+                className="inline-flex h-[28px] cursor-pointer items-center gap-[4px] rounded-[9px] border border-white/[0.10] bg-[#232936] px-[9px] text-[11px] font-medium text-[#f5f7fa] transition-colors hover:bg-[#2c3344]"
               >
-                <Paperclip className="h-[12px] w-[12px] shrink-0 text-[#bae6fd] sm:h-[12.5px] sm:w-[12.5px]" />
+                <Paperclip className="h-[12px] w-[12px] shrink-0 text-[#d6dde8]" />
                 <span>Files</span>
               </button>
 
-              {/* Close circle button */}
               <button
                 type="button"
                 onClick={handleSheetReset}
                 aria-label="Reset Quick Beam selection"
-                className="inline-flex h-[27px] w-[27px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/[0.08] bg-[#242a38] text-[#8b95a5] transition-colors hover:text-[#f5f7fa] sm:h-[29px] sm:w-[29px]"
+                className="inline-flex h-[28px] w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/[0.10] bg-[#232936] text-[#8b95a5] transition-colors hover:text-[#f5f7fa]"
               >
-                <X className="h-[13.5px] w-[13.5px] sm:h-[14.5px] sm:w-[14.5px]" />
+                <X className="h-[14px] w-[14px]" />
               </button>
             </div>
           </div>
 
-          {/* Target Device Selector Chips */}
+          {/* Target Device Selector Chips (online first, pure white online dot) */}
           <div className="no-scrollbar mt-[10px] flex items-center gap-[7px] overflow-x-auto px-[12px] sm:px-[16px]">
-            {TARGET_DEVICES.map((dev) => {
+            {orderedDevices.map((dev) => {
               const isSelected = selectedTarget.id === dev.id
               return (
                 <button
                   key={dev.id}
                   type="button"
                   onClick={() => setSelectedTargetId(dev.id)}
-                  className={`inline-flex shrink-0 cursor-pointer items-center gap-[6px] rounded-[14px] border px-[10.5px] py-[6px] text-[11.5px] whitespace-nowrap transition-colors ${
+                  className={`inline-flex shrink-0 cursor-pointer items-center gap-[6px] rounded-[12px] border px-[10.5px] py-[6px] text-[11.5px] whitespace-nowrap transition-colors ${
                     isSelected
                       ? 'border-white/[0.16] bg-[#1e2330] font-semibold text-[#f5f7fa]'
-                      : 'border-white/[0.08] bg-[#14171e] font-medium text-[#8b95a5] hover:text-[#d6dde8]'
+                      : 'border-white/[0.08] bg-[#1a1e28] font-medium text-[#8b95a5] hover:text-[#d6dde8]'
                   }`}
                 >
                   <DeviceGlyph
                     kind={dev.kind}
                     className={`h-[13.5px] w-[13.5px] shrink-0 ${
-                      isSelected ? 'text-[#bae6fd]' : 'text-[#8b95a5]'
+                      isSelected ? 'text-[#f5f7fa]' : 'text-[#8b95a5]'
                     }`}
                   />
                   <span>{dev.name}</span>
                   <span
                     className={`h-[5.5px] w-[5.5px] shrink-0 rounded-full ${
-                      dev.online ? 'bg-[#34d399]' : 'bg-[#8b95a5]/70'
+                      dev.online ? 'bg-[#f5f7fa]' : 'bg-white/[0.22]'
                     }`}
                   />
                 </button>
@@ -372,7 +318,26 @@ export function MiniGalleryReplica() {
             })}
           </div>
 
-          {/* Album Filter Chips (QuickAlbumChip) */}
+          {/* Compact 1-Line Clipboard Strip (outside media grid) */}
+          <div className="mt-[9px] px-[12px] sm:px-[16px]">
+            <div className="flex items-center justify-between gap-[8px] rounded-[10px] border border-white/[0.08] bg-[#1a1e28] py-[6px] pr-[6px] pl-[10px]">
+              <div className="flex min-w-0 flex-1 items-center gap-[7px]">
+                <Clipboard className="h-[13px] w-[13px] shrink-0 text-[#d6dde8]" />
+                <span className="truncate font-mono text-[11px] text-[#8b95a5]">
+                  https://vela.app/releases/v2.1.1
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleSendClipboard}
+                className="inline-flex h-[24px] shrink-0 cursor-pointer items-center rounded-[7px] border border-white/[0.12] bg-[#232936] px-[9px] text-[11px] font-medium text-[#f5f7fa] transition-colors hover:bg-[#2c3344]"
+              >
+                Send
+              </button>
+            </div>
+          </div>
+
+          {/* Album Filter Chips */}
           <div className="no-scrollbar mt-[9px] flex items-center gap-[6px] overflow-x-auto px-[12px] sm:px-[16px]">
             {FILTER_CHIPS.map((chip) => {
               const isSelected = activeFilter === chip.id
@@ -381,17 +346,17 @@ export function MiniGalleryReplica() {
                   key={chip.id}
                   type="button"
                   onClick={() => setActiveFilter(chip.id)}
-                  className={`inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-[5px] rounded-full border px-[10.5px] text-[11.5px] whitespace-nowrap transition-colors ${
+                  className={`inline-flex h-[27px] shrink-0 cursor-pointer items-center gap-[5px] rounded-full border px-[10px] text-[11.5px] whitespace-nowrap transition-colors ${
                     isSelected
                       ? 'border-white/[0.16] bg-[#1e2330] font-semibold text-[#f5f7fa]'
-                      : 'border-white/[0.08] bg-[#14171e] font-medium text-[#8b95a5] hover:text-[#d6dde8]'
+                      : 'border-white/[0.08] bg-[#1a1e28] font-medium text-[#8b95a5] hover:text-[#d6dde8]'
                   }`}
                 >
                   <span>{chip.label}</span>
                   {chip.count !== undefined && (
                     <span
                       className={`text-[10px] font-medium tabular-nums ${
-                        isSelected ? 'text-[#bae6fd]' : 'text-[#555e70]'
+                        isSelected ? 'text-[#d6dde8]' : 'text-[#555e70]'
                       }`}
                     >
                       {chip.count}
@@ -402,19 +367,12 @@ export function MiniGalleryReplica() {
             })}
           </div>
 
-          {/* 3-Column Paginated Mini-Gallery Grid (QuickDragGalleryTile) */}
-          <div className="thin-dark-scroll mt-[10px] max-h-[240px] overflow-y-auto px-[12px] py-[2px] sm:px-[16px]">
-            <div className="grid grid-cols-3 gap-[8px]">
+          {/* Dense Modern 4-Column Gallery Grid (instant tap-to-select) */}
+          <div className="thin-dark-scroll mt-[9px] max-h-[214px] overflow-y-auto px-[12px] py-[2px] sm:px-[16px]">
+            <div className="grid grid-cols-4 gap-[4px]">
               {visibleItems.map((item) => {
                 const selectionIndex = selectedOrder.indexOf(item.id) + 1
                 const isSelected = selectionIndex > 0
-                const isSingleFocused = !multiSelectMode && activeFocusedId === item.id
-
-                const borderStyle = isSelected
-                  ? '1.5px solid rgba(186, 230, 253, 0.8)'
-                  : isSingleFocused
-                    ? '1px solid rgba(186, 230, 253, 0.42)'
-                    : '1px solid rgba(226, 240, 255, 0.13)'
 
                 return (
                   <button
@@ -422,57 +380,54 @@ export function MiniGalleryReplica() {
                     type="button"
                     onClick={() => handleTileTap(item)}
                     aria-label={item.label}
-                    aria-pressed={isSelected || isSingleFocused}
-                    style={{ border: borderStyle }}
-                    className={`relative aspect-square w-full cursor-pointer overflow-hidden rounded-[16px] bg-[#0a101d] transition-transform duration-150 ${
-                      isSelected ? 'scale-[0.96]' : 'hover:scale-[0.985]'
+                    aria-pressed={isSelected}
+                    className={`relative aspect-square w-full cursor-pointer overflow-hidden rounded-[10px] bg-[#0b0d12] transition-transform duration-150 ${
+                      isSelected
+                        ? 'scale-[0.95] ring-[1.5px] ring-[#f5f7fa]/85'
+                        : 'ring-1 ring-white/[0.08] hover:ring-white/[0.20]'
                     }`}
                   >
                     <SceneArtwork scene={item.scene} className="h-full w-full" />
 
-                    {/* Selected dark tint overlay */}
                     {isSelected && (
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 bg-[#05070d]/[0.16]"
+                        className="pointer-events-none absolute inset-0 bg-[#0b0d12]/[0.20]"
                       />
                     )}
 
-                    {/* Video duration micro-pill */}
                     {item.mediaType === 'video' && item.duration && (
-                      <span className="pointer-events-none absolute bottom-[5px] left-[5px] inline-flex items-center gap-[2px] rounded-full border border-[#e2f0ff]/[0.18] bg-[#070b14]/[0.72] px-[5.5px] py-[1.5px] text-[9.5px] font-medium tabular-nums text-[#f2faff]">
-                        <Play className="h-[8.5px] w-[8.5px] fill-current" />
+                      <span className="pointer-events-none absolute bottom-[4px] left-[4px] inline-flex items-center gap-[2px] rounded-full border border-white/[0.14] bg-[#0b0d12]/[0.78] px-[4.5px] py-[1px] text-[8.5px] font-medium tabular-nums text-[#f5f7fa]">
+                        <Play className="h-[7.5px] w-[7.5px] fill-current" />
                         {item.duration}
                       </span>
                     )}
 
-                    {/* Multi-select numbered Lunar Pearl badge (or subtle selection ring) */}
-                    {isSelected ? (
-                      <span className="pointer-events-none absolute top-[6px] right-[6px] inline-flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#f2f7ff]/[0.92] text-[11px] font-bold text-[#0b1120] shadow-[0_2px_6px_rgba(0,0,0,0.45)]">
+                    {isSelected && (
+                      <span className="pointer-events-none absolute top-[4px] right-[4px] inline-flex h-[19px] w-[19px] items-center justify-center rounded-full bg-[#f5f7fa] text-[10px] font-bold text-[#14171e] shadow-[0_2px_6px_rgba(0,0,0,0.45)]">
                         {selectionIndex}
                       </span>
-                    ) : multiSelectMode ? (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-[6px] right-[6px] h-[22px] w-[22px] rounded-full border-[1.2px] border-[#e2f0ff]/[0.56] bg-[#070b14]/[0.44]"
-                      />
-                    ) : null}
+                    )}
                   </button>
                 )
               })}
             </div>
           </div>
 
-          {/* PearlPrimaryButton CTA (height 42dp, radius 10dp, #F5F7FA fill, #14171E ink) */}
-          <div className="mt-[11px] px-[12px] sm:px-[16px]">
+          {/* Monochrome Primary CTA */}
+          <div className="mt-[10px] px-[12px] sm:px-[16px]">
             <motion.button
               type="button"
               whileTap={{ scale: 0.985 }}
-              onClick={() => triggerBeam(activeBatchCount)}
-              className="inline-flex h-[42px] w-full cursor-pointer items-center justify-center gap-[6px] rounded-[10px] bg-[#f5f7fa] px-[14px] text-[12.5px] font-semibold text-[#14171e] transition-colors hover:bg-white"
+              onClick={handleSendSelected}
+              className={`inline-flex h-[40px] w-full cursor-pointer items-center justify-center gap-[6px] rounded-[10px] px-[14px] text-[12.5px] font-semibold transition-colors ${
+                selectedCount > 0 || beamStatus !== 'idle'
+                  ? 'bg-[#f5f7fa] text-[#14171e] hover:bg-white'
+                  : 'border border-white/[0.10] bg-[#1e2330] text-[#8b95a5]'
+              }`}
             >
               {beamStatus === 'sent' ? (
-                <Check className="h-[15px] w-[15px] shrink-0 text-[#059669]" />
+                <Check className="h-[15px] w-[15px] shrink-0 text-[#14171e]" />
               ) : (
                 <ArrowUp className="h-[15px] w-[15px] shrink-0" />
               )}

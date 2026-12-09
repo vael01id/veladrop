@@ -28,11 +28,10 @@ const PLATFORM_CTA_LABEL: Record<PlatformId, string> = {
 
 export function Main({ release, detectedPlatform }: MainProps) {
   const heroRef = useRef<HTMLDivElement>(null)
-  const eclipseMotionRef = useRef<EclipseMotionState>({
-    targetAngle: 0.72,
+  const portalMotionRef = useRef<EclipseMotionState>({
+    mouseX: 0,
     pointerActive: false,
     hoverBoost: 0,
-    centerYNorm: 0.48,
   })
   const prefersReducedMotion = useReducedMotion()
 
@@ -41,21 +40,19 @@ export function Main({ release, detectedPlatform }: MainProps) {
     const el = heroRef.current
     if (!el) return
     const rect = el.getBoundingClientRect()
-    const cx = rect.width * 0.5
-    const cy = rect.height * (1 - eclipseMotionRef.current.centerYNorm)
-    const dx = event.clientX - rect.left - cx
-    const dy = cy - (event.clientY - rect.top)
-    eclipseMotionRef.current.targetAngle = Math.atan2(dy, dx)
-    eclipseMotionRef.current.pointerActive = true
+    if (rect.width === 0) return
+    const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1
+    portalMotionRef.current.mouseX = Math.max(-1, Math.min(1, nx))
+    portalMotionRef.current.pointerActive = true
   }
 
   const handleMouseLeave = () => {
-    eclipseMotionRef.current.pointerActive = false
-    eclipseMotionRef.current.hoverBoost = 0
+    portalMotionRef.current.pointerActive = false
+    portalMotionRef.current.hoverBoost = 0
   }
 
   const setCtaHover = (active: boolean) => {
-    eclipseMotionRef.current.hoverBoost = active ? 1 : 0
+    portalMotionRef.current.hoverBoost = active ? 1 : 0
   }
 
   const versionLabel = release.version.startsWith('v')
@@ -68,28 +65,23 @@ export function Main({ release, detectedPlatform }: MainProps) {
         ref={heroRef}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
-        className="relative flex min-h-[100svh] flex-col items-center justify-start overflow-hidden px-5 pt-[clamp(11rem,22svh,13.5rem)] pb-16 sm:px-6 min-[720px]:justify-center min-[720px]:pt-22 min-[720px]:pb-16 lg:min-h-[clamp(800px,98svh,940px)]"
+        className="relative flex min-h-[min(100svh,880px)] flex-col items-center justify-start overflow-hidden px-5 pt-[clamp(15.5rem,36svh,21.5rem)] pb-14 sm:px-6 min-[720px]:pt-[clamp(18.5rem,42svh,24.5rem)] min-[720px]:pb-16 lg:min-h-[min(94svh,840px)]"
       >
-        {/* Single-Quad WebGL2 Fluted Optical Glass Celestial Ring */}
+        {/* Top-Edge Celestial Portal Horizon WebGL2 Shader */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 overflow-hidden select-none"
         >
-          <SparkleRingCanvas motionRef={eclipseMotionRef} />
-          <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#0b0d12] via-[#0b0d12]/65 to-transparent sm:h-24" />
+          <SparkleRingCanvas motionRef={portalMotionRef} />
         </div>
 
-        {/* Centered Hero Typography */}
-        <div className="relative z-10 mx-auto w-full max-w-xl text-center">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-x-10 -inset-y-8 -z-10 bg-[radial-gradient(closest-side,rgba(11,13,18,0.55),transparent)]"
-          />
+        {/* Centered Hero Typography Below the Horizon Arch */}
+        <div className="relative z-10 mx-auto w-full max-w-2xl text-center">
           <motion.h1
             initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, delay: 0.08, ease: EASE_OUT_EXPO }}
-            className="bg-gradient-to-b from-white via-[#f5f7fa] to-[#c2cddf] bg-clip-text text-[clamp(1.85rem,4.3vw,3.35rem)] leading-[1.06] font-semibold tracking-[-0.035em] text-transparent"
+            className="bg-gradient-to-b from-white via-[#f5f7fa] to-[#c7d1e0] bg-clip-text text-[clamp(2rem,5.2vw,3.75rem)] leading-[1.06] font-semibold tracking-[-0.038em] text-transparent"
           >
             Send files straight
             <br />
@@ -100,7 +92,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
             initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, delay: 0.16, ease: EASE_OUT_EXPO }}
-            className="mx-auto mt-4 max-w-[21.5rem] px-1 text-[14px] leading-relaxed text-[#8b95a5] sm:mt-5 sm:max-w-[26.5rem] sm:px-0 sm:text-[15.5px]"
+            className="mx-auto mt-4 max-w-[21.5rem] text-[14.5px] leading-relaxed text-[#8b95a5] sm:mt-5 sm:max-w-[30rem] sm:text-[16px]"
           >
             Drop photos, folders, or clipboard items from your phone to your
             desk over Wi-Fi or Tailscale, with no accounts and no size limits.
@@ -110,7 +102,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
             initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.42, delay: 0.22, ease: EASE_OUT_EXPO }}
-            className="mx-auto mt-7 flex w-full max-w-[260px] flex-col items-stretch justify-center gap-2.5 sm:mt-7 sm:w-auto sm:max-w-none sm:flex-row sm:flex-wrap sm:items-center sm:gap-3"
+            className="mx-auto mt-7 flex w-full max-w-[260px] flex-col items-stretch justify-center gap-2.5 sm:mt-8 sm:w-auto sm:max-w-none sm:flex-row sm:flex-wrap sm:items-center sm:gap-3"
           >
             <a
               href="#downloads"
@@ -118,7 +110,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
               onMouseLeave={() => setCtaHover(false)}
               onFocus={() => setCtaHover(true)}
               onBlur={() => setCtaHover(false)}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#f5f7fa] px-5 py-2.5 text-[14px] font-semibold text-[#0b0d12] transition-colors hover:bg-white"
+              className="inline-flex items-center justify-center gap-2 rounded-full bg-[#f5f7fa] px-6 py-2.5 text-[14px] font-semibold text-[#0b0d12] transition-colors hover:bg-white"
             >
               <Download className="h-4 w-4 shrink-0" />
               {PLATFORM_CTA_LABEL[detectedPlatform]}
@@ -128,7 +120,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
               href={GITHUB_REPO_URL}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.04] px-4 py-2.5 text-[14px] font-medium text-[#d6dde8] transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-[#f5f7fa]"
+              className="inline-flex items-center justify-center gap-1.5 rounded-full border border-white/12 bg-white/[0.04] px-5 py-2.5 text-[14px] font-medium text-[#d6dde8] backdrop-blur-md transition-colors hover:border-white/22 hover:bg-white/[0.08] hover:text-[#f5f7fa]"
             >
               View on GitHub
               <ArrowUpRight className="h-4 w-4 shrink-0 text-[#8b95a5]" />
@@ -149,9 +141,15 @@ export function Main({ release, detectedPlatform }: MainProps) {
         </div>
       </div>
 
-      {/* Interactive Product Stage */}
-      <div className="relative z-10 mx-auto max-w-5xl px-4 pb-20 sm:px-6 sm:pb-24">
-        <FeatureShowcase />
+      {/* Seamless ambient twilight transition into Interactive Product Stage */}
+      <div className="relative z-10">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 -top-24 h-64 bg-[radial-gradient(ellipse_62%_55%_at_50%_0%,rgba(130,158,196,0.085),rgba(38,51,74,0.03)_55%,transparent_80%)]"
+        />
+        <div className="relative mx-auto max-w-5xl px-4 pb-20 sm:px-6 sm:pb-24">
+          <FeatureShowcase />
+        </div>
       </div>
     </section>
   )
