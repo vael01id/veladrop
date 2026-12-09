@@ -10,16 +10,16 @@ export function Footer({ version }: FooterProps) {
   return (
     <footer
       data-version={version}
-      className="border-t border-white/[0.08] bg-[#0b0d12] px-6 py-10"
+      className="border-t border-white/[0.08] bg-[#0b0d12] px-5 py-9 sm:px-6 sm:py-10"
     >
       <div className="mx-auto flex max-w-5xl flex-col items-start justify-between gap-5 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-3">
-          <VelaLogo className="h-[18px] w-[18px] text-[#f5f7fa]" />
-          <div className="flex flex-col sm:flex-row sm:items-center sm:gap-2.5">
+        <div className="flex min-w-0 items-start gap-3 sm:items-center">
+          <VelaLogo className="mt-0.5 h-[18px] w-[18px] shrink-0 text-[#f5f7fa] sm:mt-0" />
+          <div className="flex min-w-0 flex-col sm:flex-row sm:items-center sm:gap-2.5">
             <span className="text-[13.5px] font-semibold tracking-[-0.015em] text-[#f5f7fa]">
               Vela
             </span>
-            <span className="text-[12.5px] text-[#8b95a5]">
+            <span className="text-[12.5px] leading-relaxed text-[#8b95a5]">
               Direct local file and clipboard sharing.
             </span>
           </div>
@@ -27,7 +27,7 @@ export function Footer({ version }: FooterProps) {
 
         <nav
           aria-label="Footer"
-          className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px] text-[#8b95a5]"
+          className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[12.5px] text-[#8b95a5]"
         >
           <a
             href={GITHUB_REPO_URL}

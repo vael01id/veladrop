@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   ArrowLeft,
+  ArrowUp,
   Check,
   ChevronRight,
   Clipboard,
@@ -21,6 +22,10 @@ import {
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
+import {
+  PortalShaderCanvas,
+  type GenieCardPayload,
+} from './PortalShaderCanvas'
 import {
   CinemaReelThumb,
   SceneArtwork,
@@ -82,6 +87,241 @@ function formatCountdown(totalSeconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`
 }
 
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const radius = Math.min(r, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + radius, y)
+  ctx.lineTo(x + w - radius, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
+  ctx.lineTo(x + w, y + h - radius)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
+  ctx.lineTo(x + radius, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
+  ctx.lineTo(x, y + radius)
+  ctx.quadraticCurveTo(x, y, x + radius, y)
+  ctx.closePath()
+}
+
+function paintCinemaThumbOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+) {
+  ctx.save()
+  drawRoundedRectPath(ctx, x, y, w, h, radius)
+  ctx.clip()
+
+  const sky = ctx.createLinearGradient(x, y, x + w, y + h)
+  sky.addColorStop(0, '#121a2d')
+  sky.addColorStop(0.48, '#2b3d5c')
+  sky.addColorStop(0.82, '#8d5f59')
+  sky.addColorStop(1, '#e5a976')
+  ctx.fillStyle = sky
+  ctx.fillRect(x, y, w, h)
+
+  const flare = ctx.createRadialGradient(
+    x + w * 0.68,
+    y + h * 0.52,
+    1,
+    x + w * 0.68,
+    y + h * 0.52,
+    w * 0.42,
+  )
+  flare.addColorStop(0, 'rgba(255, 244, 220, 0.95)')
+  flare.addColorStop(0.42, 'rgba(246, 182, 125, 0.45)')
+  flare.addColorStop(1, 'rgba(43, 61, 92, 0)')
+  ctx.fillStyle = flare
+  ctx.fillRect(x, y, w, h)
+
+  // Cinema ridge silhouette
+  ctx.beginPath()
+  ctx.moveTo(x, y + h * 0.72)
+  ctx.lineTo(x + w * 0.18, y + h * 0.52)
+  ctx.lineTo(x + w * 0.35, y + h * 0.64)
+  ctx.lineTo(x + w * 0.56, y + h * 0.46)
+  ctx.lineTo(x + w * 0.76, y + h * 0.62)
+  ctx.lineTo(x + w, y + h * 0.5)
+  ctx.lineTo(x + w, y + h)
+  ctx.lineTo(x, y + h)
+  ctx.closePath()
+  ctx.fillStyle = '#121722'
+  ctx.fill()
+
+  // Subtle letterbox bars
+  ctx.fillStyle = 'rgba(9, 11, 16, 0.84)'
+  ctx.fillRect(x, y, w, h * 0.08)
+  ctx.fillRect(x, y + h * 0.92, w, h * 0.08)
+
+  // Center play circle
+  const cx = x + w * 0.5
+  const cy = y + h * 0.5
+  ctx.beginPath()
+  ctx.arc(cx, cy, Math.max(7, h * 0.19), 0, Math.PI * 2)
+  ctx.fillStyle = 'rgba(11, 13, 18, 0.74)'
+  ctx.fill()
+  ctx.beginPath()
+  ctx.moveTo(cx - 2.5, cy - 4)
+  ctx.lineTo(cx + 4.5, cy)
+  ctx.lineTo(cx - 2.5, cy + 4)
+  ctx.closePath()
+  ctx.fillStyle = '#f5f7fa'
+  ctx.fill()
+
+  // Duration pill
+  const pillW = 28
+  const pillH = 13
+  drawRoundedRectPath(ctx, x + w - pillW - 4, y + h - pillH - 4, pillW, pillH, 3.5)
+  ctx.fillStyle = 'rgba(11, 13, 18, 0.84)'
+  ctx.fill()
+  ctx.fillStyle = '#f5f7fa'
+  ctx.font = '500 8.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('0:18', x + w - pillW + 0.5, y + h - pillH / 2 - 3.5)
+
+  ctx.restore()
+
+  drawRoundedRectPath(ctx, x + 0.5, y + 0.5, w - 1, h - 1, radius)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+  ctx.lineWidth = 1
+  ctx.stroke()
+}
+
+function paintDropCardCanvas(widthPx: number, heightPx: number): HTMLCanvasElement {
+  const dpr = 2
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(widthPx * dpr))
+  canvas.height = Math.max(1, Math.round(heightPx * dpr))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return canvas
+
+  ctx.scale(dpr, dpr)
+
+  drawRoundedRectPath(ctx, 0.5, 0.5, widthPx - 1, heightPx - 1, 14)
+  ctx.fillStyle = '#14171e'
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  // Top subtle specular line
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.09)'
+  ctx.fillRect(14, 1, widthPx - 28, 1)
+
+  const pad = 10
+  const thumbH = heightPx - pad * 2
+  const thumbW = Math.round(thumbH * 1.42)
+  paintCinemaThumbOnCanvas(ctx, pad, pad, thumbW, thumbH, 8)
+
+  const textX = pad + thumbW + 11
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = '#f5f7fa'
+  ctx.font = '600 13px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+  ctx.fillText('studio-reel.mov', textX, pad + 3)
+
+  ctx.fillStyle = '#8b95a5'
+  ctx.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace'
+  ctx.fillText('48.2 MB · 0:18', textX, pad + 22)
+
+  return canvas
+}
+
+function paintIncomingCardCanvas(widthPx: number, heightPx: number): HTMLCanvasElement {
+  const dpr = 2
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(widthPx * dpr))
+  canvas.height = Math.max(1, Math.round(heightPx * dpr))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return canvas
+
+  ctx.scale(dpr, dpr)
+  const compact = widthPx < 330
+
+  drawRoundedRectPath(ctx, 0.5, 0.5, widthPx - 1, heightPx - 1, 16)
+  ctx.fillStyle = '#14171e'
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  // Top hairline sheen
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.1)'
+  ctx.fillRect(18, 1, widthPx - 36, 1)
+
+  const pad = compact ? 13 : 16
+  const thumbW = compact ? 70 : 86
+  const thumbH = compact ? 48 : 58
+  paintCinemaThumbOnCanvas(ctx, pad, pad, thumbW, thumbH, 10)
+
+  const textX = pad + thumbW + (compact ? 11 : 14)
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = '#f5f7fa'
+  ctx.font = `600 ${compact ? 13 : 14}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`
+  ctx.fillText('studio-reel.mov', textX, pad + 1)
+
+  ctx.fillStyle = '#8b95a5'
+  ctx.font = `400 ${compact ? 11 : 12}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`
+  ctx.fillText('48.2 MB · From Pixel 9 Pro', textX, pad + (compact ? 19 : 21))
+
+  ctx.beginPath()
+  ctx.arc(textX + 4, pad + (compact ? 40 : 45), 3, 0, Math.PI * 2)
+  ctx.fillStyle = '#34d399'
+  ctx.fill()
+  ctx.fillStyle = '#34d399'
+  ctx.font = '500 11px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+  ctx.fillText('Saved to Vela/Videos', textX + 12, pad + (compact ? 35 : 40))
+
+  // Hairline divider
+  const dividerY = heightPx - (compact ? 48 : 52)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
+  ctx.fillRect(pad, dividerY, widthPx - pad * 2, 1)
+
+  // Bottom status + Folder + Open buttons
+  const rowY = dividerY + (compact ? 11 : 12)
+  ctx.fillStyle = '#8b95a5'
+  ctx.font = '400 11.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(
+    compact ? 'Studio Desktop' : 'Ready on Studio Desktop',
+    pad,
+    rowY + 14,
+  )
+
+  const openW = compact ? 52 : 58
+  const folderW = compact ? 64 : 74
+  const btnH = 28
+  const openX = widthPx - pad - openW
+  const folderX = openX - 8 - folderW
+
+  drawRoundedRectPath(ctx, folderX, rowY, folderW, btnH, 8)
+  ctx.fillStyle = '#1a1e28'
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)'
+  ctx.stroke()
+  ctx.fillStyle = '#d6dde8'
+  ctx.font = '500 12px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+  ctx.textAlign = 'center'
+  ctx.fillText('Folder', folderX + folderW / 2, rowY + btnH / 2 + 0.5)
+
+  drawRoundedRectPath(ctx, openX, rowY, openW, btnH, 8)
+  ctx.fillStyle = '#f5f7fa'
+  ctx.fill()
+  ctx.fillStyle = '#0b0d12'
+  ctx.font = '600 12px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+  ctx.fillText('Open', openX + openW / 2, rowY + btnH / 2 + 0.5)
+
+  return canvas
+}
+
 export function FeatureShowcase({
   version = '2.1.1',
 }: FeatureShowcaseProps = {}) {
@@ -90,7 +330,7 @@ export function FeatureShowcase({
 
   return (
     <div id="showcase" className="mx-auto w-full scroll-mt-28">
-      {/* Quiet intro + locked single-row tab bar */}
+      {/* Quiet intro + 2x2 mobile / single-row desktop tab bar */}
       <div className="mb-5 flex flex-col items-start justify-between gap-4 lg:flex-row lg:items-end">
         <div className="min-w-0">
           <h2 className="text-[19px] font-semibold tracking-[-0.025em] text-[#f5f7fa] sm:text-[21px]">
@@ -104,7 +344,7 @@ export function FeatureShowcase({
         <div
           role="tablist"
           aria-label="Vela product surfaces"
-          className="no-scrollbar inline-flex max-w-full shrink-0 flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#14171e] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+          className="grid w-full grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-[#14171e] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] sm:inline-flex sm:w-auto sm:shrink-0 sm:flex-nowrap sm:items-center"
         >
           {STAGE_TABS.map((tab) => {
             const Icon = tab.icon
@@ -116,7 +356,7 @@ export function FeatureShowcase({
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => setActiveTab(tab.id)}
-                className="relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors"
+                className="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-[12px] font-medium transition-colors sm:px-3 sm:py-1.5 sm:text-[12.5px]"
               >
                 {isActive && (
                   <motion.span
@@ -142,7 +382,7 @@ export function FeatureShowcase({
       </div>
 
       {/* Zero-shift locked desktop stage container */}
-      <div className="stage-grid-bg relative flex flex-col justify-center overflow-hidden rounded-[22px] border border-white/[0.09] p-4 shadow-[0_32px_90px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.08)] sm:p-8 lg:min-h-[578px]">
+      <div className="stage-grid-bg relative flex flex-col justify-center overflow-hidden rounded-[22px] border border-white/[0.09] p-3 shadow-[0_32px_90px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.08)] sm:p-6 lg:min-h-[578px] lg:p-8">
         <AnimatePresence mode="wait">
           <motion.div
             key={activeTab}
@@ -228,13 +468,13 @@ function InteractiveTrayStage({ version }: { version: string }) {
   const [bleProximity, setBleProximity] = useState(true)
   const [appearance, setAppearance] = useState<'Auto' | 'Dark' | 'Light'>('Dark')
 
+  const everyoneOn = everyoneRemaining > 0
+
   useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(null), 2200)
     return () => window.clearTimeout(timer)
   }, [toast])
-
-  const everyoneOn = everyoneRemaining > 0
 
   useEffect(() => {
     if (!everyoneOn) return
@@ -319,31 +559,31 @@ function InteractiveTrayStage({ version }: { version: string }) {
               setActionsOpen((prev) => !prev)
             }
           }}
-          className="obsidian-panel relative flex h-[512px] flex-col overflow-hidden rounded-2xl text-left"
+          className="obsidian-panel relative flex h-[488px] flex-col overflow-hidden rounded-2xl text-left sm:h-[512px]"
         >
           {view === 'main' ? (
             <>
               {/* Top Search and Drop Bar */}
-              <div className="flex items-center gap-2.5 border-b border-white/[0.08] px-4 py-3">
+              <div className="flex items-center gap-2 border-b border-white/[0.08] px-3.5 py-3 sm:gap-2.5 sm:px-4">
                 <VelaLogo className="h-[18px] w-[18px] shrink-0 text-[#f5f7fa]" />
                 <input
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Drop files or search devices..."
-                  className="w-full bg-transparent text-[13.5px] text-[#f5f7fa] placeholder-[#6f7a8c] outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-[13px] text-[#f5f7fa] placeholder-[#6f7a8c] outline-none sm:text-[13.5px]"
                 />
                 {query && (
                   <button
                     type="button"
                     onClick={() => setQuery('')}
                     aria-label="Clear search"
-                    className="cursor-pointer rounded-md p-1 text-[#6d778a] transition-colors hover:bg-white/[0.06] hover:text-[#f5f7fa]"
+                    className="shrink-0 cursor-pointer rounded-md p-1 text-[#6d778a] transition-colors hover:bg-white/[0.06] hover:text-[#f5f7fa]"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 )}
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
                   <button
                     type="button"
                     onClick={() =>
@@ -369,7 +609,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
               </div>
 
               {/* Scrollable Body */}
-              <div className="thin-dark-scroll flex-1 space-y-4 overflow-y-auto px-3 py-3.5">
+              <div className="thin-dark-scroll flex-1 space-y-4 overflow-y-auto px-2.5 py-3 sm:px-3 sm:py-3.5">
                 {/* DEVICES */}
                 <div>
                   <div className="px-2 pb-1.5 font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#6d778a]">
@@ -396,15 +636,15 @@ function InteractiveTrayStage({ version }: { version: string }) {
                               onClick={() =>
                                 triggerToast(`${device.name} is currently offline`)
                               }
-                              className="flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-left opacity-45 transition-opacity hover:opacity-60"
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left opacity-45 transition-opacity hover:opacity-60"
                             >
-                              <div className="flex items-center gap-2.5">
+                              <div className="flex min-w-0 items-center gap-2.5">
                                 <Icon className="h-4 w-4 shrink-0 text-[#8b95a5]" />
-                                <div className="text-[13px] font-medium leading-tight text-[#d6dde8]">
+                                <div className="truncate text-[13px] font-medium leading-tight text-[#d6dde8]">
                                   {device.name}
                                 </div>
                               </div>
-                              <span className="text-[11.5px] text-[#8b95a5]">
+                              <span className="shrink-0 text-[11.5px] text-[#8b95a5]">
                                 Offline
                               </span>
                             </button>
@@ -414,7 +654,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                         return (
                           <div
                             key={device.id}
-                            className={`flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 transition-colors ${
+                            className={`flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 transition-colors ${
                               isSelected
                                 ? 'bg-[#1e2330] text-[#f5f7fa]'
                                 : 'text-[#d6dde8] hover:bg-white/[0.04]'
@@ -466,11 +706,11 @@ function InteractiveTrayStage({ version }: { version: string }) {
                     <div className="px-2 pb-1.5 font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#6d778a]">
                       Nearby
                     </div>
-                    <div className="flex items-center justify-between rounded-[10px] px-2.5 py-2 transition-colors hover:bg-white/[0.03]">
-                      <div className="flex items-center gap-2.5">
-                        <Smartphone className="h-4 w-4 text-[#8b95a5]" />
-                        <div>
-                          <div className="text-[13px] font-medium leading-tight text-[#f5f7fa]">
+                    <div className="flex items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 transition-colors hover:bg-white/[0.03]">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Smartphone className="h-4 w-4 shrink-0 text-[#8b95a5]" />
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-medium leading-tight text-[#f5f7fa]">
                             Galaxy S25
                           </div>
                           <div className="mt-0.5 text-[11px] text-[#6d778a]">
@@ -485,7 +725,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                           setSelectedId('galaxy')
                           triggerToast('Paired with Galaxy S25')
                         }}
-                        className="cursor-pointer rounded-lg border border-white/[0.1] bg-[#242a38] px-3 py-1 text-[12px] font-medium text-[#f5f7fa] transition-colors hover:bg-[#2d3547]"
+                        className="shrink-0 cursor-pointer rounded-lg border border-white/[0.1] bg-[#242a38] px-3 py-1 text-[12px] font-medium text-[#f5f7fa] transition-colors hover:bg-[#2d3547]"
                       >
                         Pair
                       </button>
@@ -504,13 +744,13 @@ function InteractiveTrayStage({ version }: { version: string }) {
                       onClick={() =>
                         triggerToast(`Choose files to send to ${activeDevice.name}`)
                       }
-                      className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-2 text-[13px] text-[#e5eaf2] transition-colors hover:bg-white/[0.05]"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-[13px] text-[#e5eaf2] transition-colors hover:bg-white/[0.05]"
                     >
-                      <span className="flex items-center gap-2.5">
-                        <Upload className="h-3.5 w-3.5 text-[#8b95a5]" />
-                        Choose Files to Send
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Upload className="h-3.5 w-3.5 shrink-0 text-[#8b95a5]" />
+                        <span className="truncate">Choose Files to Send</span>
                       </span>
-                      <span className="text-[11.5px] text-[#6d778a]">
+                      <span className="shrink-0 text-[11.5px] text-[#6d778a]">
                         {activeDevice.name}
                       </span>
                     </button>
@@ -520,13 +760,13 @@ function InteractiveTrayStage({ version }: { version: string }) {
                       onClick={() =>
                         triggerToast(`Shared clipboard with ${activeDevice.name}`)
                       }
-                      className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-2 text-[13px] text-[#e5eaf2] transition-colors hover:bg-white/[0.05]"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-[13px] text-[#e5eaf2] transition-colors hover:bg-white/[0.05]"
                     >
                       <span className="flex items-center gap-2.5">
-                        <Clipboard className="h-3.5 w-3.5 text-[#8b95a5]" />
+                        <Clipboard className="h-3.5 w-3.5 shrink-0 text-[#8b95a5]" />
                         Send Clipboard
                       </span>
-                      <span className="flex items-center gap-1">
+                      <span className="hidden items-center gap-1 sm:inline-flex">
                         <kbd className="kbd-cap">Ctrl</kbd>
                         <kbd className="kbd-cap">Shift</kbd>
                         <kbd className="kbd-cap">V</kbd>
@@ -536,13 +776,13 @@ function InteractiveTrayStage({ version }: { version: string }) {
                     <button
                       type="button"
                       onClick={() => triggerToast('Opened Vela Downloads folder')}
-                      className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-2 text-[13px] text-[#e5eaf2] transition-colors hover:bg-white/[0.05]"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-[13px] text-[#e5eaf2] transition-colors hover:bg-white/[0.05]"
                     >
                       <span className="flex items-center gap-2.5">
-                        <Folder className="h-3.5 w-3.5 text-[#8b95a5]" />
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-[#8b95a5]" />
                         Open Downloads
                       </span>
-                      <span className="flex items-center gap-1">
+                      <span className="hidden items-center gap-1 sm:inline-flex">
                         <kbd className="kbd-cap">Ctrl</kbd>
                         <kbd className="kbd-cap">D</kbd>
                       </span>
@@ -559,7 +799,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 6, scale: 0.98 }}
                     transition={{ duration: 0.14 }}
-                    className="absolute right-3 bottom-12 z-20 w-56 rounded-xl border border-white/[0.12] bg-[#1a1e28] p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.75)]"
+                    className="absolute right-3 bottom-12 z-20 w-52 rounded-xl border border-white/[0.12] bg-[#1a1e28] p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.75)] sm:w-56"
                   >
                     <button
                       type="button"
@@ -616,11 +856,11 @@ function InteractiveTrayStage({ version }: { version: string }) {
               </AnimatePresence>
 
               {/* Pinned Tray Footer */}
-              <div className="flex items-center justify-between border-t border-white/[0.08] bg-[#101319] px-3.5 py-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#8b95a5]">
+              <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-[#101319] px-3 py-2.5 sm:px-3.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 truncate text-[11.5px] text-[#8b95a5]">
                     {everyoneOn && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#34d399]" />
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34d399]" />
                     )}
                     <span className={everyoneOn ? 'font-mono text-[#f5f7fa]' : ''}>
                       {everyoneOn
@@ -635,7 +875,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                   />
                 </div>
 
-                <div className="flex items-center gap-2.5 text-[11.5px]">
+                <div className="flex shrink-0 items-center gap-2 text-[11.5px] sm:gap-2.5">
                   <button
                     type="button"
                     onClick={() =>
@@ -643,7 +883,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                     }
                     className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-[#f5f7fa]"
                   >
-                    Send <kbd className="kbd-cap">↵</kbd>
+                    Send <kbd className="kbd-cap hidden sm:inline-flex">↵</kbd>
                   </button>
                   <span className="h-3.5 w-px bg-white/[0.1]" />
                   <button
@@ -656,8 +896,10 @@ function InteractiveTrayStage({ version }: { version: string }) {
                     }`}
                   >
                     Actions
-                    <kbd className="kbd-cap">Ctrl</kbd>
-                    <kbd className="kbd-cap">K</kbd>
+                    <span className="hidden items-center gap-1 sm:inline-flex">
+                      <kbd className="kbd-cap">Ctrl</kbd>
+                      <kbd className="kbd-cap">K</kbd>
+                    </span>
                   </button>
                 </div>
               </div>
@@ -665,7 +907,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
           ) : (
             /* IN-WINDOW SETTINGS VIEW */
             <>
-              <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
+              <div className="flex items-center justify-between border-b border-white/[0.08] px-3.5 py-3 sm:px-4">
                 <button
                   type="button"
                   onClick={() => setView('main')}
@@ -677,17 +919,17 @@ function InteractiveTrayStage({ version }: { version: string }) {
                 <button
                   type="button"
                   onClick={() => setView('main')}
-                  className="cursor-pointer"
+                  className="hidden cursor-pointer sm:inline-flex"
                   aria-label="Back to main tray"
                 >
                   <kbd className="kbd-cap">Esc</kbd>
                 </button>
               </div>
 
-              <div className="thin-dark-scroll flex-1 space-y-3.5 overflow-y-auto px-3.5 py-3.5">
+              <div className="thin-dark-scroll flex-1 space-y-3.5 overflow-y-auto px-3 py-3 sm:px-3.5 sm:py-3.5">
                 <div className="obsidian-subsurface divide-y divide-white/[0.06] rounded-xl">
-                  <div className="flex items-center justify-between px-3.5 py-2.5">
-                    <div>
+                  <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5">
+                    <div className="min-w-0">
                       <div className="text-[13px] font-medium text-[#f5f7fa]">
                         Auto Clipboard
                       </div>
@@ -701,7 +943,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                       label="Auto Clipboard"
                     />
                   </div>
-                  <div className="flex items-center justify-between px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5">
                     <span className="text-[13px] font-medium text-[#f5f7fa]">
                       Auto-Open Folder
                     </span>
@@ -711,7 +953,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                       label="Auto-Open Folder"
                     />
                   </div>
-                  <div className="flex items-center justify-between px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5">
                     <span className="text-[13px] font-medium text-[#f5f7fa]">
                       Sort by Category
                     </span>
@@ -721,7 +963,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                       label="Sort by Category"
                     />
                   </div>
-                  <div className="flex items-center justify-between px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5">
                     <span className="text-[13px] font-medium text-[#f5f7fa]">
                       BLE Proximity
                     </span>
@@ -731,17 +973,17 @@ function InteractiveTrayStage({ version }: { version: string }) {
                       label="BLE Proximity"
                     />
                   </div>
-                  <div className="flex items-center justify-between px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5">
                     <span className="text-[13px] font-medium text-[#f5f7fa]">
                       Appearance
                     </span>
-                    <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#14171e] p-0.5 text-[11px]">
+                    <div className="inline-flex shrink-0 rounded-lg border border-white/[0.08] bg-[#14171e] p-0.5 text-[11px]">
                       {(['Auto', 'Dark', 'Light'] as const).map((mode) => (
                         <button
                           key={mode}
                           type="button"
                           onClick={() => setAppearance(mode)}
-                          className={`cursor-pointer rounded-md px-2 py-0.5 font-medium transition-colors ${
+                          className={`cursor-pointer rounded-md px-1.5 py-0.5 font-medium transition-colors sm:px-2 ${
                             appearance === mode
                               ? 'bg-[#2a3142] text-[#f5f7fa]'
                               : 'text-[#6d778a] hover:text-[#b4bece]'
@@ -759,11 +1001,11 @@ function InteractiveTrayStage({ version }: { version: string }) {
                     This Device
                   </div>
                   <div className="obsidian-subsurface divide-y divide-white/[0.06] rounded-xl text-[12.5px]">
-                    <div className="flex items-center justify-between px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5">
                       <span className="text-[#d6dde8]">Device</span>
                       <span className="text-[#8b95a5]">Studio Desktop</span>
                     </div>
-                    <div className="flex items-center justify-between px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5">
                       <span className="text-[#d6dde8]">Tailscale</span>
                       <button
                         type="button"
@@ -780,7 +1022,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                         )}
                       </button>
                     </div>
-                    <div className="flex items-center justify-between px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-3.5">
                       <span className="text-[#d6dde8]">Local Wi-Fi</span>
                       <button
                         type="button"
@@ -800,7 +1042,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                       onClick={() =>
                         triggerToast('Manual IP and QR entry ready')
                       }
-                      className="flex w-full cursor-pointer items-center justify-between px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.03]"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-white/[0.03] sm:px-3.5"
                     >
                       <span className="text-[#d6dde8]">Connect Manually</span>
                       <span className="inline-flex items-center gap-1 text-[#8b95a5]">
@@ -811,7 +1053,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between border-t border-white/[0.08] bg-[#101319] px-3.5 py-2.5 text-[11.5px] text-[#6d778a]">
+              <div className="flex items-center justify-between border-t border-white/[0.08] bg-[#101319] px-3 py-2.5 text-[11.5px] text-[#6d778a] sm:px-3.5">
                 <span className="inline-flex items-center gap-1.5">
                   <VelaLogo className="h-3.5 w-3.5 text-[#8b95a5]" />
                   Vela {version.replace(/^v/, '')}
@@ -821,7 +1063,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                   onClick={() => setView('main')}
                   className="inline-flex cursor-pointer items-center gap-1.5 text-[#8b95a5] hover:text-[#f5f7fa]"
                 >
-                  Back <kbd className="kbd-cap">Esc</kbd>
+                  Back <kbd className="kbd-cap hidden sm:inline-flex">Esc</kbd>
                 </button>
               </div>
             </>
@@ -848,10 +1090,10 @@ function InteractiveTrayStage({ version }: { version: string }) {
       {/* Right: Calm Editorial Guide + Keyboard Shortcuts */}
       <div className="space-y-5 lg:col-span-6">
         <div>
-          <h3 className="text-2xl font-semibold tracking-[-0.03em] text-[#f5f7fa]">
+          <h3 className="text-xl font-semibold tracking-[-0.03em] text-[#f5f7fa] sm:text-2xl">
             Fast from the keyboard. Quiet in the tray.
           </h3>
-          <p className="mt-2.5 text-[14.5px] leading-relaxed text-[#8b95a5]">
+          <p className="mt-2.5 text-[14px] leading-relaxed text-[#8b95a5] sm:text-[14.5px]">
             Search paired devices, add a nearby phone in one click, open{' '}
             <span className="text-[#d6dde8]">Actions</span>, or enable{' '}
             <span className="text-[#d6dde8]">Everyone (10m)</span> when a friend
@@ -860,7 +1102,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
           </p>
         </div>
 
-        <div className="obsidian-card divide-y divide-white/[0.06] rounded-xl text-[13px]">
+        <div className="obsidian-card divide-y divide-white/[0.06] rounded-xl text-[12.5px] sm:text-[13px]">
           {[
             { label: 'Move between devices and actions', keys: ['↑', '↓'] },
             { label: 'Send files or pair selected device', keys: ['↵'] },
@@ -870,10 +1112,10 @@ function InteractiveTrayStage({ version }: { version: string }) {
           ].map((row) => (
             <div
               key={row.label}
-              className="flex items-center justify-between px-4 py-2.5"
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 sm:px-4"
             >
               <span className="text-[#9aa4b5]">{row.label}</span>
-              <span className="flex items-center gap-1">
+              <span className="flex shrink-0 items-center gap-1">
                 {row.keys.map((k) => (
                   <kbd key={k} className="kbd-cap">
                     {k}
@@ -889,59 +1131,265 @@ function InteractiveTrayStage({ version }: { version: string }) {
 }
 
 /* ============================================================================
- * 2. CELESTIAL PORTAL TOP-EDGE DESKTOP VIEWPORT CHOREOGRAPHY
+ * 2. CELESTIAL PORTAL WITH REAL WEBGL2 SHADER + COSINE S-CURVE GENIE PASS
  * ============================================================================ */
 
-type PortalPhase = 'gliding' | 'intake' | 'received'
+type PortalStagePhase = 'idle' | 'suction' | 'emerging' | 'received'
+
+interface DragState {
+  pointerId: number
+  startClientX: number
+  startClientY: number
+  dx: number
+  dy: number
+  overPortal: boolean
+}
 
 function InteractivePortalStage() {
-  const [phase, setPhase] = useState<PortalPhase>('gliding')
-  const [cycleId, setCycleId] = useState(0)
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const genieSeqRef = useRef(1)
+  const timersRef = useRef<number[]>([])
+
+  const [portalMode, setPortalMode] = useState<'portal' | 'capsule'>('portal')
+  const [pointerX, setPointerX] = useState(0.5)
+  const [pull, setPull] = useState(0.18)
+  const [ingestPulse, setIngestPulse] = useState(0)
+  const [phase, setPhase] = useState<PortalStagePhase>('idle')
+  const [genieCard, setGenieCard] = useState<GenieCardPayload | null>(null)
   const [cardFeedback, setCardFeedback] = useState<string | null>(null)
-  const pauseReplayUntilRef = useRef(0)
+  const [drag, setDrag] = useState<DragState | null>(null)
+  const [stageBox, setStageBox] = useState({ width: 920, height: 440 })
+
+  const clearScheduled = useCallback(() => {
+    for (const id of timersRef.current) {
+      window.clearTimeout(id)
+    }
+    timersRef.current = []
+  }, [])
 
   useEffect(() => {
-    const t1 = window.setTimeout(() => setPhase('intake'), 1350)
-    const t2 = window.setTimeout(() => setPhase('received'), 2150)
+    const el = stageRef.current
+    if (!el) return
+    const syncSize = () => {
+      setStageBox({
+        width: el.clientWidth || 920,
+        height: el.clientHeight || 440,
+      })
+    }
+    syncSize()
+    const observer = new ResizeObserver(syncSize)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
-    const replayTimer = window.setInterval(() => {
-      if (Date.now() < pauseReplayUntilRef.current) return
+  const isCompactStage = stageBox.width < 420
+  const receivedWidth = Math.max(256, Math.min(392, stageBox.width - 24))
+  const receivedHeight = isCompactStage ? 142 : 154
+  const receivedTop = isCompactStage
+    ? Math.max(76, Math.round(stageBox.height * 0.23))
+    : Math.max(106, Math.round(stageBox.height * 0.27))
+
+  const launchTransfer = useCallback(
+    (originX?: number, originY?: number) => {
+      clearScheduled()
       setCardFeedback(null)
-      setPhase('gliding')
-      setCycleId((n) => n + 1)
-    }, 8400)
+
+      const el = stageRef.current
+      const vw = el?.clientWidth || stageBox.width || 920
+      const vh = el?.clientHeight || stageBox.height || 440
+      const compact = vw < 420
+
+      const dropW = compact ? 226 : 254
+      const dropH = compact ? 58 : 64
+      const startX = originX ?? vw * 0.5
+      const startY = originY ?? vh * 0.72
+
+      const recW = Math.max(256, Math.min(392, vw - 24))
+      const recH = compact ? 142 : 154
+      const recTop = compact
+        ? Math.max(76, Math.round(vh * 0.23))
+        : Math.max(106, Math.round(vh * 0.27))
+
+      const dropCanvas = paintDropCardCanvas(dropW, dropH)
+      const incomingCanvas = paintIncomingCardCanvas(recW, recH)
+      const inId = ++genieSeqRef.current
+
+      setPortalMode('portal')
+      setPointerX(Math.max(0.12, Math.min(0.88, startX / Math.max(1, vw))))
+      setPull(0.92)
+      setPhase('suction')
+
+      // Trigger champagne-lilac iridescence + silk rim glint as card enters portal lip
+      const pulseTimer = window.setTimeout(() => {
+        setIngestPulse((n) => n + 1)
+      }, 210)
+      timersRef.current.push(pulseTimer)
+
+      setGenieCard({
+        id: inId,
+        canvas: dropCanvas,
+        direction: 'in',
+        kind: 'drop',
+        startX,
+        startY,
+        widthPx: dropW,
+        heightPx: dropH,
+        borderRadiusPx: 14,
+        durationMs: 640,
+        onComplete: () => {
+          const emergeDelay = window.setTimeout(() => {
+            const outId = ++genieSeqRef.current
+            setPortalMode('capsule')
+            setPointerX(0.5)
+            setPull(0.36)
+            setPhase('emerging')
+            setIngestPulse((n) => n + 1)
+
+            setGenieCard({
+              id: outId,
+              canvas: incomingCanvas,
+              direction: 'out',
+              kind: 'incoming',
+              startX: vw * 0.5,
+              startY: recTop + recH / 2,
+              widthPx: recW,
+              heightPx: recH,
+              borderRadiusPx: 16,
+              durationMs: 580,
+              onComplete: () => {
+                setGenieCard(null)
+                setPhase('received')
+                setPull(0.16)
+              },
+            })
+          }, 80)
+          timersRef.current.push(emergeDelay)
+        },
+      })
+    },
+    [clearScheduled, stageBox.height, stageBox.width],
+  )
+
+  // Auto-play one gentle choreography cycle when entering the tab
+  useEffect(() => {
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+    if (reduced) {
+      const t = window.setTimeout(() => {
+        setPortalMode('capsule')
+        setPhase('received')
+      }, 0)
+      return () => window.clearTimeout(t)
+    }
+
+    const introTimer = window.setTimeout(() => {
+      launchTransfer()
+    }, 320)
 
     return () => {
-      window.clearTimeout(t1)
-      window.clearTimeout(t2)
-      window.clearInterval(replayTimer)
+      window.clearTimeout(introTimer)
+      clearScheduled()
     }
-  }, [cycleId])
+    // Run once on tab mount; replay and drag invoke launchTransfer directly
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
-  const triggerReplay = () => {
-    pauseReplayUntilRef.current = 0
-    setCardFeedback(null)
-    setPhase('gliding')
-    setCycleId((n) => n + 1)
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (phase === 'suction' || phase === 'emerging' || drag) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const nx = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width))
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
+    const proximityPull = Math.max(0.14, Math.min(0.86, 1.0 - ny * 1.15))
+    setPointerX(nx)
+    setPull(proximityPull)
   }
 
-  const handleCardAction = (message: string) => {
-    pauseReplayUntilRef.current = Date.now() + 6500
-    setCardFeedback(message)
+  const handleStagePointerLeave = () => {
+    if (phase === 'suction' || phase === 'emerging' || drag) return
+    setPointerX(0.5)
+    setPull(0.16)
+  }
+
+  const handleChipPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (phase === 'suction' || phase === 'emerging') return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    setPortalMode('portal')
+    setDrag({
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      dx: 0,
+      dy: 0,
+      overPortal: false,
+    })
+  }
+
+  const handleChipPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag || drag.pointerId !== e.pointerId) return
+    const rect = stageRef.current?.getBoundingClientRect()
+    const dx = e.clientX - drag.startClientX
+    const dy = e.clientY - drag.startClientY
+    let overPortal = dy < -56
+
+    if (rect) {
+      const nx = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width))
+      const relY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
+      const dragPull = Math.max(0.24, Math.min(1, 1.18 - relY * 1.35))
+      setPointerX(nx)
+      setPull(dragPull)
+      overPortal = relY < 0.56 || dy < -56
+    }
+
+    setDrag({ ...drag, dx, dy, overPortal })
+  }
+
+  const handleChipPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag || drag.pointerId !== e.pointerId) return
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+
+    const rect = stageRef.current?.getBoundingClientRect()
+    const wasOverPortal = drag.overPortal
+    setDrag(null)
+
+    if (wasOverPortal && rect) {
+      const releaseX = Math.max(
+        48,
+        Math.min(rect.width - 48, e.clientX - rect.left),
+      )
+      const releaseY = Math.max(
+        84,
+        Math.min(rect.height - 48, e.clientY - rect.top),
+      )
+      launchTransfer(releaseX, releaseY)
+    } else {
+      setPointerX(0.5)
+      setPull(0.16)
+      if (phase === 'received') {
+        setPortalMode('capsule')
+      }
+    }
   }
 
   return (
     <div className="flex w-full flex-col">
-      {/* Atmospheric Desktop Screen Top-Edge Viewport */}
-      <div className="relative h-[436px] w-full overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0b0e15] shadow-[0_24px_64px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.08)]">
-        {/* Soft horizon dark wallpaper atmosphere */}
+      {/* Atmospheric Desktop Screen Viewport with Real WebGL2 PortalShaderCanvas */}
+      <div
+        ref={stageRef}
+        onPointerMove={handleStagePointerMove}
+        onPointerLeave={handleStagePointerLeave}
+        className="relative h-[340px] w-full overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0b0e15] shadow-[0_24px_64px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.08)] sm:h-[420px] lg:h-[440px]"
+      >
+        {/* Atmospheric dark studio wallpaper backdrop */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
         >
-          <div className="absolute inset-0 bg-[radial-gradient(ellipse_78%_52%_at_50%_0%,rgba(147,197,253,0.16),rgba(30,41,59,0.22)_46%,#0b0e15_86%)]" />
-          <div className="absolute inset-x-0 bottom-0 h-56 bg-[radial-gradient(ellipse_90%_80%_at_50%_100%,rgba(59,130,246,0.12),transparent_72%)]" />
-          {/* Subtle lunar horizon silhouette */}
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_78%_54%_at_50%_0%,rgba(147,197,253,0.12),rgba(20,25,38,0.28)_48%,#0b0e15_86%)]" />
+          <div className="absolute inset-x-0 bottom-0 h-48 bg-[radial-gradient(ellipse_90%_80%_at_50%_100%,rgba(59,130,246,0.11),transparent_72%)]" />
           <svg
             viewBox="0 0 960 440"
             preserveAspectRatio="xMidYMax slice"
@@ -965,7 +1413,7 @@ function InteractivePortalStage() {
           </svg>
 
           {/* Subtle blurred desktop background workspace panes */}
-          <div className="hidden sm:block">
+          <div className="hidden md:block">
             <div className="absolute top-16 left-6 h-44 w-52 rounded-xl border border-white/[0.04] bg-[#14171e]/38 p-3.5 backdrop-blur-sm">
               <div className="flex items-center gap-1.5 opacity-45">
                 <span className="h-2 w-2 rounded-full bg-white/25" />
@@ -990,224 +1438,166 @@ function InteractivePortalStage() {
           </div>
         </div>
 
-        {/* Neutral Minimal Desktop Top Strip */}
-        <div className="relative z-10 flex h-8 items-center justify-between border-b border-white/[0.05] bg-[#0b0d12]/55 px-4 text-[11px] text-[#8b95a5] backdrop-blur-md">
+        {/* Neutral Minimal Top Corner Labels (leaves center flush for WebGL2 Portal) */}
+        <div className="pointer-events-none relative z-10 flex items-center justify-between px-3.5 pt-2.5 text-[11px] text-[#8b95a5] sm:px-4">
           <span className="inline-flex items-center gap-1.5 font-medium text-[#b4bece]">
             <VelaLogo className="h-3.5 w-3.5 text-[#f5f7fa]" />
-            Studio Desktop
+            <span className="hidden sm:inline">Studio Desktop</span>
           </span>
-          <span className="inline-flex items-center gap-2 font-mono text-[10.5px] text-[#8b95a5]">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[#8b95a5]">
             <Wifi className="h-3 w-3 text-[#34d399]" />
             <span>09:42</span>
           </span>
         </div>
 
-        {/* Luminous Intake Wave along Top Screen Bezel */}
-        <AnimatePresence>
-          {phase === 'intake' && (
-            <motion.div
-              key={`wave-${cycleId}`}
-              initial={{ opacity: 0.95, scaleX: 0.16 }}
-              animate={{ opacity: 0, scaleX: 1.05 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
-              className="pointer-events-none absolute top-0 left-1/2 z-20 h-[2px] w-[82%] -translate-x-1/2 bg-gradient-to-r from-transparent via-[#dbeafe] to-transparent shadow-[0_0_24px_4px_rgba(147,197,253,0.75)]"
-            />
-          )}
-        </AnimatePresence>
+        {/* Real Vela WebGL2 Concave Twilight Arch + Ice-Pearl Dome + Cosine S-Curve Genie Pass */}
+        <PortalShaderCanvas
+          mode={portalMode}
+          pointerX={pointerX}
+          pull={pull}
+          ingestPulse={ingestPulse}
+          genieCard={genieCard}
+          className="absolute inset-0 z-20"
+        />
 
-        {/* Top-Bezel Luminous Celestial Portal Dome */}
-        <div className="pointer-events-none absolute top-0 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center">
-          <motion.div
-            animate={{
-              width: phase === 'intake' ? 304 : phase === 'gliding' ? 276 : 252,
-              boxShadow:
-                phase === 'intake'
-                  ? '0 14px 48px rgba(147,197,253,0.42), inset 0 -1px 0 rgba(219,234,254,0.65)'
-                  : '0 10px 34px rgba(147,197,253,0.18), inset 0 -1px 0 rgba(255,255,255,0.16)',
+        {/* Settled Interactive Smoked Obsidian Receiving Card (exact pixel handoff from Genie 'out') */}
+        {phase === 'received' && !drag && (
+          <div
+            style={{
+              top: receivedTop,
+              width: receivedWidth,
+              height: receivedHeight,
             }}
-            transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-            className="relative flex h-10 items-center justify-center overflow-hidden rounded-b-[24px] border-x border-b border-white/[0.14] bg-[#121620]/95 px-5 backdrop-blur-xl"
+            className="absolute left-1/2 z-30 flex -translate-x-1/2 flex-col justify-between rounded-2xl border border-white/[0.14] bg-[#14171e]/95 p-3.5 shadow-[0_28px_72px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-xl sm:p-4"
           >
-            {/* Subtle glowing rim under dome */}
-            <div
-              className={`pointer-events-none absolute inset-x-6 bottom-0 h-[1.5px] bg-gradient-to-r from-transparent via-[#bfdbfe] to-transparent transition-opacity duration-300 ${
-                phase === 'intake' ? 'opacity-100' : 'opacity-45'
-              }`}
-            />
+            <div className="flex items-center gap-3 sm:gap-3.5">
+              {/* Rich miniature video thumbnail */}
+              <div className="relative h-[48px] w-[70px] shrink-0 overflow-hidden rounded-[10px] border border-white/[0.14] sm:h-[58px] sm:w-[86px]">
+                <CinemaReelThumb />
+                <span className="absolute inset-0 flex items-center justify-center bg-black/15">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0b0d12]/75 text-[#f5f7fa]">
+                    <Play className="ml-0.5 h-3 w-3 fill-current" />
+                  </span>
+                </span>
+                <span className="absolute right-1 bottom-1 rounded bg-[#0b0d12]/85 px-1 py-0.5 font-mono text-[8.5px] text-[#f5f7fa]">
+                  0:18
+                </span>
+              </div>
 
-            <div className="flex items-center gap-2 whitespace-nowrap text-[12px] font-medium text-[#f5f7fa]">
-              <span
-                className={`h-2 w-2 rounded-full transition-colors ${
-                  phase === 'received'
-                    ? 'bg-[#34d399]'
-                    : phase === 'intake'
-                      ? 'animate-pulse bg-[#dbeafe]'
-                      : 'bg-[#93c5fd]'
+              <div className="min-w-0 flex-1 text-left">
+                <div className="truncate text-[13px] font-semibold text-[#f5f7fa] sm:text-[14px]">
+                  studio-reel.mov
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-[#8b95a5] sm:text-[12px]">
+                  48.2 MB · From Pixel 9 Pro
+                </div>
+                <div className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-[#34d399]">
+                  <Check className="h-3 w-3 shrink-0" />
+                  <span className="truncate">Saved to Vela/Videos</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2.5 sm:pt-3">
+              <span className="min-w-0 truncate text-[11px] text-[#8b95a5] sm:text-[11.5px]">
+                {cardFeedback ? (
+                  <span className="inline-flex items-center gap-1 text-[#34d399]">
+                    <Check className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{cardFeedback}</span>
+                  </span>
+                ) : isCompactStage ? (
+                  'Studio Desktop'
+                ) : (
+                  'Ready on Studio Desktop'
+                )}
+              </span>
+
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  onClick={() => setCardFeedback('Opened Vela/Videos')}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.1] bg-[#1a1e28] px-2.5 py-1 text-[11.5px] font-medium text-[#d6dde8] transition-colors hover:border-white/[0.18] hover:bg-[#1e2330] hover:text-white sm:px-3 sm:py-1.5 sm:text-[12px]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-[#8b95a5]" />
+                  Folder
+                </motion.button>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  onClick={() => setCardFeedback('Opened studio-reel.mov')}
+                  className="inline-flex cursor-pointer items-center rounded-lg bg-[#f5f7fa] px-3 py-1 text-[11.5px] font-semibold text-[#0b0d12] transition-colors hover:bg-white sm:px-3.5 sm:py-1.5 sm:text-[12px]"
+                >
+                  Open
+                </motion.button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Draggable Sample File Chip (pull upward into the WebGL2 top portal!) */}
+        {(phase === 'idle' || phase === 'received') && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-3 sm:bottom-5">
+            <div
+              role="button"
+              tabIndex={0}
+              aria-label="Drag studio-reel.mov upward into Celestial Portal or press Enter to send"
+              onPointerDown={handleChipPointerDown}
+              onPointerMove={handleChipPointerMove}
+              onPointerUp={handleChipPointerUp}
+              onPointerCancel={handleChipPointerUp}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  launchTransfer()
+                }
+              }}
+              style={
+                drag
+                  ? {
+                      transform: `translate3d(${drag.dx}px, ${drag.dy}px, 0) scale(${drag.overPortal ? 0.96 : 1.02})`,
+                    }
+                  : undefined
+              }
+              className={`pointer-events-auto flex touch-none select-none items-center gap-2.5 rounded-xl border px-3 py-2 shadow-[0_14px_34px_rgba(0,0,0,0.62)] backdrop-blur-xl transition-colors ${
+                drag
+                  ? drag.overPortal
+                    ? 'cursor-grabbing border-[#bfdbfe]/65 bg-[#1a2234]/95'
+                    : 'cursor-grabbing border-white/[0.22] bg-[#14171e]/95'
+                  : 'cursor-grab border-white/[0.12] bg-[#14171e]/92 hover:border-white/[0.22] hover:bg-[#1a1e28]/95'
+              }`}
+            >
+              <div className="relative h-7 w-10 shrink-0 overflow-hidden rounded-md border border-white/[0.12]">
+                <CinemaReelThumb />
+              </div>
+              <div className="text-left">
+                <div className="text-[12px] font-medium text-[#f5f7fa]">
+                  {drag?.overPortal
+                    ? 'Release to drop into Portal'
+                    : 'Drag up to send: studio-reel.mov'}
+                </div>
+                <div className="font-mono text-[10.5px] text-[#8b95a5]">
+                  48.2 MB · Pixel 9 Pro
+                </div>
+              </div>
+              <ArrowUp
+                className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                  drag?.overPortal
+                    ? '-translate-y-0.5 text-[#bfdbfe]'
+                    : 'text-[#8b95a5]'
                 }`}
               />
-              <span>
-                {phase === 'gliding' && 'Drop into Celestial Portal'}
-                {phase === 'intake' && 'Receiving studio-reel.mov'}
-                {phase === 'received' && 'Celestial Portal · Ready'}
-              </span>
             </div>
-          </motion.div>
-
-          {/* Soft lunar halo blooming beneath dome during intake */}
-          <motion.div
-            animate={{
-              opacity: phase === 'intake' ? 0.9 : phase === 'gliding' ? 0.45 : 0.2,
-              scaleX: phase === 'intake' ? 1.15 : 0.9,
-            }}
-            transition={{ duration: 0.45 }}
-            className="h-12 w-72 -translate-y-2 rounded-full bg-[radial-gradient(ellipse_at_top,rgba(191,219,254,0.28),transparent_72%)] blur-md"
-          />
-        </div>
-
-        {/* Center Choreography Arena */}
-        <div className="relative z-10 flex h-[calc(100%-32px)] flex-col items-center justify-center px-4">
-          <AnimatePresence mode="wait">
-            {phase === 'gliding' && (
-              <motion.div
-                key={`glide-${cycleId}`}
-                initial={{ opacity: 0, y: 126, scale: 1 }}
-                animate={{
-                  opacity: [0, 1, 1, 0],
-                  y: [126, 74, -46, -138],
-                  scale: [0.97, 1, 0.94, 0.7],
-                }}
-                exit={{ opacity: 0 }}
-                transition={{
-                  duration: 1.32,
-                  times: [0, 0.22, 0.72, 1],
-                  ease: [0.22, 1, 0.36, 1],
-                }}
-                className="flex flex-col items-center"
-              >
-                {/* Floating dragged file capsule */}
-                <div className="flex items-center gap-3 rounded-2xl border border-white/[0.15] bg-[#14171e]/95 px-3.5 py-2.5 shadow-[0_24px_56px_rgba(0,0,0,0.72),0_0_24px_rgba(147,197,253,0.16)] backdrop-blur-xl">
-                  <div className="relative h-10 w-14 shrink-0 overflow-hidden rounded-lg border border-white/[0.1]">
-                    <CinemaReelThumb />
-                  </div>
-                  <div className="text-left">
-                    <div className="text-[13px] font-semibold text-[#f5f7fa]">
-                      studio-reel.mov
-                    </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-[#8b95a5]">
-                      48.2 MB
-                    </div>
-                  </div>
-                </div>
-                <span className="mt-2.5 h-10 w-px bg-gradient-to-b from-[#bfdbfe]/55 to-transparent" />
-              </motion.div>
-            )}
-
-            {phase === 'intake' && (
-              <motion.div
-                key={`intake-${cycleId}`}
-                initial={{ opacity: 0, y: -64, scale: 0.92 }}
-                animate={{ opacity: 1, y: -42, scale: 1 }}
-                exit={{ opacity: 0, y: -24 }}
-                transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-                className="w-full max-w-[300px] rounded-xl border border-white/[0.1] bg-[#14171e]/88 px-4 py-3 text-center shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-xl"
-              >
-                <div className="text-[12px] font-medium text-[#d6dde8]">
-                  Landing from Pixel 9 Pro
-                </div>
-                <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/[0.08]">
-                  <motion.div
-                    initial={{ width: '14%' }}
-                    animate={{ width: '100%' }}
-                    transition={{ duration: 0.72, ease: [0.16, 1, 0.3, 1] }}
-                    className="h-full rounded-full bg-gradient-to-r from-[#93c5fd] to-[#f5f7fa]"
-                  />
-                </div>
-              </motion.div>
-            )}
-
-            {phase === 'received' && (
-              <motion.div
-                key={`received-${cycleId}`}
-                initial={{ opacity: 0, y: -76, scale: 0.94 }}
-                animate={{ opacity: 1, y: -18, scale: 1 }}
-                exit={{ opacity: 0, y: -36, scale: 0.96 }}
-                transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-                className="w-full max-w-[404px] rounded-2xl border border-white/[0.12] bg-[#14171e]/95 p-4 shadow-[0_28px_72px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.09)] backdrop-blur-xl"
-              >
-                <div className="flex items-center gap-3.5">
-                  {/* Rich miniature video thumbnail */}
-                  <div className="relative h-[58px] w-[86px] shrink-0 overflow-hidden rounded-xl border border-white/[0.12]">
-                    <CinemaReelThumb />
-                    <span className="absolute inset-0 flex items-center justify-center bg-black/15">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0b0d12]/75 text-[#f5f7fa] backdrop-blur-sm">
-                        <Play className="ml-0.5 h-3 w-3 fill-current" />
-                      </span>
-                    </span>
-                    <span className="absolute right-1 bottom-1 rounded bg-[#0b0d12]/80 px-1 py-0.5 font-mono text-[9px] text-[#f5f7fa]">
-                      0:18
-                    </span>
-                  </div>
-
-                  <div className="min-w-0 flex-1 text-left">
-                    <div className="truncate text-[14px] font-semibold text-[#f5f7fa]">
-                      studio-reel.mov
-                    </div>
-                    <div className="mt-0.5 text-[12px] text-[#8b95a5]">
-                      48.2 MB · From Pixel 9 Pro
-                    </div>
-                    <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-[#34d399]">
-                      <Check className="h-3 w-3" />
-                      <span>Saved to Vela/Videos</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Working interactive Open and Folder buttons */}
-                <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.07] pt-3">
-                  <span className="truncate text-[11.5px] text-[#8b95a5]">
-                    {cardFeedback ? (
-                      <span className="inline-flex items-center gap-1.5 text-[#34d399]">
-                        <Check className="h-3 w-3 shrink-0" />
-                        {cardFeedback}
-                      </span>
-                    ) : (
-                      'Ready on Studio Desktop'
-                    )}
-                  </span>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.96 }}
-                      onClick={() => handleCardAction('Opened Vela/Videos')}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.09] bg-[#1a1e28] px-3 py-1.5 text-[12px] font-medium text-[#d6dde8] transition-colors hover:border-white/[0.16] hover:bg-[#1e2330] hover:text-white"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5 text-[#8b95a5]" />
-                      Folder
-                    </motion.button>
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.96 }}
-                      onClick={() => handleCardAction('Opened studio-reel.mov')}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#f5f7fa] px-3.5 py-1.5 text-[12px] font-semibold text-[#0b0d12] transition-colors hover:bg-white"
-                    >
-                      Open
-                    </motion.button>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Quiet bottom stage controls */}
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 px-1">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px]">
+      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 px-0.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] sm:text-[12.5px]">
           {[
-            { id: 'gliding' as const, label: '1. Drag to top edge' },
-            { id: 'intake' as const, label: '2. Portal intake' },
+            { id: 'suction' as const, label: '1. Pull into portal' },
+            { id: 'emerging' as const, label: '2. Emerge on screen' },
             { id: 'received' as const, label: '3. Open or reveal' },
           ].map((step) => {
             const active = phase === step.id
@@ -1231,11 +1621,11 @@ function InteractivePortalStage() {
 
         <button
           type="button"
-          onClick={triggerReplay}
+          onClick={() => launchTransfer()}
           className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#14171e] px-3 py-1.5 text-[12px] font-medium text-[#d6dde8] transition-colors hover:border-white/[0.18] hover:bg-[#1e2330] hover:text-white"
         >
           <RotateCcw className="h-3.5 w-3.5 text-[#8b95a5]" />
-          Replay sample
+          Send sample
         </button>
       </div>
     </div>
@@ -1389,7 +1779,7 @@ function InteractiveAndroidStage() {
     <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
       {/* Left: Android Quick Beam Bottom-Sheet Mockup */}
       <div className="mx-auto w-full max-w-[356px] lg:col-span-6">
-        <div className="relative overflow-hidden rounded-[30px] border border-white/[0.1] bg-[#0c0f16] p-2.5 shadow-[0_24px_64px_rgba(0,0,0,0.72)]">
+        <div className="relative overflow-hidden rounded-[28px] border border-white/[0.1] bg-[#0c0f16] p-2 shadow-[0_24px_64px_rgba(0,0,0,0.72)] sm:rounded-[30px] sm:p-2.5">
           {/* Status bar */}
           <div className="flex items-center justify-between px-3 pt-0.5 pb-2 font-mono text-[10.5px] text-[#6d778a]">
             <span>09:42</span>
@@ -1404,13 +1794,13 @@ function InteractiveAndroidStage() {
           >
             <div className="space-y-1">
               <div className="h-2 w-20 rounded-full bg-white/25" />
-              <div className="h-1.5 w-32 rounded-full bg-white/12" />
+              <div className="h-1.5 w-28 rounded-full bg-white/12 sm:w-32" />
             </div>
             <div className="h-5 w-5 rounded-full bg-white/10" />
           </div>
 
           {/* Obsidian Quick Beam Bottom Sheet */}
-          <div className="rounded-[22px] border border-white/[0.09] bg-[#14171e] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
+          <div className="rounded-[20px] border border-white/[0.09] bg-[#14171e] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] sm:rounded-[22px] sm:p-3">
             {/* Drag handle */}
             <div className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-white/20" />
 
@@ -1418,7 +1808,7 @@ function InteractiveAndroidStage() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <VelaLogo className="h-4 w-4 shrink-0 text-[#f5f7fa]" />
-                <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#1a1e28] px-2.5 py-0.5 text-[11px] font-medium text-[#d6dde8]">
+                <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#1a1e28] px-2 py-0.5 text-[10.5px] font-medium text-[#d6dde8] sm:px-2.5 sm:text-[11px]">
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#34d399]" />
                   <span className="truncate">Studio Desktop</span>
                 </span>
@@ -1427,7 +1817,7 @@ function InteractiveAndroidStage() {
               <button
                 type="button"
                 onClick={handleToggleSelectMode}
-                className={`shrink-0 cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`shrink-0 cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-medium transition-colors sm:text-[11px] ${
                   selectMode
                     ? 'bg-[#f5f7fa] text-[#0b0d12]'
                     : 'border border-white/[0.09] bg-[#1a1e28] text-[#b4bece] hover:text-[#f5f7fa]'
@@ -1446,7 +1836,7 @@ function InteractiveAndroidStage() {
                     key={chip}
                     type="button"
                     onClick={() => setAlbum(chip)}
-                    className={`shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    className={`shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2 py-1 text-[10.5px] font-medium transition-colors sm:px-2.5 sm:text-[11px] ${
                       isActive
                         ? 'bg-[#f5f7fa] text-[#0b0d12]'
                         : 'bg-[#1a1e28] text-[#8b95a5] hover:text-[#f5f7fa]'
@@ -1459,7 +1849,7 @@ function InteractiveAndroidStage() {
             </div>
 
             {/* Curated Artwork Grid */}
-            <div className="thin-dark-scroll mt-2.5 grid h-[242px] grid-cols-3 content-start gap-1.5 overflow-y-auto pr-0.5">
+            <div className="thin-dark-scroll mt-2.5 grid h-[228px] grid-cols-3 content-start gap-1.5 overflow-y-auto pr-0.5 sm:h-[242px]">
               {visibleItems.map((item) => {
                 const orderIndex = selectedIds.indexOf(item.id)
                 const isPicked = selectMode && orderIndex !== -1
@@ -1510,7 +1900,6 @@ function InteractiveAndroidStage() {
 
             {/* Bottom Live Stacked Preview Badge + Send CTA */}
             <div className="mt-3 flex items-center gap-2">
-              {/* Live stacked thumbnail preview */}
               {selectMode && selectedItems.length > 0 && (
                 <div
                   aria-label={`${selectedItems.length} items stacked`}
@@ -1537,7 +1926,7 @@ function InteractiveAndroidStage() {
               <button
                 type="button"
                 onClick={handleSendStack}
-                className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl py-2.5 text-[12px] font-semibold transition-colors ${
+                className={`flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 py-2.5 text-[11.5px] font-semibold transition-colors sm:text-[12px] ${
                   sentMessage
                     ? 'border border-[#34d399]/35 bg-[#34d399]/15 text-[#34d399]'
                     : selectMode && selectedIds.length > 0
@@ -1547,15 +1936,17 @@ function InteractiveAndroidStage() {
               >
                 {sentMessage ? (
                   <>
-                    <Check className="h-3.5 w-3.5" />
-                    <span className="truncate px-1">{sentMessage}</span>
+                    <Check className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{sentMessage}</span>
                   </>
                 ) : !selectMode ? (
-                  'Tap any tile to send now'
+                  <span className="truncate">Tap any tile to send now</span>
                 ) : selectedIds.length > 0 ? (
-                  `Send ${selectedIds.length} to Studio Desktop`
+                  <span className="truncate">
+                    Send {selectedIds.length} to Studio Desktop
+                  </span>
                 ) : (
-                  'Tap photos to select'
+                  <span className="truncate">Tap photos to select</span>
                 )}
               </button>
             </div>
@@ -1566,10 +1957,10 @@ function InteractiveAndroidStage() {
       {/* Right: Natural End-User Explanation */}
       <div className="space-y-5 lg:col-span-6">
         <div>
-          <h3 className="text-2xl font-semibold tracking-[-0.03em] text-[#f5f7fa]">
+          <h3 className="text-xl font-semibold tracking-[-0.03em] text-[#f5f7fa] sm:text-2xl">
             Pick photos from any app. Send in one gesture.
           </h3>
-          <p className="mt-2.5 text-[14.5px] leading-relaxed text-[#8b95a5]">
+          <p className="mt-2.5 text-[14px] leading-relaxed text-[#8b95a5] sm:text-[14.5px]">
             Pull open the compact gallery sheet over whatever you are viewing on
             Android. Filter by album, tap photos or videos in the order you want
             them, and send the whole stack straight to{' '}
@@ -1628,7 +2019,6 @@ function InteractivePairingStage() {
     <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-12">
       {/* Left: Mode Switcher + Natural Capability Cards */}
       <div className="space-y-3 lg:col-span-5">
-        {/* Interactive Switcher: Browser Drop QR vs Direct Device Pairing */}
         <div
           role="tablist"
           aria-label="Connection methods"
@@ -1639,7 +2029,7 @@ function InteractivePairingStage() {
             role="tab"
             aria-selected={isBrowserDrop}
             onClick={() => setMode('qr')}
-            className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+            className={`cursor-pointer rounded-lg px-2 py-1.5 text-[11.5px] font-medium transition-colors sm:px-2.5 sm:text-[12px] ${
               isBrowserDrop
                 ? 'bg-[#1e2330] text-[#f5f7fa] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                 : 'text-[#8b95a5] hover:text-[#d6dde8]'
@@ -1652,7 +2042,7 @@ function InteractivePairingStage() {
             role="tab"
             aria-selected={!isBrowserDrop}
             onClick={() => setMode(mode === 'network' ? 'network' : 'touch')}
-            className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+            className={`cursor-pointer rounded-lg px-2 py-1.5 text-[11.5px] font-medium transition-colors sm:px-2.5 sm:text-[12px] ${
               !isBrowserDrop
                 ? 'bg-[#1e2330] text-[#f5f7fa] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                 : 'text-[#8b95a5] hover:text-[#d6dde8]'
@@ -1662,7 +2052,6 @@ function InteractivePairingStage() {
           </button>
         </div>
 
-        {/* Three natural end-user pairing cards */}
         <div className="space-y-2">
           {[
             {
@@ -1691,7 +2080,7 @@ function InteractivePairingStage() {
                 key={item.id}
                 type="button"
                 onClick={() => setMode(item.id)}
-                className={`flex w-full cursor-pointer items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+                className={`flex w-full cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition-colors sm:p-3.5 ${
                   active
                     ? 'border-white/[0.14] bg-[#1e2330]'
                     : 'border-white/[0.06] bg-[#14171e]/75 hover:border-white/[0.11]'
@@ -1702,7 +2091,7 @@ function InteractivePairingStage() {
                     active ? 'text-[#f5f7fa]' : 'text-[#6d778a]'
                   }`}
                 />
-                <div>
+                <div className="min-w-0">
                   <div className="text-[13.5px] font-semibold text-[#f5f7fa]">
                     {item.title}
                   </div>
@@ -1718,7 +2107,7 @@ function InteractivePairingStage() {
 
       {/* Right: Interactive Visual Surface */}
       <div className="lg:col-span-7">
-        <div className="obsidian-panel flex min-h-[364px] flex-col items-center justify-center rounded-2xl p-6 text-center">
+        <div className="obsidian-panel flex min-h-[320px] flex-col items-center justify-center rounded-2xl p-4 text-center sm:min-h-[364px] sm:p-6">
           <AnimatePresence mode="wait">
             {mode === 'qr' && (
               <motion.div
@@ -1730,16 +2119,14 @@ function InteractivePairingStage() {
                 className="flex w-full max-w-md flex-col items-center"
               >
                 {/* Clean Scannable-Style Vector QR Card */}
-                <div className="rounded-2xl bg-[#f5f7fa] p-3.5 shadow-[0_16px_40px_rgba(0,0,0,0.48)]">
+                <div className="rounded-2xl bg-[#f5f7fa] p-3 shadow-[0_16px_40px_rgba(0,0,0,0.48)] sm:p-3.5">
                   <svg
                     viewBox="0 0 25 25"
-                    className="h-32 w-32 text-[#0b0d12]"
+                    className="h-28 w-28 text-[#0b0d12] sm:h-32 sm:w-32"
                     fill="currentColor"
                     aria-hidden="true"
                   >
-                    {/* Finder patterns */}
                     <path d="M0 0h7v7H0V0zm1 1v5h5V1H1zm1 1h3v3H2V2zm16-2h7v7h-7V0zm1 1v5h5V1h-5zm1 1h3v3h-3V2zM0 18h7v7H0v-7zm1 1v5h5v-5H1zm1 1h3v3H2v-3z" />
-                    {/* Timing & data modules */}
                     <path d="M9 1h2v2H9V1zm3 0h1v3h-1V1zm2 1h2v2h-2V2zM9 5h3v1H9V5zm5 0h2v2h-2V5zM1 9h2v2H1V9zm3 0h3v1H4V9zm5-1h2v3H9V8zm3 1h3v2h-3V9zm4-1h2v2h-2V8zm3 1h3v2h-3V9zm4 0h1v3h-1V9zM1 12h3v2H1v-2zm4 1h2v2H5v-2zm3-1h2v3H8v-3zm3 1h2v2h-2v-2zm3-1h3v2h-3v-2zm4 1h2v3h-2v-3zm3-1h3v2h-3v-2zM1 15h2v2H1v-2zm4 1h2v1H5v-1zm4-1h2v2H9v-2zm3 1h3v2h-3v-2zm4-1h2v2h-2v-2zm4 1h3v2h-3v-2zM9 19h2v2H9v-2zm3 0h2v3h-2v-3zm3 1h2v2h-2v-2zm3-1h3v2h-3v-2zm4 1h2v3h-2v-3zM9 22h3v2H9v-2zm5 1h2v2h-2v-2zm3-1h2v3h-2v-3zm3 1h2v2h-2v-2z" />
                   </svg>
                 </div>
@@ -1751,12 +2138,11 @@ function InteractivePairingStage() {
                   Works on iPhone, Mac, Windows, or Linux with nothing to install.
                 </p>
 
-                {/* PIN + URL row */}
                 <div className="mt-4 flex w-full flex-col gap-2 sm:flex-row sm:items-center sm:justify-center">
                   <button
                     type="button"
                     onClick={() => handleCopy('pin', '482 910')}
-                    className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/[0.09] bg-[#1a1e28] px-3 py-2 text-[12px] transition-colors hover:border-white/[0.18]"
+                    className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/[0.09] bg-[#1a1e28] px-3 py-2 text-[12px] transition-colors hover:border-white/[0.18]"
                   >
                     <span className="text-[#8b95a5]">PIN</span>
                     <span className="font-mono font-semibold tracking-[0.12em] text-[#f5f7fa]">
@@ -1774,7 +2160,7 @@ function InteractivePairingStage() {
                     onClick={() =>
                       handleCopy('url', 'http://192.168.1.24:3102/drop')
                     }
-                    className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/[0.09] bg-[#1a1e28] px-3 py-2 font-mono text-[11.5px] text-[#d6dde8] transition-colors hover:border-white/[0.18] hover:text-white"
+                    className="inline-flex min-w-0 max-w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/[0.09] bg-[#1a1e28] px-3 py-2 font-mono text-[11px] text-[#d6dde8] transition-colors hover:border-white/[0.18] hover:text-white sm:text-[11.5px]"
                   >
                     <span className="truncate">
                       http://192.168.1.24:3102/drop
@@ -1798,9 +2184,7 @@ function InteractivePairingStage() {
                 transition={{ duration: 0.18 }}
                 className="flex w-full max-w-sm flex-col items-center"
               >
-                {/* Proximity touch visual */}
                 <div className="relative flex h-36 w-full items-center justify-center">
-                  {/* Concentric proximity wave rings */}
                   <motion.span
                     animate={{
                       scale: tapPaired ? [0.85, 1.35] : [0.9, 1.18, 0.9],
@@ -1819,7 +2203,6 @@ function InteractivePairingStage() {
                   />
                   <span className="pointer-events-none absolute h-32 w-32 rounded-full border border-white/[0.06]" />
 
-                  {/* Two minimal phone silhouettes */}
                   <motion.div
                     animate={{ x: tapPaired ? 8 : -16, rotate: tapPaired ? -4 : -9 }}
                     transition={{ type: 'spring', stiffness: 280, damping: 24 }}
@@ -1853,7 +2236,7 @@ function InteractivePairingStage() {
                   <button
                     type="button"
                     onClick={() => setTapPaired((prev) => !prev)}
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-4 py-2 text-[12.5px] font-semibold transition-colors ${
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-4 py-2 text-[12px] font-semibold transition-colors sm:text-[12.5px] ${
                       tapPaired
                         ? 'border border-[#34d399]/35 bg-[#34d399]/15 text-[#34d399]'
                         : 'bg-[#f5f7fa] text-[#0b0d12] hover:bg-white'
@@ -1861,8 +2244,8 @@ function InteractivePairingStage() {
                   >
                     {tapPaired ? (
                       <>
-                        <Check className="h-3.5 w-3.5" />
-                        Paired Pixel 9 Pro &amp; Galaxy S25
+                        <Check className="h-3.5 w-3.5 shrink-0" />
+                        <span>Paired Pixel 9 Pro &amp; Galaxy S25</span>
                       </>
                     ) : (
                       'Simulate phone tap'
@@ -1919,63 +2302,63 @@ function InteractivePairingStage() {
 
                 <div className="obsidian-subsurface divide-y divide-white/[0.06] rounded-xl text-[13px]">
                   <div
-                    className={`flex items-center justify-between px-3.5 py-3 transition-colors ${
+                    className={`flex items-center justify-between gap-2 px-3 py-3 transition-colors sm:px-3.5 ${
                       activeRoute === 'wifi' ? 'bg-[#1e2330]/90' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
                       <Wifi
-                        className={`h-4 w-4 ${
+                        className={`h-4 w-4 shrink-0 ${
                           activeRoute === 'wifi'
                             ? 'text-[#34d399]'
                             : 'text-[#6d778a]'
                         }`}
                       />
-                      <div>
+                      <div className="min-w-0">
                         <div className="font-medium text-[#f5f7fa]">
                           Home Wi-Fi
                         </div>
-                        <div className="text-[11px] text-[#8b95a5]">
+                        <div className="truncate text-[11px] text-[#8b95a5]">
                           Direct local connection
                         </div>
                       </div>
                     </div>
-                    <span className="font-mono text-[12px] text-[#d6dde8]">
+                    <span className="shrink-0 font-mono text-[12px] text-[#d6dde8]">
                       192.168.1.24
                     </span>
                   </div>
 
                   <div
-                    className={`flex items-center justify-between px-3.5 py-3 transition-colors ${
+                    className={`flex items-center justify-between gap-2 px-3 py-3 transition-colors sm:px-3.5 ${
                       activeRoute === 'tailscale' ? 'bg-[#1e2330]/90' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
                       <Globe
-                        className={`h-4 w-4 ${
+                        className={`h-4 w-4 shrink-0 ${
                           activeRoute === 'tailscale'
                             ? 'text-[#34d399]'
                             : 'text-[#6d778a]'
                         }`}
                       />
-                      <div>
+                      <div className="min-w-0">
                         <div className="font-medium text-[#f5f7fa]">
                           Tailscale
                         </div>
-                        <div className="text-[11px] text-[#8b95a5]">
+                        <div className="truncate text-[11px] text-[#8b95a5]">
                           Encrypted remote route
                         </div>
                       </div>
                     </div>
-                    <span className="font-mono text-[12px] text-[#d6dde8]">
+                    <span className="shrink-0 font-mono text-[12px] text-[#d6dde8]">
                       100.64.0.12
                     </span>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-[#101319] px-3.5 py-2.5 text-[12px]">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-[#101319] px-3.5 py-2.5 text-[12px]">
                   <span className="inline-flex items-center gap-2 text-[#d6dde8]">
-                    <span className="h-2 w-2 rounded-full bg-[#34d399]" />
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#34d399]" />
                     Studio Desktop to Pixel 9 Pro
                   </span>
                   <span className="font-mono text-[11px] text-[#34d399]">

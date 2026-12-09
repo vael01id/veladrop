@@ -5,6 +5,45 @@ export interface EclipseMotionState {
   targetAngle: number
   pointerActive: boolean
   hoverBoost: number
+  centerYNorm: number
+}
+
+interface EclipseLayout {
+  centerYNorm: number
+  baseRNorm: number
+}
+
+function computeEclipseLayout(width: number, height: number): EclipseLayout {
+  const safeW = Math.max(width, 1)
+  const safeH = Math.max(height, 1)
+  const minDim = Math.min(safeW, safeH)
+  const aspect = safeW / safeH
+
+  // Smoothly scale from portrait/tablet fit to expansive ~800px desktop eclipse
+  const tAspect = Math.max(0, Math.min(1, (aspect - 0.6) / 0.65))
+  const smoothAspect = tAspect * tAspect * (3 - 2 * tAspect)
+  const desiredR = 0.415 + (0.455 - 0.415) * smoothAspect
+
+  // Keep clean clearance below the 56px navbar on short laptops (1280x720) and phones
+  const topClearPx = safeH < 740 ? 70 : 64
+  const bottomClearPx = safeH < 740 ? 30 : 24
+  const maxVertR = Math.max(
+    0.3,
+    (safeH - topClearPx - bottomClearPx) / (2 * minDim),
+  )
+  const maxHorizR = (safeW * 0.43) / minDim
+  const baseRNorm = Math.min(desiredR, maxVertR, maxHorizR)
+
+  const targetCenterFromTop =
+    aspect < 1
+      ? safeH * 0.51
+      : Math.max(topClearPx + baseRNorm * minDim, safeH * 0.518)
+  const centerYNorm = Math.max(
+    0.42,
+    Math.min(0.54, 1 - targetCenterFromTop / safeH),
+  )
+
+  return { centerYNorm, baseRNorm }
 }
 
 interface SparkleRingCanvasProps {
@@ -28,6 +67,7 @@ const RING_FRAGMENT_SRC = `#version 300 es
 precision highp float;
 
 uniform vec2 uResolution;
+uniform vec2 uRingLayout;
 uniform float uTime;
 uniform float uMouseAngle;
 uniform float uHoverBoost;
@@ -102,17 +142,16 @@ void main() {
   vec2 res = max(uResolution, vec2(1.0));
   float minDim = min(res.x, res.y);
   float px = 1.0 / minDim;
-  float aspect = res.x / res.y;
 
-  vec2 center = vec2(res.x * 0.5, res.y * 0.485);
+  vec2 center = vec2(res.x * 0.5, res.y * uRingLayout.x);
   vec2 p = (gl_FragCoord.xy - center) / minDim;
 
   float r = length(p);
   float angle = atan(p.y, p.x);
   vec2 ringDir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
 
-  // Expansive eclipse radius framing the full headline and buttons cleanly
-  float baseR = mix(0.44, 0.462, smoothstep(0.65, 1.25, aspect));
+  // Adaptive eclipse radius framing headline and buttons across every viewport
+  float baseR = uRingLayout.y;
   float breathe = 1.0 + 0.006 * sin(uTime * 0.95);
   float R = baseR * breathe * (1.0 - 0.015 * uHoverBoost);
 
@@ -201,11 +240,13 @@ void main() {
   col += mix(COL_ICE, COL_CORE, 0.74) * (rimPulse + pulse2) * (0.72 + 0.24 * uHoverBoost);
   col += mix(COL_ICE, COL_CORE, 0.54) * (ghostLine * ghostArc * (0.16 + 0.08 * uHoverBoost) + ghostSpark) * ghostReveal;
 
+  float uvX = gl_FragCoord.x / res.x;
   float uvY = gl_FragCoord.y / res.y;
+  float horizFade = smoothstep(0.0, 0.045, uvX) * smoothstep(1.0, 0.955, uvX);
   float topFade = smoothstep(0.998, 0.915, uvY);
   float bottomFade = smoothstep(0.0, 0.12, uvY);
   float edgeFade = smoothstep(0.92, 0.62, length(p * vec2(0.74, 0.92)));
-  col *= topFade * bottomFade * edgeFade;
+  col *= horizFade * topFade * bottomFade * edgeFade;
 
   col = clamp(col / (1.0 + col * 0.16), 0.0, 1.0);
   float alpha = max(col.r, max(col.g, col.b));
@@ -222,6 +263,7 @@ layout(location = 0) in vec4 aSeed;
 layout(location = 1) in vec4 aMeta;
 
 uniform vec2 uResolution;
+uniform vec2 uRingLayout;
 uniform float uTime;
 uniform float uHoverBoost;
 
@@ -234,10 +276,9 @@ const float TAU = 6.28318530718;
 void main() {
   vec2 res = max(uResolution, vec2(1.0));
   float minDim = min(res.x, res.y);
-  float aspect = res.x / res.y;
-  vec2 center = vec2(res.x * 0.5, res.y * 0.485);
+  vec2 center = vec2(res.x * 0.5, res.y * uRingLayout.x);
 
-  float baseR = mix(0.44, 0.462, smoothstep(0.65, 1.25, aspect));
+  float baseR = uRingLayout.y;
   float breathe = 1.0 + 0.006 * sin(uTime * 0.95);
   float R = baseR * breathe * (1.0 - 0.015 * uHoverBoost);
 
@@ -516,11 +557,13 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
     gl.bindVertexArray(null)
 
     const rRes = gl.getUniformLocation(ringProgram, 'uResolution')
+    const rLayout = gl.getUniformLocation(ringProgram, 'uRingLayout')
     const rTime = gl.getUniformLocation(ringProgram, 'uTime')
     const rMouse = gl.getUniformLocation(ringProgram, 'uMouseAngle')
     const rHover = gl.getUniformLocation(ringProgram, 'uHoverBoost')
 
     const sRes = gl.getUniformLocation(sparkleProgram, 'uResolution')
+    const sLayout = gl.getUniformLocation(sparkleProgram, 'uRingLayout')
     const sTime = gl.getUniformLocation(sparkleProgram, 'uTime')
     const sHover = gl.getUniformLocation(sparkleProgram, 'uHoverBoost')
 
@@ -529,6 +572,8 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
 
     let bufW = 0
     let bufH = 0
+    let centerYNorm = 0.48
+    let baseRNorm = 0.44
     let isVisible = true
     let isPageVisible = !document.hidden
     let isContextLost = false
@@ -543,6 +588,13 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       if (isContextLost) return
       const rect = canvas.getBoundingClientRect()
       if (rect.width === 0 || rect.height === 0) return
+      const layout = computeEclipseLayout(rect.width, rect.height)
+      centerYNorm = layout.centerYNorm
+      baseRNorm = layout.baseRNorm
+      if (motionRef?.current) {
+        motionRef.current.centerYNorm = layout.centerYNorm
+      }
+
       const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR)
       const rawW = rect.width * dpr
       const rawH = rect.height * dpr
@@ -588,6 +640,7 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       gl.useProgram(ringProgram)
       gl.bindVertexArray(quadVao)
       gl.uniform2f(rRes, bufW, bufH)
+      gl.uniform2f(rLayout, centerYNorm, baseRNorm)
       gl.uniform1f(rTime, elapsed)
       gl.uniform1f(rMouse, currentAngle)
       gl.uniform1f(rHover, currentHover)
@@ -599,6 +652,7 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       gl.useProgram(sparkleProgram)
       gl.bindVertexArray(sparkleVao)
       gl.uniform2f(sRes, bufW, bufH)
+      gl.uniform2f(sLayout, centerYNorm, baseRNorm)
       gl.uniform1f(sTime, elapsed)
       gl.uniform1f(sHover, currentHover)
       gl.drawArrays(gl.POINTS, 0, SPARKLE_COUNT)
@@ -699,7 +753,7 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
       >
-        <div className="relative translate-y-[1.5%] h-[360px] w-[360px] sm:h-[620px] sm:w-[620px] lg:h-[760px] lg:w-[760px] xl:h-[820px] xl:w-[820px]">
+        <div className="relative translate-y-[1.5%] h-[min(82vw,320px)] w-[min(82vw,320px)] sm:h-[min(80vw,580px)] sm:w-[min(80vw,580px)] lg:h-[min(78vh,740px)] lg:w-[min(78vh,740px)] xl:h-[min(80vh,780px)] xl:w-[min(80vh,780px)]">
           <div className="eclipse-fallback-ghost absolute -inset-[9.2%]" />
           <div className="eclipse-fallback-ring absolute inset-0" />
           <div className="eclipse-fallback-crescent absolute inset-0 opacity-90" />

@@ -52,7 +52,7 @@ export function Information() {
   return (
     <section
       id="details"
-      className="scroll-mt-28 border-t border-white/[0.08] px-6 py-24"
+      className="scroll-mt-28 border-t border-white/[0.08] px-4 py-16 sm:px-6 sm:py-20 lg:py-24"
     >
       <div className="mx-auto max-w-5xl">
         <motion.div
@@ -65,39 +65,39 @@ export function Information() {
           <h2 className="text-2xl font-semibold tracking-[-0.03em] text-[#f5f7fa] sm:text-3xl">
             Fast by nature, private by default.
           </h2>
-          <p className="mt-3 text-[15px] leading-relaxed text-[#8b95a5]">
+          <p className="mt-3 text-[14.5px] leading-relaxed text-[#8b95a5] sm:text-[15px]">
             Native apps for desktop and mobile that move files straight across
             your local network without accounts or background bloat.
           </p>
         </motion.div>
 
-        {/* Calm 4-column metric strip */}
+        {/* Calm 4-column metric strip (crisp 2x2 hairlines on mobile/tablet, 4-col on desktop) */}
         <motion.dl
           initial={{ opacity: 0, y: 10 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true, amount: 0.25 }}
           transition={{ duration: 0.45, delay: 0.05, ease: EASE_OUT_EXPO }}
-          className="mt-12 grid grid-cols-2 border-y border-white/[0.08] lg:grid-cols-4"
+          className="mt-10 grid grid-cols-2 border-y border-white/[0.08] sm:mt-12 lg:grid-cols-4"
         >
           {METRICS.map((metric, idx) => {
             const borderClass =
               idx === 0
-                ? 'border-b border-r border-white/[0.08] pr-5 lg:border-b-0 lg:pl-0 lg:pr-6'
+                ? 'border-b border-r border-white/[0.08] pr-3.5 sm:pr-5 lg:border-b-0 lg:pl-0 lg:pr-6'
                 : idx === 1
-                  ? 'border-b border-white/[0.08] pl-5 lg:border-b-0 lg:border-r lg:px-6'
+                  ? 'border-b border-white/[0.08] pl-3.5 sm:pl-5 lg:border-b-0 lg:border-r lg:border-white/[0.08] lg:px-6'
                   : idx === 2
-                    ? 'border-r border-white/[0.08] pr-5 lg:px-6'
-                    : 'pl-5 lg:pl-6 lg:pr-0'
+                    ? 'border-r border-white/[0.08] pr-3.5 sm:pr-5 lg:px-6'
+                    : 'pl-3.5 sm:pl-5 lg:pl-6 lg:pr-0'
 
             return (
               <div
                 key={metric.label}
-                className={`flex flex-col-reverse py-6 ${borderClass}`}
+                className={`flex min-w-0 flex-col-reverse py-5 sm:py-6 ${borderClass}`}
               >
-                <dt className="mt-1.5 text-[13px] text-[#8b95a5]">
+                <dt className="mt-1.5 text-[12.5px] leading-snug text-[#8b95a5] sm:text-[13px]">
                   {metric.label}
                 </dt>
-                <dd className="text-[22px] font-semibold tracking-[-0.03em] text-[#f5f7fa] sm:text-[24px]">
+                <dd className="text-[20px] font-semibold leading-tight tracking-[-0.03em] text-[#f5f7fa] sm:text-[23px] lg:text-[24px]">
                   {metric.value}
                 </dd>
               </div>
@@ -106,7 +106,7 @@ export function Information() {
         </motion.dl>
 
         {/* Asymmetric editorial ledger */}
-        <div className="mt-14 border-t border-white/[0.08] divide-y divide-white/[0.08] border-b">
+        <div className="mt-12 border-t border-white/[0.08] divide-y divide-white/[0.08] border-b sm:mt-14">
           {LEDGER_ROWS.map((row, idx) => (
             <motion.div
               key={row.title}
@@ -118,15 +118,15 @@ export function Information() {
                 delay: idx * 0.03,
                 ease: EASE_OUT_EXPO,
               }}
-              className="grid grid-cols-1 gap-2 py-6 md:grid-cols-12 md:items-baseline md:gap-8 sm:py-7"
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-2 py-5 sm:py-6 md:grid-cols-12 md:gap-x-6 md:gap-y-0 lg:gap-x-8 lg:py-7"
             >
-              <h3 className="text-[15px] font-medium tracking-[-0.015em] text-[#f5f7fa] md:col-span-4">
+              <h3 className="col-start-1 row-start-1 text-[15px] font-medium tracking-[-0.015em] text-[#f5f7fa] md:col-span-4">
                 {row.title}
               </h3>
-              <p className="text-[14.5px] leading-[1.6] text-[#8b95a5] md:col-span-6">
+              <p className="col-span-2 row-start-2 text-[14px] leading-[1.6] text-[#8b95a5] sm:text-[14.5px] md:col-span-5 md:col-start-5 md:row-start-1 lg:col-span-6 lg:col-start-5">
                 {row.description}
               </p>
-              <span className="font-mono text-[11.5px] text-[#5a6475] md:col-span-2 md:text-right">
+              <span className="col-start-2 row-start-1 shrink-0 font-mono text-[11px] text-[#5a6475] sm:text-[11.5px] md:col-span-3 md:col-start-10 md:text-right lg:col-span-2 lg:col-start-11">
                 {row.tag}
               </span>
             </motion.div>
