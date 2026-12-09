@@ -567,14 +567,25 @@ class BeamTransferEngine(
     }
 
     suspend fun cancelActiveBatch(batchId: String? = null) {
+        // Snapshot ALL active transfer state BEFORE cancelling activeCall so IO-thread
+        // finally cleanup can never zero out activeBatchTarget / activeItemTransferId first.
         val curBatch = activeBatchId
-        if (batchId == null || curBatch == batchId) {
+        val curItem = activeItemTransferId
+        val target = activeBatchTarget
+        val spec = planCancelNotice(
+            requestedBatchId = batchId,
+            activeBatchId = curBatch,
+            activeItemTransferId = curItem,
+        )
+        val matchesActive = (curBatch != null || curItem != null) &&
+            (batchId == null || curBatch == batchId || curItem == batchId)
+        if (matchesActive) {
             cancelRequested.set(true)
             itemSkipRequested.set(true)
             runCatching { activeCall?.cancel() }
         }
-        val resolvedBatchId = batchId ?: curBatch
-        val target = activeBatchTarget
+
+        val resolvedBatchId = batchId ?: curBatch ?: curItem
         val cur = repo.activeOutgoingBatch.value
         if (cur != null && !cur.completed && (resolvedBatchId == null || cur.batchId == resolvedBatchId)) {
             if (cur.completedFiles == 0) {
@@ -591,15 +602,14 @@ class BeamTransferEngine(
                 )
             }
         }
-        if (!resolvedBatchId.isNullOrBlank() && target != null) {
-            val isSingle = resolvedBatchId == activeItemTransferId
+        if (target != null && spec != null) {
             withContext(Dispatchers.IO) {
                 sendBatchCancelNotice(
-                    batchId = if (isSingle) "" else resolvedBatchId,
+                    batchId = spec.batchId,
                     target = target,
-                    scope = if (isSingle) "item" else "all",
-                    transferId = if (isSingle) resolvedBatchId else null,
-                    reason = "user_cancelled",
+                    scope = spec.scope,
+                    transferId = spec.transferId,
+                    reason = spec.reason,
                 )
             }
         }
@@ -933,9 +943,7 @@ class BeamTransferEngine(
         val totalFiles = entries.size
         val totalBytes = entries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val startedAt = System.currentTimeMillis()
-        cancelRequested.set(false)
-        itemSkipRequested.set(false)
-        remoteBatchCancelled.set(false)
+        resetCancelFlags(cancelRequested, itemSkipRequested, remoteBatchCancelled)
         skippedOutgoingTransferIds.clear()
         activeBatchId = batchId
         activeBatchTarget = target
@@ -1228,9 +1236,7 @@ class BeamTransferEngine(
                 activeBatchId = null
                 activeBatchTarget = null
             }
-            cancelRequested.set(false)
-            itemSkipRequested.set(false)
-            remoteBatchCancelled.set(false)
+            resetCancelFlags(cancelRequested, itemSkipRequested, remoteBatchCancelled)
             skippedOutgoingTransferIds.clear()
         }
     }
@@ -1848,9 +1854,7 @@ class BeamTransferEngine(
         val transferId = UUID.randomUUID().toString()
         val isLargeSingle = sizeBytes >= 2L * 1024L * 1024L
         val startedAt = System.currentTimeMillis()
-        cancelRequested.set(false)
-        itemSkipRequested.set(false)
-        remoteBatchCancelled.set(false)
+        resetCancelFlags(cancelRequested, itemSkipRequested, remoteBatchCancelled)
         activeBatchId = transferId
         activeItemTransferId = transferId
         activeBatchTarget = target
@@ -1960,6 +1964,8 @@ class BeamTransferEngine(
                 put(ProtocolConstants.HEADER_REL_PATH, NetworkUtils.encodeRelativePathHeader(it))
             }
         }
+        var wasCancelled = false
+        var wasRemoteCancelled = false
         val (finalRes, chosenVia) = try {
             uploadSingleEntryDirectOrVault(
                 transferId = transferId,
@@ -1981,20 +1987,28 @@ class BeamTransferEngine(
                 activeBatchId = null
                 activeBatchTarget = null
             }
+            wasCancelled = cancelRequested.get() || itemSkipRequested.get()
+            wasRemoteCancelled = remoteBatchCancelled.get()
+            resetCancelFlags(cancelRequested, itemSkipRequested, remoteBatchCancelled)
         }
 
-        val wasCancelled = cancelRequested.getAndSet(false) || itemSkipRequested.getAndSet(false)
-        val wasRemoteCancelled = remoteBatchCancelled.getAndSet(false)
         if (wasCancelled && !wasRemoteCancelled) {
-            runCatching {
-                kotlinx.coroutines.runBlocking {
-                    sendBatchCancelNotice(
-                        batchId = "",
-                        target = target,
-                        scope = "item",
-                        transferId = transferId,
-                        reason = "sender_cancelled",
-                    )
+            val singleSpec = planCancelNotice(
+                requestedBatchId = transferId,
+                activeBatchId = transferId,
+                activeItemTransferId = transferId,
+            )
+            if (singleSpec != null) {
+                runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        sendBatchCancelNotice(
+                            batchId = singleSpec.batchId,
+                            target = target,
+                            scope = singleSpec.scope,
+                            transferId = singleSpec.transferId,
+                            reason = singleSpec.reason,
+                        )
+                    }
                 }
             }
         }
@@ -2317,6 +2331,48 @@ class BeamTransferEngine(
                     add(ProtocolConstants.VIA_DIRECT_TAILSCALE to "http://${target.tailscaleIp}:${target.httpPort}$path")
                 }
             }
+        }
+
+        data class CancelNoticeSpec(
+            val batchId: String,
+            val scope: String,
+            val transferId: String?,
+            val reason: String,
+        )
+
+        /**
+         * Pure planner for outgoing cancel notices snapshotted BEFORE cancelling activeCall.
+         * - Single-file send: batchId = "", scope = "all", transferId = tid, reason = "user_cancelled"
+         * - Multi-file batch: batchId = bid, scope = "all", transferId = null, reason = "user_cancelled"
+         */
+        fun planCancelNotice(
+            requestedBatchId: String?,
+            activeBatchId: String?,
+            activeItemTransferId: String?,
+        ): CancelNoticeSpec? {
+            val req = requestedBatchId?.trim()?.takeIf { it.isNotEmpty() }
+            val curBatch = activeBatchId?.trim()?.takeIf { it.isNotEmpty() }
+            val curItem = activeItemTransferId?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedBatchId = req ?: curBatch ?: curItem ?: return null
+            val isSingle = curItem != null &&
+                resolvedBatchId == curItem &&
+                (curBatch == null || curBatch == curItem)
+            return CancelNoticeSpec(
+                batchId = if (isSingle) "" else resolvedBatchId,
+                scope = "all",
+                transferId = if (isSingle) resolvedBatchId else null,
+                reason = "user_cancelled",
+            )
+        }
+
+        fun resetCancelFlags(
+            cancelRequested: AtomicBoolean,
+            itemSkipRequested: AtomicBoolean,
+            remoteBatchCancelled: AtomicBoolean? = null,
+        ) {
+            cancelRequested.set(false)
+            itemSkipRequested.set(false)
+            remoteBatchCancelled?.set(false)
         }
 
         fun matchesRemoteCancel(

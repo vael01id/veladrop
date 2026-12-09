@@ -659,3 +659,324 @@ fn portal_probe_rect_scales_and_never_shrinks_below_arm_band() {
     assert_eq!(h2, 360);
     assert!(w2 >= 1080);
 }
+
+fn sample_upload_start(transfer_id: &str, filename: &str) -> ReceiverEvent {
+    ReceiverEvent::UploadStart {
+        transfer_id: transfer_id.to_string(),
+        from_id: "phone-test".to_string(),
+        from_name: Some("Garnet".to_string()),
+        filename: filename.to_string(),
+        mime: "application/octet-stream".to_string(),
+        kind: TransferKind::File,
+        size_bytes: 1024 * 1024,
+        via: TransferVia::DirectLan,
+        batch: None,
+    }
+}
+
+fn sample_batch_announce(batch_id: &str, item_ids: &[&str]) -> ReceiverEvent {
+    ReceiverEvent::BatchAnnounce {
+        payload: BatchAnnouncePayload {
+            batch_id: batch_id.to_string(),
+            from_id: "phone-test".to_string(),
+            from_name: "Garnet".to_string(),
+            total_files: item_ids.len(),
+            total_bytes: (item_ids.len() as u64) * 1024 * 1024,
+            items: item_ids
+                .iter()
+                .enumerate()
+                .map(|(idx, tid)| BatchAnnounceItem {
+                    index: idx,
+                    transfer_id: (*tid).to_string(),
+                    filename: format!("file-{idx}.bin"),
+                    rel_path: None,
+                    mime: "application/octet-stream".to_string(),
+                    kind: TransferKind::File,
+                    size_bytes: 1024 * 1024,
+                    thumb_base64: None,
+                })
+                .collect(),
+        },
+        via: TransferVia::DirectLan,
+    }
+}
+
+async fn wait_for_incoming_cleared(core: &crate::core::VelaCore) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1200);
+    loop {
+        {
+            let g = core.state.read().unwrap();
+            if g.active_incoming.is_none()
+                && g.active_incoming_batch.is_none()
+                && !g.incoming_closing
+            {
+                return;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn remote_single_cancel_legacy_and_new_payloads_trigger_swallow_and_clear() {
+    use crate::core::VelaCore;
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("cancel-routing");
+    let (core, _rx) = VelaCore::initialize_from_config(make_test_config(&dir));
+
+    // 1. Legacy Android single cancel: scope="item", batchId="", transferId=tid
+    core.handle_receiver_event(sample_upload_start("tx-legacy", "a.bin")).await;
+    core.handle_receiver_event(ReceiverEvent::BatchCancel(BatchCancelPayload {
+        batch_id: Some(String::new()),
+        from_id: "phone-test".to_string(),
+        scope: Some("item".to_string()),
+        transfer_id: Some("tx-legacy".to_string()),
+        reason: Some("user_cancelled".to_string()),
+    }))
+    .await;
+    assert!(core.receiver.is_transfer_aborted("tx-legacy"));
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.incoming_closing, "legacy single cancel must trigger swallow close");
+        let inc = g.active_incoming.as_ref().expect("capsule must remain during 560ms swallow");
+        assert_eq!(inc.status, "error");
+        assert_eq!(inc.error.as_deref(), Some("Cancelled"));
+    }
+    wait_for_incoming_cleared(&core).await;
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.active_incoming.is_none());
+        assert!(!g.incoming_closing);
+        assert_eq!(g.overlay_mode, OverlayMode::Idle);
+    }
+
+    // 2. New Android single cancel: scope="all", batchId=None, transferId=tid
+    core.handle_receiver_event(sample_upload_start("tx-new", "b.bin")).await;
+    core.handle_receiver_event(ReceiverEvent::BatchCancel(BatchCancelPayload {
+        batch_id: None,
+        from_id: "phone-test".to_string(),
+        scope: Some("all".to_string()),
+        transfer_id: Some("tx-new".to_string()),
+        reason: Some("user_cancelled".to_string()),
+    }))
+    .await;
+    assert!(core.receiver.is_transfer_aborted("tx-new"));
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.incoming_closing);
+        assert!(g.active_incoming.is_some());
+    }
+    wait_for_incoming_cleared(&core).await;
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.active_incoming.is_none());
+        assert!(!g.incoming_closing);
+    }
+
+    // 3. Backward-compat old APK race: single tid placed in batchId, transferId=None
+    core.handle_receiver_event(sample_upload_start("tx-in-bid", "c.bin")).await;
+    core.handle_receiver_event(ReceiverEvent::BatchCancel(BatchCancelPayload {
+        batch_id: Some("tx-in-bid".to_string()),
+        from_id: "phone-test".to_string(),
+        scope: Some("all".to_string()),
+        transfer_id: None,
+        reason: Some("user_cancelled".to_string()),
+    }))
+    .await;
+    assert!(core.receiver.is_transfer_aborted("tx-in-bid"));
+    assert!(core.state.read().unwrap().incoming_closing);
+    wait_for_incoming_cleared(&core).await;
+    assert!(core.state.read().unwrap().active_incoming.is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn cancel_single_and_batch_are_idempotent_with_swallow() {
+    use crate::core::VelaCore;
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("cancel-idem");
+    let (core, _rx) = VelaCore::initialize_from_config(make_test_config(&dir));
+
+    // Single cancel idempotency
+    core.handle_receiver_event(sample_upload_start("tx-idem", "one.bin")).await;
+    core.cancel_incoming_single("tx-idem", false);
+    let gen_single = core.dismiss_gen_value();
+    assert!(core.state.read().unwrap().incoming_closing);
+    core.cancel_incoming_single("tx-idem", false);
+    core.begin_incoming_close(Some("tx-idem"));
+    assert_eq!(
+        core.dismiss_gen_value(),
+        gen_single,
+        "repeated single cancel must NOT double-bump dismiss_gen"
+    );
+    wait_for_incoming_cleared(&core).await;
+    assert!(core.state.read().unwrap().active_incoming.is_none());
+
+    // Batch cancel via begin_incoming_close + idempotency
+    core.handle_receiver_event(sample_batch_announce("batch-idem", &["bi-1", "bi-2"])).await;
+    core.begin_incoming_close(Some("batch-idem"));
+    let gen_batch = core.dismiss_gen_value();
+    assert!(core.receiver.is_batch_cancelled(Some("batch-idem")));
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.incoming_closing);
+        let b = g.active_incoming_batch.as_ref().expect("batch must remain during 560ms swallow");
+        assert_eq!(b.status, "cancelled");
+        assert!(b.items.iter().all(|it| it.status == BatchItemStatus::Cancelled));
+    }
+    core.cancel_incoming_batch("batch-idem", false);
+    assert_eq!(
+        core.dismiss_gen_value(),
+        gen_batch,
+        "repeated batch cancel must NOT double-bump dismiss_gen"
+    );
+    wait_for_incoming_cleared(&core).await;
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.active_incoming_batch.is_none());
+        assert!(!g.incoming_closing);
+        assert_eq!(g.overlay_mode, OverlayMode::Idle);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn late_upload_error_and_progress_after_cancel_do_not_stall_swallow() {
+    use crate::core::VelaCore;
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("cancel-late-err");
+    let (core, _rx) = VelaCore::initialize_from_config(make_test_config(&dir));
+
+    // Single transfer cancel followed by stale UploadProgress + UploadError
+    core.handle_receiver_event(sample_upload_start("tx-race", "big.bin")).await;
+    core.cancel_incoming_single("tx-race", false);
+    let gen_single = core.dismiss_gen_value();
+
+    core.handle_receiver_event(ReceiverEvent::UploadProgress {
+        transfer_id: "tx-race".to_string(),
+        received_bytes: 512_000,
+        size_bytes: 1_048_576,
+        pct: 49,
+        batch_id: None,
+    })
+    .await;
+    core.handle_receiver_event(ReceiverEvent::UploadError {
+        transfer_id: "tx-race".to_string(),
+        error: "connection reset by peer".to_string(),
+        batch_id: None,
+    })
+    .await;
+
+    assert_eq!(
+        core.dismiss_gen_value(),
+        gen_single,
+        "late UploadError after single cancel must NOT bump dismiss_gen"
+    );
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.incoming_closing);
+        let inc = g.active_incoming.as_ref().unwrap();
+        assert_eq!(inc.error.as_deref(), Some("Cancelled"));
+        assert_eq!(inc.pct, 0);
+    }
+    wait_for_incoming_cleared(&core).await;
+    assert!(core.state.read().unwrap().active_incoming.is_none());
+
+    // Batch cancel followed by stale UploadProgress + UploadError
+    core.handle_receiver_event(sample_batch_announce("batch-race", &["br-1", "br-2"])).await;
+    core.cancel_incoming_batch("batch-race", false);
+    let gen_batch = core.dismiss_gen_value();
+
+    core.handle_receiver_event(ReceiverEvent::UploadProgress {
+        transfer_id: "br-1".to_string(),
+        received_bytes: 200_000,
+        size_bytes: 1_048_576,
+        pct: 19,
+        batch_id: Some("batch-race".to_string()),
+    })
+    .await;
+    core.handle_receiver_event(ReceiverEvent::UploadError {
+        transfer_id: "br-1".to_string(),
+        error: "broken pipe".to_string(),
+        batch_id: Some("batch-race".to_string()),
+    })
+    .await;
+
+    assert_eq!(
+        core.dismiss_gen_value(),
+        gen_batch,
+        "late UploadError after batch cancel must NOT bump dismiss_gen"
+    );
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.incoming_closing);
+        let b = g.active_incoming_batch.as_ref().unwrap();
+        assert_eq!(b.status, "cancelled");
+        assert_eq!(b.failed_count, 0);
+        assert_eq!(b.items[0].status, BatchItemStatus::Cancelled);
+    }
+    wait_for_incoming_cleared(&core).await;
+    assert!(core.state.read().unwrap().active_incoming_batch.is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn new_upload_or_batch_during_swallow_cancels_stale_560ms_timer() {
+    use crate::core::VelaCore;
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("cancel-new-arrives");
+    let (core, _rx) = VelaCore::initialize_from_config(make_test_config(&dir));
+
+    // Cancel tx-old -> 150ms later tx-fresh arrives -> wait past old 560ms deadline
+    core.handle_receiver_event(sample_upload_start("tx-old", "old.bin")).await;
+    core.cancel_incoming_single("tx-old", false);
+    let gen_old = core.dismiss_gen_value();
+    assert!(core.state.read().unwrap().incoming_closing);
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    core.handle_receiver_event(sample_upload_start("tx-fresh", "fresh.bin")).await;
+    assert!(core.dismiss_gen_value() > gen_old);
+    assert!(!core.state.read().unwrap().incoming_closing);
+
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    {
+        let g = core.state.read().unwrap();
+        assert!(!g.incoming_closing);
+        assert_eq!(g.overlay_mode, OverlayMode::Capsule);
+        let inc = g.active_incoming.as_ref().expect("stale 560ms timer must NOT wipe tx-fresh");
+        assert_eq!(inc.transfer_id, "tx-fresh");
+        assert_eq!(inc.status, "receiving");
+    }
+
+    // Cancel tx-fresh -> 150ms later batch-fresh arrives -> wait past old 560ms deadline
+    core.cancel_incoming_single("tx-fresh", false);
+    let gen_fresh = core.dismiss_gen_value();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    core.handle_receiver_event(sample_batch_announce("batch-fresh", &["bf-1"])).await;
+    assert!(core.dismiss_gen_value() > gen_fresh);
+
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    {
+        let g = core.state.read().unwrap();
+        assert!(!g.incoming_closing);
+        assert!(g.active_incoming.is_none());
+        let b = g
+            .active_incoming_batch
+            .as_ref()
+            .expect("stale 560ms timer must NOT wipe batch-fresh");
+        assert_eq!(b.batch_id, "batch-fresh");
+        assert_eq!(b.status, "receiving");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

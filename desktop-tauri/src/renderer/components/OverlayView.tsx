@@ -977,6 +977,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const outPointerStart = useRef<{ x: number; y: number } | null>(null);
   const outBatchPointerStart = useRef<{ x: number; y: number } | null>(null);
   const prevClosingRef = useRef(false);
+  const swallowGenieIdRef = useRef<number | null>(null);
 
   const capsuleRef = useRef<HTMLDivElement | null>(null);
   const batchDeckRef = useRef<HTMLDivElement | null>(null);
@@ -1066,7 +1067,12 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           state.activeIncoming &&
           state.activeIncoming.status === 'receiving'))
   );
-  const isMinimized = Boolean(isIncomingReceiving && (incomingMinimized || state.demoMinimized));
+  const isMinimized = Boolean(
+    isIncomingReceiving &&
+      !state.incomingClosing &&
+      swallowPhase === 'idle' &&
+      (incomingMinimized || state.demoMinimized)
+  );
 
   const activeOutgoingKey =
     state.activeOutgoingBatch?.batchId || state.activeOutgoing?.transferId || null;
@@ -1086,10 +1092,10 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     if (ingestStage === 'impact') return 0.98;
     if (ingestStage === 'approaching') return 0.56;
     if (ingestStage === 'exhale') return 0.24;
-    if (isMinimized && state.overlayMode !== 'portal') return 0;
     if (swallowPhase === 'swallowing' || outSwallowPhase === 'beat2-swallow') return 0.95;
     if (swallowPhase === 'collapsing' || outSwallowPhase === 'beat3-collapse') return 0.14;
     if (outSwallowPhase === 'beat1-portal') return 0.36;
+    if (isMinimized && state.overlayMode !== 'portal') return 0;
     if (incPhase === 'genie-in') return 0.88;
     if (incPhase === 'portal-open') return 0.34;
     if (incDrag.active && incDrag.axis === 'y' && incDrag.y < 0) {
@@ -1458,6 +1464,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     const closing = Boolean(state.incomingClosing);
     if (closing && !prevClosingRef.current) {
       prevClosingRef.current = true;
+      setIncomingMinimized(false);
       clearReceiveBeatTimers();
       clearSwallowTimers();
       const latest = stateRef.current;
@@ -1483,6 +1490,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       const cardH = hasRect ? rect!.height : heightPx;
 
       const genieId = ++genieSeqRef.current;
+      swallowGenieIdRef.current = genieId;
       setSwallowPhase('swallowing');
       setGenieCard({
         id: genieId,
@@ -1506,6 +1514,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       }, INCOMING_COLLAPSE_START_MS);
 
       const tDone = window.setTimeout(() => {
+        if (swallowGenieIdRef.current === genieId) swallowGenieIdRef.current = null;
         setGenieCard((cur) => (cur && cur.id === genieId ? null : cur));
       }, INCOMING_CLOSE_MS + 40);
 
@@ -1514,6 +1523,11 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       prevClosingRef.current = false;
       clearSwallowTimers();
       setSwallowPhase('idle');
+      const staleId = swallowGenieIdRef.current;
+      swallowGenieIdRef.current = null;
+      if (staleId !== null) {
+        setGenieCard((cur) => (cur && cur.id === staleId ? null : cur));
+      }
     }
   }, [state.incomingClosing, clearReceiveBeatTimers, clearSwallowTimers]);
 
@@ -2302,18 +2316,19 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const shaderMode =
     state.overlayMode === 'portal'
       ? 'portal'
-      : isMinimized || swallowPhase === 'collapsing' || outSwallowPhase === 'beat3-collapse'
-        ? 'idle'
-        : swallowPhase === 'swallowing' ||
-            outSwallowPhase === 'beat1-portal' ||
-            outSwallowPhase === 'beat2-swallow' ||
-            keepSmallOutgoingPortalOpen ||
-            state.overlayMode === 'capsule' ||
-            incomingPair ||
-            incomingGuest ||
-            incomingBatch
-          ? 'capsule'
-          : 'idle';
+      : swallowPhase === 'swallowing' ||
+          outSwallowPhase === 'beat1-portal' ||
+          outSwallowPhase === 'beat2-swallow'
+        ? 'capsule'
+        : isMinimized || swallowPhase === 'collapsing' || outSwallowPhase === 'beat3-collapse'
+          ? 'idle'
+          : keepSmallOutgoingPortalOpen ||
+              state.overlayMode === 'capsule' ||
+              incomingPair ||
+              incomingGuest ||
+              incomingBatch
+            ? 'capsule'
+            : 'idle';
 
   // Idle GPU release: omit WebGL2 canvas completely when overlay is idle & settled,
   // mount synchronously on first active frame, and keep alive 1400ms for smooth collapse exhale.

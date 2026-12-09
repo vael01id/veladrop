@@ -53,7 +53,11 @@ where
 {
     #[cfg(feature = "tauri-ui")]
     {
-        tauri::async_runtime::spawn(fut);
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn(fut);
+        } else {
+            tauri::async_runtime::spawn(fut);
+        }
     }
     #[cfg(not(feature = "tauri-ui"))]
     {
@@ -139,7 +143,12 @@ pub struct VelaCore {
 
 impl VelaCore {
     pub fn initialize() -> (Arc<Self>, mpsc::UnboundedReceiver<ReceiverEvent>) {
-        let config = load_config();
+        Self::initialize_from_config(load_config())
+    }
+
+    pub(crate) fn initialize_from_config(
+        config: DesktopConfig,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ReceiverEvent>) {
         let tls_identity = ensure_tls_identity(
             &config.tls_cert_path,
             &config.tls_key_path,
@@ -2055,8 +2064,14 @@ impl VelaCore {
             let snap = state.read().unwrap().build_snapshot();
             emit_state_slot(&app_slot, &snap);
             tokio::time::sleep(Duration::from_millis(560)).await;
+            if dismiss_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
             let hide = {
                 let mut g = state.write().unwrap();
+                if dismiss_gen.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
                 if g.active_incoming_batch
                     .as_ref()
                     .map(|b| b.batch_id == tid)
@@ -2090,85 +2105,120 @@ impl VelaCore {
         });
     }
 
-    pub fn begin_incoming_close(&self, target_id: Option<&str>) {
-        let active_single_receiving = {
-            let g = self.state.read().unwrap();
-            if g.active_incoming_batch.is_none() {
-                g.active_incoming
-                    .as_ref()
-                    .filter(|i| i.status == "receiving")
-                    .map(|i| i.transfer_id.clone())
-            } else {
-                None
-            }
-        };
-        if let Some(tid) = active_single_receiving {
-            if target_id.map(|t| t == tid).unwrap_or(true) {
-                let _ = self.cancel_incoming_single(&tid, true);
-                return;
-            }
-        }
-        self.dismiss_gen.fetch_add(1, Ordering::SeqCst);
-        let active_id = {
+    #[cfg(test)]
+    pub(crate) fn dismiss_gen_value(&self) -> u64 {
+        self.dismiss_gen.load(Ordering::SeqCst)
+    }
+
+    fn start_incoming_swallow_close(&self, target_id: Option<&str>) {
+        let Some((aid, my_gen)) = ({
             let mut g = self.state.write().unwrap();
             let id = g
                 .active_incoming_batch
                 .as_ref()
                 .map(|b| b.batch_id.clone())
                 .or_else(|| g.active_incoming.as_ref().map(|i| i.transfer_id.clone()));
-            if let Some(ref aid) = id {
-                if target_id.map(|t| t != aid).unwrap_or(false) {
+            match id {
+                Some(aid) => {
+                    if target_id.map(|t| t != aid).unwrap_or(false) || g.incoming_closing {
+                        None
+                    } else {
+                        let gen = self.dismiss_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                        g.incoming_closing = true;
+                        g.cursor_over_card = false;
+                        Some((aid, gen))
+                    }
+                }
+                None => None,
+            }
+        }) else {
+            return;
+        };
+
+        self.broadcast_state();
+        let state = self.state.clone();
+        #[cfg(feature = "tauri-ui")]
+        let app_slot = self.app_handle.clone();
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        let app_slot = self.ui_bridge.clone();
+        let dismiss_gen = self.dismiss_gen.clone();
+        let idle_gen = self.idle_trim_gen.clone();
+        let idle_armed = self.idle_teardown_armed.clone();
+        spawn_bg(async move {
+            tokio::time::sleep(Duration::from_millis(560)).await;
+            if dismiss_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let hide = {
+                let mut g = state.write().unwrap();
+                if dismiss_gen.load(Ordering::SeqCst) != my_gen {
                     return;
                 }
-                g.incoming_closing = true;
-                g.cursor_over_card = false;
-            }
-            id
-        };
-        if let Some(aid) = active_id {
-            self.broadcast_state();
-            let state = self.state.clone();
-            #[cfg(feature = "tauri-ui")]
-            let app_slot = self.app_handle.clone();
-            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
-            let app_slot = self.ui_bridge.clone();
-            let idle_gen = self.idle_trim_gen.clone();
-            let idle_armed = self.idle_teardown_armed.clone();
-            spawn_bg(async move {
-                tokio::time::sleep(Duration::from_millis(560)).await;
-                let hide = {
-                    let mut g = state.write().unwrap();
-                    if g.active_incoming_batch
-                        .as_ref()
-                        .map(|b| b.batch_id == aid)
-                        .unwrap_or(false)
-                    {
-                        g.active_incoming_batch = None;
-                    }
-                    if g.active_incoming
-                        .as_ref()
-                        .map(|i| i.transfer_id == aid)
-                        .unwrap_or(false)
-                    {
-                        g.active_incoming = None;
-                    }
-                    g.incoming_closing = false;
-                    if g.overlay_mode == OverlayMode::Capsule
-                        && g.active_incoming.is_none()
-                        && g.active_incoming_batch.is_none()
-                    {
-                        g.overlay_mode = OverlayMode::Idle;
-                    }
-                    !g.has_visible_overlay_content()
-                };
-                let snap = state.read().unwrap().build_snapshot();
-                emit_state_slot(&app_slot, &snap);
-                if hide {
-                    hide_overlay_slot(&app_slot);
-                    schedule_idle_teardown(idle_gen, idle_armed, state, app_slot);
+                if g.active_incoming_batch
+                    .as_ref()
+                    .map(|b| b.batch_id == aid)
+                    .unwrap_or(false)
+                {
+                    g.active_incoming_batch = None;
                 }
-            });
+                if g.active_incoming
+                    .as_ref()
+                    .map(|i| i.transfer_id == aid)
+                    .unwrap_or(false)
+                {
+                    g.active_incoming = None;
+                }
+                g.incoming_closing = false;
+                g.cursor_over_card = false;
+                if g.overlay_mode == OverlayMode::Capsule
+                    && g.active_incoming.is_none()
+                    && g.active_incoming_batch.is_none()
+                {
+                    g.overlay_mode = OverlayMode::Idle;
+                }
+                !g.has_visible_overlay_content()
+            };
+            let snap = state.read().unwrap().build_snapshot();
+            emit_state_slot(&app_slot, &snap);
+            if hide {
+                hide_overlay_slot(&app_slot);
+                schedule_idle_teardown(idle_gen, idle_armed, state, app_slot);
+            }
+        });
+    }
+
+    pub fn begin_incoming_close(&self, target_id: Option<&str>) {
+        let receiving_target = {
+            let g = self.state.read().unwrap();
+            if let Some(ref b) = g.active_incoming_batch {
+                if b.status == "receiving"
+                    && target_id.map(|t| t == b.batch_id).unwrap_or(true)
+                {
+                    Some((true, b.batch_id.clone()))
+                } else {
+                    None
+                }
+            } else if let Some(ref inc) = g.active_incoming {
+                if inc.status == "receiving"
+                    && target_id.map(|t| t == inc.transfer_id).unwrap_or(true)
+                {
+                    Some((false, inc.transfer_id.clone()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((is_batch, id)) = receiving_target {
+            if is_batch {
+                let _ = self.cancel_incoming_batch(&id, true);
+            } else {
+                let _ = self.cancel_incoming_single(&id, true);
+            }
+            return;
         }
+        self.start_incoming_swallow_close(target_id);
     }
 
     pub fn dismiss_capsule(&self, target_id: Option<&str>) {
@@ -2268,14 +2318,19 @@ impl VelaCore {
             let mut g = self.state.write().unwrap();
             if let Some(ref mut b) = g.active_incoming_batch {
                 if b.batch_id == batch_id {
+                    let already_cancelled = b.status == "cancelled";
                     b.status = "cancelled".to_string();
-                    b.completed_at = Some(now_ms());
+                    b.completed_at.get_or_insert_with(now_ms);
                     for it in &mut b.items {
                         if matches!(it.status, BatchItemStatus::Queued | BatchItemStatus::Receiving) {
                             it.status = BatchItemStatus::Cancelled;
                         }
                     }
-                    Some(b.from_id.clone())
+                    if already_cancelled {
+                        None
+                    } else {
+                        Some(b.from_id.clone())
+                    }
                 } else {
                     None
                 }
@@ -2300,8 +2355,7 @@ impl VelaCore {
                 }
             }
         }
-        self.schedule_incoming_auto_dismiss();
-        self.broadcast_state();
+        self.start_incoming_swallow_close(Some(batch_id));
         OkResult { ok: true, error: None }
     }
 
@@ -2311,11 +2365,16 @@ impl VelaCore {
             let mut g = self.state.write().unwrap();
             if let Some(ref mut inc) = g.active_incoming {
                 if inc.transfer_id == transfer_id {
+                    let already_cancelled = inc.error.as_deref() == Some("Cancelled");
                     let pid = inc.from_id.clone();
                     inc.status = "error".to_string();
                     inc.error = Some("Cancelled".to_string());
-                    inc.completed_at = Some(now_ms());
-                    Some(pid)
+                    inc.completed_at.get_or_insert_with(now_ms);
+                    if already_cancelled {
+                        None
+                    } else {
+                        Some(pid)
+                    }
                 } else {
                     None
                 }
@@ -2340,7 +2399,7 @@ impl VelaCore {
                 }
             }
         }
-        self.dismiss_capsule(Some(transfer_id));
+        self.start_incoming_swallow_close(Some(transfer_id));
         OkResult { ok: true, error: None }
     }
 
@@ -3233,7 +3292,7 @@ impl VelaCore {
 
     // ==================== RECEIVER EVENT HANDLER ====================
 
-    async fn handle_receiver_event(&self, ev: ReceiverEvent) {
+    pub(crate) async fn handle_receiver_event(&self, ev: ReceiverEvent) {
         match ev {
             ReceiverEvent::UploadStart {
                 transfer_id,
@@ -3246,6 +3305,13 @@ impl VelaCore {
                 via,
                 batch,
             } => {
+                if self.receiver.is_transfer_aborted(&transfer_id)
+                    || self
+                        .receiver
+                        .is_batch_cancelled(batch.as_ref().map(|bm| bm.batch_id.as_str()))
+                {
+                    return;
+                }
                 let sender_name = from_name.unwrap_or_else(|| {
                     self.state
                         .read()
@@ -3257,6 +3323,7 @@ impl VelaCore {
                 });
                 {
                     let mut g = self.state.write().unwrap();
+                    self.dismiss_gen.fetch_add(1, Ordering::SeqCst);
                     g.incoming_closing = false;
                     g.overlay_mode = OverlayMode::Capsule;
                     if let Some(ref bm) = batch {
@@ -3269,6 +3336,7 @@ impl VelaCore {
                             }
                         }
                     } else {
+                        g.active_incoming_batch = None;
                         g.active_incoming = Some(IncomingCapsuleState {
                             transfer_id,
                             from_id,
@@ -3302,15 +3370,24 @@ impl VelaCore {
                 pct,
                 batch_id,
             } => {
+                if self.receiver.is_transfer_aborted(&transfer_id)
+                    || self.receiver.is_batch_cancelled(batch_id.as_deref())
                 {
+                    return;
+                }
+                let updated = {
                     let mut g = self.state.write().unwrap();
-                    if let Some(ref bid) = batch_id {
+                    if g.incoming_closing {
+                        false
+                    } else if let Some(ref bid) = batch_id {
                         if let Some(ref mut b) = g.active_incoming_batch {
-                            if &b.batch_id == bid {
+                            if &b.batch_id == bid && b.status != "cancelled" {
                                 if let Some(it) = b.items.iter_mut().find(|i| i.transfer_id == transfer_id) {
-                                    it.received_bytes = received_bytes;
-                                    it.pct = pct;
-                                    it.status = BatchItemStatus::Receiving;
+                                    if !matches!(it.status, BatchItemStatus::Cancelled | BatchItemStatus::Skipped) {
+                                        it.received_bytes = received_bytes;
+                                        it.pct = pct;
+                                        it.status = BatchItemStatus::Receiving;
+                                    }
                                 }
                                 let sum: u64 = b.items.iter().map(|i| i.received_bytes).sum();
                                 b.received_bytes = sum;
@@ -3319,17 +3396,29 @@ impl VelaCore {
                                 }
                                 let elapsed_s = (now_ms().saturating_sub(b.started_at) as f64 / 1000.0).max(0.05);
                                 b.speed_mbps = (((sum as f64 / (1024.0 * 1024.0)) / elapsed_s) * 10.0).round() / 10.0;
+                                true
+                            } else {
+                                false
                             }
+                        } else {
+                            false
                         }
                     } else if let Some(ref mut inc) = g.active_incoming {
-                        if inc.transfer_id == transfer_id {
+                        if inc.transfer_id == transfer_id && inc.error.as_deref() != Some("Cancelled") {
                             inc.received_bytes = received_bytes;
                             inc.size_bytes = size_bytes;
                             inc.pct = pct;
+                            true
+                        } else {
+                            false
                         }
+                    } else {
+                        false
                     }
+                };
+                if updated {
+                    self.broadcast_state();
                 }
-                self.broadcast_state();
             }
             ReceiverEvent::UploadComplete {
                 transfer_id,
@@ -3471,28 +3560,53 @@ impl VelaCore {
                 error,
                 batch_id,
             } => {
+                if self.receiver.is_transfer_aborted(&transfer_id)
+                    || self.receiver.is_batch_cancelled(batch_id.as_deref())
                 {
+                    return;
+                }
+                let updated = {
                     let mut g = self.state.write().unwrap();
-                    if let Some(ref bid) = batch_id {
+                    if g.incoming_closing {
+                        false
+                    } else if let Some(ref bid) = batch_id {
                         if let Some(ref mut b) = g.active_incoming_batch {
-                            if &b.batch_id == bid {
+                            if &b.batch_id == bid && b.status != "cancelled" {
                                 if let Some(it) = b.items.iter_mut().find(|i| i.transfer_id == transfer_id) {
-                                    it.status = BatchItemStatus::Error;
-                                    it.error = Some(error);
+                                    if !matches!(it.status, BatchItemStatus::Cancelled | BatchItemStatus::Skipped) {
+                                        it.status = BatchItemStatus::Error;
+                                        it.error = Some(error);
+                                        b.failed_count += 1;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
                                 }
-                                b.failed_count += 1;
+                            } else {
+                                false
                             }
+                        } else {
+                            false
                         }
                     } else if let Some(ref mut inc) = g.active_incoming {
-                        if inc.transfer_id == transfer_id {
+                        if inc.transfer_id == transfer_id && inc.error.as_deref() != Some("Cancelled") {
                             inc.status = "error".to_string();
                             inc.error = Some(error);
                             inc.completed_at = Some(now_ms());
+                            true
+                        } else {
+                            false
                         }
+                    } else {
+                        false
                     }
+                };
+                if updated {
+                    self.schedule_incoming_auto_dismiss();
+                    self.broadcast_state();
                 }
-                self.schedule_incoming_auto_dismiss();
-                self.broadcast_state();
             }
             ReceiverEvent::BatchAnnounce { payload, via } => {
                 let items: Vec<IncomingBatchItemState> = payload
@@ -3516,6 +3630,7 @@ impl VelaCore {
                     .collect();
                 {
                     let mut g = self.state.write().unwrap();
+                    self.dismiss_gen.fetch_add(1, Ordering::SeqCst);
                     g.overlay_mode = OverlayMode::Capsule;
                     g.incoming_closing = false;
                     g.active_incoming = None;
@@ -3546,14 +3661,40 @@ impl VelaCore {
             ReceiverEvent::BatchCancel(payload) => {
                 let handled_out = self.sender.handle_remote_batch_cancel(&payload);
                 if !handled_out {
-                    if payload.scope.as_deref() == Some("item") {
-                        if let (Some(bid), Some(tid)) = (&payload.batch_id, &payload.transfer_id) {
-                            let _ = self.skip_incoming_batch_item(bid, tid, false);
+                    let bid = payload
+                        .batch_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let tid = payload
+                        .transfer_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if payload.scope.as_deref() == Some("item") && bid.is_some() && tid.is_some() {
+                        let _ = self.skip_incoming_batch_item(bid.unwrap(), tid.unwrap(), false);
+                    } else if let Some(b) = bid {
+                        let matches_single_not_batch = {
+                            let g = self.state.read().unwrap();
+                            let batch_matches = g
+                                .active_incoming_batch
+                                .as_ref()
+                                .map(|batch| batch.batch_id == b)
+                                .unwrap_or(false);
+                            let single_matches = g
+                                .active_incoming
+                                .as_ref()
+                                .map(|inc| inc.transfer_id == b)
+                                .unwrap_or(false);
+                            single_matches && !batch_matches
+                        };
+                        if matches_single_not_batch {
+                            let _ = self.cancel_incoming_single(b, false);
+                        } else {
+                            let _ = self.cancel_incoming_batch(b, false);
                         }
-                    } else if let Some(ref bid) = payload.batch_id {
-                        let _ = self.cancel_incoming_batch(bid, false);
-                    } else if let Some(ref tid) = payload.transfer_id {
-                        let _ = self.cancel_incoming_single(tid, false);
+                    } else if let Some(t) = tid {
+                        let _ = self.cancel_incoming_single(t, false);
                     }
                 }
             }

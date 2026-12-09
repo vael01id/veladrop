@@ -2286,4 +2286,80 @@ class ProtocolAndUtilsTest {
             legacyNestedDir.path,
         )
     }
+
+    @Test
+    fun cancelNoticePlanningSingleVsBatchAndFlagReset() {
+        // 1. Single-file cancel (activeBatchId == activeItemTransferId == tid) produces batchId="", scope="all", transferId=tid
+        //    Snapshot taken BEFORE activeCall.cancel() stays valid even if IO finally clears active fields immediately after!
+        var activeBatchId: String? = "tx-single-42"
+        var activeItemTransferId: String? = "tx-single-42"
+        val singleSpec = BeamTransferEngine.planCancelNotice(
+            requestedBatchId = null,
+            activeBatchId = activeBatchId,
+            activeItemTransferId = activeItemTransferId,
+        )
+        // Simulate IO coroutine finally clearing active fields right after snapshot
+        activeBatchId = null
+        activeItemTransferId = null
+        assertEquals(
+            BeamTransferEngine.Companion.CancelNoticeSpec(
+                batchId = "",
+                scope = "all",
+                transferId = "tx-single-42",
+                reason = "user_cancelled",
+            ),
+            singleSpec,
+        )
+
+        // Single-file cancel with explicit requestedBatchId == tid also produces single spec (scope="all")
+        assertEquals(
+            BeamTransferEngine.Companion.CancelNoticeSpec(
+                batchId = "",
+                scope = "all",
+                transferId = "tx-single-99",
+                reason = "user_cancelled",
+            ),
+            BeamTransferEngine.planCancelNotice(
+                requestedBatchId = "tx-single-99",
+                activeBatchId = "tx-single-99",
+                activeItemTransferId = "tx-single-99",
+            ),
+        )
+
+        // 2. Multi-file batch cancel (activeBatchId != activeItemTransferId) produces batchId=bid, scope="all", transferId=null
+        val batchSpec = BeamTransferEngine.planCancelNotice(
+            requestedBatchId = "batch-77",
+            activeBatchId = "batch-77",
+            activeItemTransferId = "batch-77-item-0",
+        )
+        assertEquals(
+            BeamTransferEngine.Companion.CancelNoticeSpec(
+                batchId = "batch-77",
+                scope = "all",
+                transferId = null,
+                reason = "user_cancelled",
+            ),
+            batchSpec,
+        )
+        assertEquals(
+            batchSpec,
+            BeamTransferEngine.planCancelNotice(
+                requestedBatchId = null,
+                activeBatchId = "batch-77",
+                activeItemTransferId = null,
+            ),
+        )
+
+        // Idle / no active ID returns null cleanly
+        assertNull(BeamTransferEngine.planCancelNotice(null, null, null))
+
+        // 3. Next transfer after cancel resets cancelRequested & itemSkipRequested cleanly
+        val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(true)
+        val skipFlag = java.util.concurrent.atomic.AtomicBoolean(true)
+        val remoteFlag = java.util.concurrent.atomic.AtomicBoolean(true)
+        BeamTransferEngine.resetCancelFlags(cancelFlag, skipFlag, remoteFlag)
+        assertFalse(cancelFlag.get())
+        assertFalse(skipFlag.get())
+        assertFalse(remoteFlag.get())
+    }
 }
