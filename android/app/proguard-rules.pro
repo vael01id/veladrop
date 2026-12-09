@@ -51,6 +51,14 @@
 -keep class com.veladrop.app.service.VelaNfcHceService { *; }
 -keep class com.veladrop.app.service.BootReceiver { *; }
 
+# Android Direct Share Shortcuts (ShortcutManagerCompat / Person)
+-keep class com.veladrop.app.data.DirectShareShortcutManager { *; }
+-keep class androidx.core.content.pm.ShortcutManagerCompat { *; }
+-keep class androidx.core.content.pm.ShortcutInfoCompat { *; }
+-keep class androidx.core.content.pm.ShortcutInfoCompat$** { *; }
+-keep class androidx.core.app.Person { *; }
+-keep class androidx.core.app.Person$** { *; }
+
 # Platform Wi-Fi Direct & NFC HCE callbacks
 -keep class android.net.wifi.p2p.** { *; }
 -dontwarn android.net.wifi.p2p.**

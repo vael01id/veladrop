@@ -81,6 +81,9 @@
                     android:host="pair"
                     android:scheme="vela" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Transparent Quick-Drag Sheet launched by Quick Settings Tile or Edge-Beam handle -->

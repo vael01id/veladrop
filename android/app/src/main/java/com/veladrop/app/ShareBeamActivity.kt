@@ -20,8 +20,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
+import androidx.core.content.pm.ShortcutManagerCompat
+import com.veladrop.app.data.DirectShareShortcutManager
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcProximityManager
@@ -56,6 +56,8 @@ class ShareBeamActivity : ComponentActivity() {
 
         val sharedUris = extractUris(intent)
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        val directShortcutId = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+        val explicitDirectTargetId = intent.getStringExtra(DirectShareShortcutManager.EXTRA_DIRECT_TARGET_ID)
 
         if (sharedUris.isEmpty() && sharedText == null) {
             finish()
@@ -80,9 +82,27 @@ class ShareBeamActivity : ComponentActivity() {
                 val allDevices by app.repository.devices.collectAsState()
                 val activeTargetId by app.repository.activeTargetId.collectAsState()
                 val peers = remember(allDevices, activeTargetId) {
-                    val sorted = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
-                    if (activeTargetId == null) sorted
-                    else sorted.sortedByDescending { it.deviceId == activeTargetId }
+                    val paired = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
+                    VelaRepository.sortQuickTargetDevices(paired, activeTargetId)
+                }
+                val directTarget = remember(peers, directShortcutId, explicitDirectTargetId) {
+                    DirectShareShortcutManager.resolveDirectTarget(
+                        shortcutId = directShortcutId,
+                        explicitTargetId = explicitDirectTargetId,
+                        peers = peers,
+                    )
+                }
+                var directAutoTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+                LaunchedEffect(directTarget?.deviceId, directTarget?.online) {
+                    if (directAutoTarget == null && directTarget != null && directTarget.online) {
+                        directAutoTarget = directTarget
+                        val msg = when {
+                            sharedUris.size > 1 -> "Sending ${sharedUris.size} files to ${directTarget.name}…"
+                            sharedUris.size == 1 -> "Sending to ${directTarget.name}…"
+                            else -> "Sending text to ${directTarget.name}…"
+                        }
+                        app.showToast(msg)
+                    }
                 }
 
                 var previewThumb by remember { mutableStateOf<Bitmap?>(null) }
@@ -110,7 +130,8 @@ class ShareBeamActivity : ComponentActivity() {
                             }
                         },
                         onDismiss = { finish() },
-                        nfcTriggeredTarget = nfcTriggeredTarget,
+                        initialSelectedTargetId = directTarget?.deviceId,
+                        nfcTriggeredTarget = nfcTriggeredTarget ?: directAutoTarget,
                     )
                 }
             }

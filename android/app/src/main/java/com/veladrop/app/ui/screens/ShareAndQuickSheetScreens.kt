@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.CircularProgressIndicator
@@ -152,6 +153,7 @@ fun SharePortalOverlayScreen(
     haptics: VelaHaptics,
     onSelectTarget: (DeviceRecord) -> Unit,
     onDismiss: () -> Unit,
+    initialSelectedTargetId: String? = null,
     nfcTriggeredTarget: DeviceRecord? = null,
 ) {
     val palette = HmosTheme.colors
@@ -160,9 +162,10 @@ fun SharePortalOverlayScreen(
     var rootSize by remember { mutableStateOf(IntSize(1080, 2400)) }
     val bubbleCenters = remember { mutableStateMapOf<String, Offset>() }
     var hoveredId by remember { mutableStateOf<String?>(null) }
-    var selectedTargetId by remember(devices) {
+    var selectedTargetId by remember(devices, initialSelectedTargetId) {
         mutableStateOf(
-            (devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull())?.deviceId,
+            initialSelectedTargetId?.takeIf { id -> devices.any { it.deviceId == id } }
+                ?: (devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull())?.deviceId,
         )
     }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
@@ -685,6 +688,7 @@ fun QuickBeamSheetOverlayScreen(
     onSelectFilter: (MediaFilterKind, String?) -> Unit = { _, _ -> },
     onLoadMore: () -> Unit = {},
     onPickAllFiles: (DeviceRecord?) -> Unit = {},
+    onPickFolder: (DeviceRecord?) -> Unit = {},
     onSendClipboard: (String, DeviceRecord) -> Unit = { _, _ -> },
     onBeamItem: (QuickBeamItem, DeviceRecord) -> Unit,
     onBeamItems: (List<QuickBeamItem>, DeviceRecord) -> Unit = { list, target ->
@@ -861,7 +865,7 @@ fun QuickBeamSheetOverlayScreen(
                 )
                 Spacer(Modifier.height(11.dp))
 
-                // Decluttered header: Vela mark + Quick Beam on left; optional Clear + Files + Close on right
+                // Decluttered header: Vela mark + Quick Beam on left; Clear (when selecting) or Folder + Files + Close on right
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -872,19 +876,20 @@ fun QuickBeamSheetOverlayScreen(
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_launcher_vela),
                             contentDescription = "Vela",
-                            modifier = Modifier.size(26.dp),
+                            modifier = Modifier.size(25.dp),
                         )
                         Text(
                             text = "Quick Beam",
                             color = palette.textPrimary,
-                            fontSize = 16.sp,
+                            fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -905,21 +910,24 @@ fun QuickBeamSheetOverlayScreen(
                                     selectedCache.clear()
                                 },
                             )
+                        } else {
+                            QuickHeaderActionPill(
+                                label = "Folder",
+                                icon = Icons.Rounded.FolderOpen,
+                                onClick = { onPickFolder(selectedTarget) },
+                            )
+                            QuickHeaderActionPill(
+                                label = "Files",
+                                icon = Icons.Rounded.AttachFile,
+                                onClick = { onPickAllFiles(selectedTarget) },
+                            )
                         }
-                        QuietGlassButton(
-                            text = "Files",
-                            icon = Icons.Rounded.AttachFile,
-                            iconTint = palette.textSecondary,
-                            height = 30.dp,
-                            horizontalPadding = 10.dp,
-                            onClick = { onPickAllFiles(selectedTarget) },
-                        )
                         Box(
                             modifier = Modifier
                                 .size(30.dp)
                                 .clip(CircleShape)
-                                .background(palette.quietGlass)
-                                .border(0.75.dp, palette.quietGlassBorder, CircleShape)
+                                .background(palette.pillSurface)
+                                .border(0.75.dp, Color(0x1CFFFFFF), CircleShape)
                                 .clickable(onClick = { smoothDismiss() }),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1255,5 +1263,41 @@ private fun QuickAlbumChip(
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun QuickHeaderActionPill(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val palette = HmosTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(shape)
+            .background(palette.pillSurface)
+            .border(0.8.dp, Color(0x1CFFFFFF), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = palette.textPrimary,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
