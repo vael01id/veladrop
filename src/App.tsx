@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react'
 import { Downloads } from './components/Downloads'
+import { Footer } from './components/Footer'
 import { Header } from './components/Header'
 import { Information } from './components/Information'
 import { Main } from './components/Main'
 import {
+  detectVisitorPlatform,
   FALLBACK_RELEASE,
   fetchLatestGitHubRelease,
   parseGitHubRelease,
   type ParsedRelease,
+  type PlatformId,
 } from './lib/githubRelease'
 
 function App() {
+  const [detectedPlatform] = useState<PlatformId>(() => detectVisitorPlatform())
   const [release, setRelease] = useState<ParsedRelease>(() =>
     parseGitHubRelease(FALLBACK_RELEASE, true),
   )
@@ -36,13 +40,18 @@ function App() {
   }, [])
 
   return (
-    <div className="min-h-screen bg-[#06080f] text-[#e8edf5] selection:bg-blue-500/30 selection:text-white">
-      <Header />
+    <div className="min-h-screen bg-[#0b0d12] text-[#f5f7fa] selection:bg-white/20 selection:text-white">
+      <Header version={release.version} />
       <main>
-        <Main version={release.version} />
+        <Main release={release} detectedPlatform={detectedPlatform} />
         <Information />
-        <Downloads release={release} isLoading={isLoadingRelease} />
+        <Downloads
+          release={release}
+          initialPlatform={detectedPlatform}
+          isLoading={isLoadingRelease}
+        />
       </main>
+      <Footer version={release.version} />
     </div>
   )
 }

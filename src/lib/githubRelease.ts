@@ -24,6 +24,7 @@ export interface DownloadOption {
   size: string
   fileName: string
   downloadUrl: string
+  recommended?: boolean
   downloadCount?: number
 }
 
@@ -37,14 +38,23 @@ export interface ParsedRelease {
   platforms: Record<PlatformId, DownloadOption[]>
 }
 
-const GITHUB_REPO = 'vael01id/veladrop'
+export const GITHUB_REPO = 'vael01id/veladrop'
+export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`
 const LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`
-const CACHE_KEY = 'veladrop:latest-release:v1'
+const CACHE_KEY = 'veladrop:latest-release:v2'
 const CACHE_TTL_MS = 15 * 60 * 1000
 
 interface CachedRelease {
   timestamp: number
   data: GitHubReleaseResponse
+}
+
+export function detectVisitorPlatform(): PlatformId {
+  if (typeof navigator === 'undefined') return 'windows'
+  const ua = navigator.userAgent.toLowerCase()
+  if (ua.includes('android')) return 'mobile'
+  if (ua.includes('linux') && !ua.includes('android')) return 'linux'
+  return 'windows'
 }
 
 export function formatBytes(bytes: number): string {
@@ -82,12 +92,13 @@ function classifyAsset(
       platform: 'windows',
       option: {
         id: asset.name,
-        title: isPortable ? 'Portable' : 'Windows Installer',
+        title: isPortable ? 'Windows Portable' : 'Windows Installer',
         format: '.exe',
         arch,
+        recommended: !isPortable,
         description: isPortable
-          ? 'Jalankan langsung tanpa perlu proses instalasi.'
-          : 'Rekomendasi untuk instalasi standar di Windows 10/11.',
+          ? 'Single standalone binary. Run anywhere without installing.'
+          : 'Recommended NSIS installer for Windows 10 & 11 with auto-start.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -101,10 +112,10 @@ function classifyAsset(
       platform: 'windows',
       option: {
         id: asset.name,
-        title: lower.endsWith('.msi') ? 'MSI Installer' : 'Portable Archive',
+        title: lower.endsWith('.msi') ? 'MSI Installer' : 'Windows Archive',
         format: lower.endsWith('.msi') ? '.msi' : '.zip',
         arch,
-        description: 'Paket instalasi Windows langsung dari rilis GitHub.',
+        description: 'Windows package directly from GitHub Releases.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -121,7 +132,9 @@ function classifyAsset(
         title: 'Android APK',
         format: '.apk',
         arch,
-        description: 'Unduh langsung dan pasang di perangkat Android Anda.',
+        recommended: true,
+        description:
+          'Signed release APK (v2 signature) for Android 13+ with Quick Beam Mini-Gallery, NFC HCE, and BLE.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -138,8 +151,9 @@ function classifyAsset(
         title: `AppImage (${arch})`,
         format: '.AppImage',
         arch,
+        recommended: arch === 'x64',
         description:
-          'Universal binary yang dapat dijalankan di hampir semua distro Linux.',
+          'Universal self-contained Linux binary for Wayland & X11 distros.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -156,8 +170,7 @@ function classifyAsset(
         title: `Debian / Ubuntu (${arch})`,
         format: '.deb',
         arch,
-        description:
-          'Paket instalasi untuk Ubuntu, Debian, Linux Mint, dan turunannya.',
+        description: 'Native package for Ubuntu, Debian, Pop!_OS, and Mint.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -174,7 +187,7 @@ function classifyAsset(
         title: `Fedora / RHEL (${arch})`,
         format: '.rpm',
         arch,
-        description: 'Paket instalasi untuk Fedora, RHEL, dan openSUSE.',
+        description: 'Native RPM package for Fedora, Nobara, and openSUSE.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -191,7 +204,7 @@ function classifyAsset(
         title: `Arch Linux (${arch})`,
         format: '.pkg.tar.zst',
         arch,
-        description: 'Paket instalasi native untuk Arch Linux dan turunannya.',
+        description: 'Native pacman package for Arch, CachyOS, and EndeavourOS.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -208,7 +221,7 @@ function classifyAsset(
         title: `Linux Tarball (${arch})`,
         format: '.tar.gz',
         arch,
-        description: 'Arsip binary Linux siap pakai untuk instalasi manual.',
+        description: 'Portable archive for custom installs and scripts.',
         size,
         fileName: asset.name,
         downloadUrl: asset.browser_download_url,
@@ -221,14 +234,15 @@ function classifyAsset(
 }
 
 function sortLinuxOptions(options: DownloadOption[]): DownloadOption[] {
-  const formatOrder = ['.AppImage', '.deb', '.rpm', '.pkg.tar.zst', '.tar.gz']
-  return [...options].sort((a, b) => {
-    const formatDiff =
-      formatOrder.indexOf(a.format) - formatOrder.indexOf(b.format)
-    if (formatDiff !== 0) return formatDiff
-    if (a.arch === b.arch) return 0
-    return a.arch === 'x64' ? -1 : 1
-  })
+  const rank = (opt: DownloadOption): number => {
+    const archRank = opt.arch === 'x64' ? 0 : 1
+    if (opt.format === '.AppImage') return archRank
+    if (opt.format === '.deb') return 10 + archRank
+    if (opt.format === '.rpm') return 20 + archRank
+    if (opt.format === '.pkg.tar.zst') return 30 + archRank
+    return 40 + archRank
+  }
+  return [...options].sort((a, b) => rank(a) - rank(b))
 }
 
 export function parseGitHubRelease(
@@ -255,8 +269,8 @@ export function parseGitHubRelease(
   }
 
   platforms.windows.sort((a, b) => {
-    if (a.title === 'Windows Installer') return -1
-    if (b.title === 'Windows Installer') return 1
+    if (a.recommended && !b.recommended) return -1
+    if (!a.recommended && b.recommended) return 1
     return 0
   })
   platforms.linux = sortLinuxOptions(platforms.linux)
@@ -273,80 +287,80 @@ export function parseGitHubRelease(
 }
 
 export const FALLBACK_RELEASE: GitHubReleaseResponse = {
-  tag_name: 'v2.1.0',
-  name: 'Vela v2.1.0',
-  html_url: `https://github.com/${GITHUB_REPO}/releases/latest`,
-  published_at: '2026-12-09T06:56:00Z',
+  tag_name: 'v2.1.1',
+  name: 'Vela v2.1.1',
+  html_url: `${GITHUB_REPO_URL}/releases/latest`,
+  published_at: '2026-12-09T07:00:00Z',
   assets: [
     {
       name: 'SHA256SUMS.txt',
       size: 1252,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/SHA256SUMS.txt`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/SHA256SUMS.txt`,
     },
     {
-      name: 'Vela-Setup-2.1.0.exe',
-      size: 2712773,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/Vela-Setup-2.1.0.exe`,
+      name: 'Vela-Setup-2.1.1.exe',
+      size: 2715648,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-Setup-2.1.1.exe`,
     },
     {
-      name: 'Vela-Portable-2.1.0.exe',
-      size: 7765504,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/Vela-Portable-2.1.0.exe`,
+      name: 'Vela-Portable-2.1.1.exe',
+      size: 7770112,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-Portable-2.1.1.exe`,
     },
     {
-      name: 'Vela-2.1.0-linux-x86_64.AppImage',
+      name: 'Vela-2.1.1-linux-x86_64.AppImage',
       size: 3684856,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/Vela-2.1.0-linux-x86_64.AppImage`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-2.1.1-linux-x86_64.AppImage`,
     },
     {
-      name: 'Vela-2.1.0-linux-aarch64.AppImage',
+      name: 'Vela-2.1.1-linux-aarch64.AppImage',
       size: 3635720,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/Vela-2.1.0-linux-aarch64.AppImage`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-2.1.1-linux-aarch64.AppImage`,
     },
     {
-      name: 'veladrop_2.1.0_amd64.deb',
+      name: 'veladrop_2.1.1_amd64.deb',
       size: 2531368,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/veladrop_2.1.0_amd64.deb`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop_2.1.1_amd64.deb`,
     },
     {
-      name: 'veladrop_2.1.0_arm64.deb',
+      name: 'veladrop_2.1.1_arm64.deb',
       size: 2512772,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/veladrop_2.1.0_arm64.deb`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop_2.1.1_arm64.deb`,
     },
     {
-      name: 'veladrop-2.1.0-1.x86_64.rpm',
+      name: 'veladrop-2.1.1-1.x86_64.rpm',
       size: 2965378,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/veladrop-2.1.0-1.x86_64.rpm`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-2.1.1-1.x86_64.rpm`,
     },
     {
-      name: 'veladrop-2.1.0-1.aarch64.rpm',
+      name: 'veladrop-2.1.1-1.aarch64.rpm',
       size: 2929335,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/veladrop-2.1.0-1.aarch64.rpm`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-2.1.1-1.aarch64.rpm`,
     },
     {
-      name: 'veladrop-bin-2.1.0-1-x86_64.pkg.tar.zst',
+      name: 'veladrop-bin-2.1.1-1-x86_64.pkg.tar.zst',
       size: 3018117,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/veladrop-bin-2.1.0-1-x86_64.pkg.tar.zst`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-bin-2.1.1-1-x86_64.pkg.tar.zst`,
     },
     {
-      name: 'veladrop-bin-2.1.0-1-aarch64.pkg.tar.zst',
+      name: 'veladrop-bin-2.1.1-1-aarch64.pkg.tar.zst',
       size: 3094148,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/veladrop-bin-2.1.0-1-aarch64.pkg.tar.zst`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-bin-2.1.1-1-aarch64.pkg.tar.zst`,
     },
     {
-      name: 'veladrop-2.1.0-linux-x86_64.tar.gz',
+      name: 'veladrop-2.1.1-linux-x86_64.tar.gz',
       size: 2969299,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/veladrop-2.1.0-linux-x86_64.tar.gz`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-2.1.1-linux-x86_64.tar.gz`,
     },
     {
-      name: 'veladrop-2.1.0-linux-aarch64.tar.gz',
+      name: 'veladrop-2.1.1-linux-aarch64.tar.gz',
       size: 2924461,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/veladrop-2.1.0-linux-aarch64.tar.gz`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-2.1.1-linux-aarch64.tar.gz`,
     },
     {
-      name: 'Vela-2.1.0-android.apk',
+      name: 'Vela-2.1.1-android.apk',
       size: 3399293,
-      browser_download_url: `https://github.com/${GITHUB_REPO}/releases/latest/download/Vela-2.1.0-android.apk`,
+      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-2.1.1-android.apk`,
     },
   ],
 }
