@@ -42,7 +42,7 @@ export function Main({ screenshotSrc }: MainProps) {
 
   return (
     <section id="main" className="relative overflow-hidden bg-[#06080f]">
-      {/* Full-viewport hero with 4-stage starfield-to-ring condensation */}
+      {/* Full-viewport hero with large, softly blurred radiant "O" ring */}
       <div
         ref={heroRef}
         onMouseMove={handleMouseMove}
@@ -53,23 +53,23 @@ export function Main({ screenshotSrc }: MainProps) {
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
         >
-          {/* Ambient Outer Blue Corona Halo (blooms as sparkles condense) */}
+          {/* Ambient Outer Blue Corona Halo */}
           <motion.div
             initial={{ opacity: 0, scale: 0.85 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 1.1, delay: 1.8, ease: EASE_DAWN_SWEEP }}
-            className="animate-o-ring-breathe absolute h-[460px] w-[460px] rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.34)_0%,rgba(14,165,233,0.16)_46%,transparent_72%)] blur-3xl sm:h-[680px] sm:w-[680px] lg:h-[800px] lg:w-[800px]"
+            className="animate-o-ring-breathe absolute h-[620px] w-[620px] rounded-full bg-[radial-gradient(circle,rgba(37,99,235,0.34)_0%,rgba(14,165,233,0.16)_46%,transparent_72%)] blur-3xl sm:h-[880px] sm:w-[880px] lg:h-[1120px] lg:w-[1120px]"
           />
 
-          {/* Monumental Luminous Blue "O" Ring + Starfield-to-Ring Canvas */}
+          {/* Enlarged Living Blurred Blue "O" Ring + Starfield-to-Ring Canvas */}
           <motion.div
             style={{ x: ringX, y: ringY }}
-            className="relative flex h-[340px] w-[340px] items-center justify-center sm:h-[520px] sm:w-[520px] lg:h-[650px] lg:w-[650px]"
+            className="relative flex h-[520px] w-[520px] items-center justify-center sm:h-[760px] sm:w-[760px] lg:h-[980px] lg:w-[980px]"
           >
             {/* 650-particle bokeh starfield condensing onto exact ring circumference */}
             <SparkleRingCanvas />
 
-            {/* Multi-layered Bold Solidified SVG "O" Ring */}
+            {/* Multi-layered Soft Blurred Living Plasma SVG "O" Ring */}
             <svg
               viewBox="0 0 600 600"
               overflow="visible"
@@ -77,31 +77,31 @@ export function Main({ screenshotSrc }: MainProps) {
             >
               <defs>
                 <filter
-                  id="o-blur-wide"
-                  x="-40%"
-                  y="-40%"
-                  width="180%"
-                  height="180%"
+                  id="o-blur-ultra"
+                  x="-50%"
+                  y="-50%"
+                  width="200%"
+                  height="200%"
                 >
-                  <feGaussianBlur stdDeviation="24" />
+                  <feGaussianBlur stdDeviation="42" />
                 </filter>
                 <filter
-                  id="o-blur-mid"
-                  x="-30%"
-                  y="-30%"
-                  width="160%"
-                  height="160%"
+                  id="o-blur-wide"
+                  x="-50%"
+                  y="-50%"
+                  width="200%"
+                  height="200%"
+                >
+                  <feGaussianBlur stdDeviation="20" />
+                </filter>
+                <filter
+                  id="o-blur-soft"
+                  x="-50%"
+                  y="-50%"
+                  width="200%"
+                  height="200%"
                 >
                   <feGaussianBlur stdDeviation="9" />
-                </filter>
-                <filter
-                  id="o-blur-tight"
-                  x="-20%"
-                  y="-20%"
-                  width="140%"
-                  height="140%"
-                >
-                  <feGaussianBlur stdDeviation="2.5" />
                 </filter>
 
                 <linearGradient
@@ -137,10 +137,10 @@ export function Main({ screenshotSrc }: MainProps) {
                   x2="100%"
                   y2="100%"
                 >
-                  <stop offset="0%" stopColor="#ffffff" />
-                  <stop offset="32%" stopColor="#e0f2fe" />
-                  <stop offset="68%" stopColor="#bae6fd" />
-                  <stop offset="100%" stopColor="#ffffff" />
+                  <stop offset="0%" stopColor="#e0f2fe" />
+                  <stop offset="35%" stopColor="#60a5fa" />
+                  <stop offset="70%" stopColor="#38bdf8" />
+                  <stop offset="100%" stopColor="#bae6fd" />
                 </linearGradient>
 
                 <linearGradient
@@ -150,73 +150,96 @@ export function Main({ screenshotSrc }: MainProps) {
                   x2="100%"
                   y2="0%"
                 >
-                  <stop offset="0%" stopColor="#ffffff" stopOpacity="1" />
-                  <stop offset="40%" stopColor="#7dd3fc" stopOpacity="0.9" />
-                  <stop offset="75%" stopColor="#3b82f6" stopOpacity="0.35" />
+                  <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+                  <stop offset="40%" stopColor="#7dd3fc" stopOpacity="0.85" />
+                  <stop offset="75%" stopColor="#3b82f6" stopOpacity="0.3" />
                   <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
+                </linearGradient>
+
+                <linearGradient
+                  id="o-ring-counter"
+                  x1="0%"
+                  y1="0%"
+                  x2="100%"
+                  y2="0%"
+                >
+                  <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.85" />
+                  <stop offset="50%" stopColor="#2563eb" stopOpacity="0.5" />
+                  <stop offset="100%" stopColor="#2563eb" stopOpacity="0" />
                 </linearGradient>
               </defs>
 
-              {/* Layer 1: Wide Blue Volumetric Halo */}
-              <motion.circle
-                cx="300"
-                cy="300"
-                r="220"
-                fill="none"
-                stroke="url(#o-ring-corona)"
-                strokeWidth="52"
-                strokeLinecap="round"
-                filter="url(#o-blur-wide)"
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 0.78, scale: 1 }}
-                transition={{
-                  duration: 0.75,
-                  delay: 1.82,
-                  ease: EASE_DAWN_SWEEP,
-                }}
+              {/* Layer 1: Ultra-Diffused Outer Cobalt Aura */}
+              <g
+                className="animate-o-ring-breathe"
                 style={{ transformOrigin: '300px 300px' }}
-              />
+              >
+                <motion.circle
+                  cx="300"
+                  cy="300"
+                  r="220"
+                  fill="none"
+                  stroke="url(#o-ring-corona)"
+                  strokeWidth="84"
+                  strokeLinecap="round"
+                  filter="url(#o-blur-ultra)"
+                  initial={{ opacity: 0, scale: 0.96 }}
+                  animate={{ opacity: 0.72, scale: 1 }}
+                  transition={{
+                    duration: 0.8,
+                    delay: 1.82,
+                    ease: EASE_DAWN_SWEEP,
+                  }}
+                  style={{ transformOrigin: '300px 300px' }}
+                />
+              </g>
 
-              {/* Layer 2: Electric Blue Inner Glow */}
-              <motion.circle
-                cx="300"
-                cy="300"
-                r="220"
-                fill="none"
-                stroke="url(#o-ring-body)"
-                strokeWidth="28"
-                strokeLinecap="round"
-                filter="url(#o-blur-mid)"
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 0.92, scale: 1 }}
-                transition={{
-                  duration: 0.7,
-                  delay: 1.86,
-                  ease: EASE_DAWN_SWEEP,
-                }}
+              {/* Layer 2: Volumetric Electric-Blue Plasma Ring */}
+              <g
+                className="animate-o-ring-plasma"
                 style={{ transformOrigin: '300px 300px' }}
-              />
+              >
+                <motion.circle
+                  cx="300"
+                  cy="300"
+                  r="220"
+                  fill="none"
+                  stroke="url(#o-ring-body)"
+                  strokeWidth="36"
+                  strokeLinecap="round"
+                  filter="url(#o-blur-wide)"
+                  initial={{ opacity: 0, scale: 0.96 }}
+                  animate={{ opacity: 0.88, scale: 1 }}
+                  transition={{
+                    duration: 0.75,
+                    delay: 1.86,
+                    ease: EASE_DAWN_SWEEP,
+                  }}
+                  style={{ transformOrigin: '300px 300px' }}
+                />
+              </g>
 
-              {/* Layer 3: Crisp Bold Solid White-Ice "O" Core Ring */}
+              {/* Layer 3: Soft Luminous Ice-Blue Core Halo (blurred, not sharp) */}
               <motion.circle
                 cx="300"
                 cy="300"
                 r="220"
                 fill="none"
                 stroke="url(#o-ring-core)"
-                strokeWidth="15"
+                strokeWidth="12"
                 strokeLinecap="round"
+                filter="url(#o-blur-soft)"
                 initial={{ opacity: 0, scale: 0.97 }}
-                animate={{ opacity: 0.96, scale: 1 }}
+                animate={{ opacity: 0.85, scale: 1 }}
                 transition={{
-                  duration: 0.65,
+                  duration: 0.7,
                   delay: 1.92,
                   ease: EASE_DAWN_SWEEP,
                 }}
                 style={{ transformOrigin: '300px 300px' }}
               />
 
-              {/* Layer 4: Subtle Orbiting Dawn Sheen */}
+              {/* Layer 4: Clockwise Orbiting Bright Sky-White Light Wave */}
               <g
                 className="animate-o-ring-orbit"
                 style={{ transformOrigin: '300px 300px' }}
@@ -227,19 +250,40 @@ export function Main({ screenshotSrc }: MainProps) {
                   r="220"
                   fill="none"
                   stroke="url(#o-ring-flare)"
-                  strokeWidth="10"
+                  strokeWidth="20"
                   strokeLinecap="round"
-                  strokeDasharray="220 1200"
-                  filter="url(#o-blur-tight)"
+                  strokeDasharray="320 1100"
+                  filter="url(#o-blur-soft)"
                   initial={{ opacity: 0 }}
-                  animate={{ opacity: 0.85 }}
-                  transition={{ duration: 0.8, delay: 2.3 }}
+                  animate={{ opacity: 0.9 }}
+                  transition={{ duration: 0.85, delay: 2.15 }}
+                />
+              </g>
+
+              {/* Layer 5: Counter-Clockwise Orbiting Deep Cyan-Blue Wave */}
+              <g
+                className="animate-o-ring-orbit-reverse"
+                style={{ transformOrigin: '300px 300px' }}
+              >
+                <motion.circle
+                  cx="300"
+                  cy="300"
+                  r="220"
+                  fill="none"
+                  stroke="url(#o-ring-counter)"
+                  strokeWidth="28"
+                  strokeLinecap="round"
+                  strokeDasharray="420 1000"
+                  filter="url(#o-blur-wide)"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 0.82 }}
+                  transition={{ duration: 0.9, delay: 2.25 }}
                 />
               </g>
             </svg>
 
             {/* Dark Eclipse Inner Core for crisp text contrast */}
-            <div className="pointer-events-none absolute h-[62%] w-[62%] rounded-full bg-[radial-gradient(circle,rgba(6,8,15,0.92)_0%,rgba(6,8,15,0.65)_65%,transparent_100%)]" />
+            <div className="pointer-events-none absolute h-[68%] w-[68%] rounded-full bg-[radial-gradient(circle,rgba(6,8,15,0.92)_0%,rgba(6,8,15,0.65)_65%,transparent_100%)]" />
           </motion.div>
 
           {/* Cursor-following blue specular spotlight */}
@@ -256,7 +300,7 @@ export function Main({ screenshotSrc }: MainProps) {
         </div>
 
         {/* Centered Hero Typography & Single Crisp CTA */}
-        <div className="relative z-10 mx-auto max-w-3xl text-center">
+        <div className="relative z-10 mx-auto max-w-2xl text-center">
           <motion.h1
             initial={{ opacity: 0, y: 14, filter: 'blur(8px)' }}
             animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}

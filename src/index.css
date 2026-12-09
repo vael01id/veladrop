@@ -34,13 +34,33 @@ body {
 }
 
 .animate-o-ring-orbit {
-  animation: o-ring-orbit 16s linear infinite;
+  animation: o-ring-orbit 14s linear infinite;
+}
+
+.animate-o-ring-orbit-reverse {
+  animation: o-ring-orbit 23s linear infinite reverse;
 }
 
 @keyframes o-ring-breathe {
   0%,
   100% {
-    opacity: 0.78;
+    opacity: 0.72;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+}
+
+.animate-o-ring-breathe {
+  animation: o-ring-breathe 6.5s ease-in-out infinite;
+}
+
+@keyframes o-ring-plasma {
+  0%,
+  100% {
+    opacity: 0.82;
     transform: scale(0.985);
   }
   50% {
@@ -49,8 +69,8 @@ body {
   }
 }
 
-.animate-o-ring-breathe {
-  animation: o-ring-breathe 6s ease-in-out infinite;
+.animate-o-ring-plasma {
+  animation: o-ring-plasma 9s ease-in-out infinite;
 }
 
 .showcase-wallpaper {

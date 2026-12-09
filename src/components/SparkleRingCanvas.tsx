@@ -57,7 +57,6 @@ function createParticles(): BokehParticle[] {
   const particles: BokehParticle[] = []
 
   for (let i = 0; i < PARTICLE_COUNT; i += 1) {
-    // Weighted toward pure white & ice-white like the reference frames 5.6s-6.4s
     const colorRoll = Math.random()
     const spriteIndex =
       colorRoll < 0.48
@@ -84,16 +83,14 @@ function createParticles(): BokehParticle[] {
       ringAngle:
         (i / PARTICLE_COUNT) * Math.PI * 2 + (Math.random() - 0.5) * 0.25,
       swirlOffset: swirlDir * (0.18 + Math.random() * 0.37),
-      // Wide hollow-center donut cloud during 5.1s-5.6s
       cloudOffsetFactor: -0.06 + Math.pow(Math.random(), 1.35) * 0.38,
-      // Tight compressed sparkling ring band during 6.0s-6.4s
-      finalOffsetFactor: -0.048 + Math.random() * 0.103,
+      finalOffsetFactor: -0.075 + Math.random() * 0.16,
       baseSize,
       spriteIndex,
       delay: Math.random() * 0.18 + (isStrayOuter ? 0.18 + Math.random() * 0.17 : 0),
       isStrayOuter,
-      ambient: i < 48,
-      ambientSpeed: (i % 2 === 0 ? 1 : -1) * (0.06 + Math.random() * 0.12),
+      ambient: i < 140,
+      ambientSpeed: (i % 2 === 0 ? 1 : -1) * (0.08 + Math.random() * 0.16),
       twinklePhase: Math.random() * Math.PI * 2,
       twinkleSpeed: 2.2 + Math.random() * 3.4,
     })
@@ -150,19 +147,21 @@ export function SparkleRingCanvas() {
 
         const cx = cssWidth / 2
         const cy = cssHeight / 2
-        const ringRadius = cssWidth / 6
+        const ringRadius = (cssWidth * 2) / 9
 
         ctx.save()
         ctx.globalCompositeOperation = 'lighter'
 
-        // Subtle blue-white ring energy flash during solidification (1.85s -> 2.45s)
+        // Soft ethereal blue-white ring energy flash during solidification (1.82s -> 2.45s)
         if (!prefersReducedMotion && elapsed >= 1.82 && elapsed <= 2.45) {
           const flashT = (elapsed - 1.82) / (2.45 - 1.82)
           const flashBell = Math.sin(flashT * Math.PI)
           ctx.save()
-          ctx.globalAlpha = Math.pow(flashBell, 1.4) * 0.45
-          ctx.strokeStyle = '#bae6fd'
-          ctx.lineWidth = 6 + flashBell * 16
+          ctx.globalAlpha = Math.pow(flashBell, 1.4) * 0.34
+          ctx.strokeStyle = '#7dd3fc'
+          ctx.lineWidth = 14 + flashBell * 26
+          ctx.shadowColor = '#38bdf8'
+          ctx.shadowBlur = 32
           ctx.beginPath()
           ctx.arc(cx, cy, ringRadius, 0, Math.PI * 2)
           ctx.stroke()
@@ -175,7 +174,7 @@ export function SparkleRingCanvas() {
           if (t < 0) continue
 
           const twinkle =
-            0.62 + 0.38 * Math.sin(elapsed * p.twinkleSpeed + p.twinklePhase)
+            0.6 + 0.4 * Math.sin(elapsed * p.twinkleSpeed + p.twinklePhase)
 
           const startX = cx + p.startNX * cssWidth * 0.72
           const startY = cy + p.startNY * cssHeight * 0.72
@@ -196,13 +195,13 @@ export function SparkleRingCanvas() {
           let motionAngle = 0
 
           if (t < 0.45) {
-            // Stage 1: Deep-space bokeh starfield (frame 4.6s)
+            // Stage 1: Deep-space bokeh starfield
             const introT = easeOutQuart(t / 0.45)
             x = startX
             y = startY
             alpha = introT * twinkle * 0.9
           } else if (t < 1.25) {
-            // Stage 2: Hollow-center radial implosion into wide shimmering ring cloud (5.1s -> 5.6s)
+            // Stage 2: Hollow-center radial implosion into wide shimmering ring cloud
             const moveT = easeInOutCubic((t - 0.45) / 0.8)
             x = startX + (cloudX - startX) * moveT
             y = startY + (cloudY - startY) * moveT
@@ -211,7 +210,7 @@ export function SparkleRingCanvas() {
             stretch = 1 + speedBell * 1.4
             motionAngle = Math.atan2(cloudY - startY, cloudX - startX)
           } else if (t < 1.95) {
-            // Stage 3: Dense sparkling band compression (6.0s -> 6.4s)
+            // Stage 3: Dense sparkling band compression
             const compT = easeInOutCubic((t - 1.25) / 0.7)
             const angle = p.ringAngle + p.swirlOffset * (1 - compT)
             const r = cloudR + (finalR - cloudR) * compT
@@ -222,18 +221,17 @@ export function SparkleRingCanvas() {
             stretch = 1 + speedBell * 0.65
             motionAngle = angle
           } else {
-            // Stage 4: Solidification into bold luminous O ring (6.4s -> 6.8s)
+            // Stage 4: Living radiant stardust flowing continuously around the blurred ring
             const postT = t - 1.95
             if (p.ambient) {
               const settleT = Math.min(1, postT / 0.45)
               const orbitAngle = p.ringAngle + postT * p.ambientSpeed
-              const outerR =
-                finalR +
-                (ringRadius * 0.08 + Math.abs(p.finalOffsetFactor) * ringRadius) *
-                  settleT
-              x = cx + Math.cos(orbitAngle) * outerR
-              y = cy + Math.sin(orbitAngle) * outerR
-              alpha = (0.28 + 0.42 * twinkle) * (0.5 + 0.5 * settleT)
+              const wave =
+                Math.sin(orbitAngle * 3 + elapsed * 1.2) * ringRadius * 0.025
+              const livingR = finalR + wave * settleT
+              x = cx + Math.cos(orbitAngle) * livingR
+              y = cy + Math.sin(orbitAngle) * livingR
+              alpha = (0.32 + 0.48 * twinkle) * (0.55 + 0.45 * settleT)
             } else {
               const fadeT = Math.min(1, postT / 0.55)
               x = finalX
@@ -284,7 +282,7 @@ export function SparkleRingCanvas() {
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none absolute top-1/2 left-1/2 h-[220%] w-[220%] -translate-x-1/2 -translate-y-1/2 select-none"
+      className="pointer-events-none absolute top-1/2 left-1/2 h-[165%] w-[165%] -translate-x-1/2 -translate-y-1/2 select-none"
     />
   )
 }
