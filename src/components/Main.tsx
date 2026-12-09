@@ -7,12 +7,13 @@ import { SparkleRingCanvas } from './SparkleRingCanvas'
 
 interface MainProps {
   screenshotSrc?: string
+  version?: string
 }
 
 const EASE_OUT_EXPO = [0.16, 1, 0.3, 1] as const
 const EASE_DAWN_SWEEP = [0.22, 1, 0.36, 1] as const
 
-export function Main({ screenshotSrc }: MainProps) {
+export function Main({ screenshotSrc, version = 'v2.1.0' }: MainProps) {
   const heroRef = useRef<HTMLDivElement>(null)
 
   const rawX = useMotionValue(0)
@@ -127,7 +128,7 @@ export function Main({ screenshotSrc }: MainProps) {
             transition={{ duration: 0.5, delay: 2.4, ease: EASE_OUT_EXPO }}
             className="mt-4 font-mono text-[11px] text-[#76859e]"
           >
-            v1.0.0 &nbsp;•&nbsp; Windows, Linux &amp; Android
+            {version} &nbsp;•&nbsp; Windows, Linux &amp; Android
           </motion.p>
         </div>
       </div>

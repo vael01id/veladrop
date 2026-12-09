@@ -1,126 +1,46 @@
 import { useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
-import { Download, Monitor, Smartphone, Terminal } from 'lucide-react'
+import {
+  Download,
+  ExternalLink,
+  FileCheck2,
+  Monitor,
+  Smartphone,
+  Terminal,
+} from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
+import type { ParsedRelease, PlatformId } from '../lib/githubRelease'
 
-type PlatformId = 'windows' | 'linux' | 'mobile'
-
-interface DownloadOption {
-  title: string
-  format: string
-  arch: string
-  description: string
-  size: string
+interface DownloadsProps {
+  release: ParsedRelease
+  isLoading?: boolean
 }
 
-interface DownloadPlatform {
+interface PlatformTab {
   id: PlatformId
   label: string
   icon: LucideIcon
-  version: string
-  requirement: string
-  summary: string
-  options: DownloadOption[]
 }
 
-const DOWNLOAD_PLATFORMS: DownloadPlatform[] = [
-  {
-    id: 'windows',
-    label: 'Windows',
-    icon: Monitor,
-    version: 'v1.0.0',
-    requirement: 'Windows 10 / 11',
-    summary: 'Aplikasi desktop native dengan integrasi sistem Windows.',
-    options: [
-      {
-        title: 'Installer',
-        format: '.exe',
-        arch: 'x64',
-        description:
-          'Rekomendasi untuk instalasi standar dengan pembaruan otomatis.',
-        size: '~24 MB',
-      },
-      {
-        title: 'Portable',
-        format: '.zip',
-        arch: 'x64',
-        description: 'Jalankan langsung tanpa perlu proses instalasi.',
-        size: '~22 MB',
-      },
-      {
-        title: 'ARM64 Installer',
-        format: '.exe',
-        arch: 'ARM64',
-        description: 'Dioptimalkan untuk perangkat Windows berbasis ARM.',
-        size: '~23 MB',
-      },
-    ],
-  },
-  {
-    id: 'linux',
-    label: 'Linux',
-    icon: Terminal,
-    version: 'v1.0.0',
-    requirement: 'Distro Linux 64-bit',
-    summary: 'Tersedia dalam format AppImage maupun paket distro populer.',
-    options: [
-      {
-        title: 'AppImage',
-        format: '.AppImage',
-        arch: 'x64',
-        description:
-          'Universal binary yang dapat dijalankan di hampir semua distro.',
-        size: '~25 MB',
-      },
-      {
-        title: 'Debian / Ubuntu',
-        format: '.deb',
-        arch: 'x64',
-        description:
-          'Paket instalasi untuk Ubuntu, Debian, Linux Mint, dan turunannya.',
-        size: '~21 MB',
-      },
-      {
-        title: 'Fedora / RHEL',
-        format: '.rpm',
-        arch: 'x64',
-        description: 'Paket instalasi untuk Fedora, RHEL, dan openSUSE.',
-        size: '~21 MB',
-      },
-    ],
-  },
-  {
-    id: 'mobile',
-    label: 'Mobile',
-    icon: Smartphone,
-    version: 'v1.0.0',
-    requirement: 'Android 10+ & iOS 16+',
-    summary: 'Kirim dan terima file langsung dari genggaman Anda.',
-    options: [
-      {
-        title: 'Android APK',
-        format: '.apk',
-        arch: 'Universal',
-        description: 'Unduh langsung dan pasang di perangkat Android Anda.',
-        size: '~16 MB',
-      },
-    ],
-  },
+const PLATFORM_TABS: PlatformTab[] = [
+  { id: 'windows', label: 'Windows', icon: Monitor },
+  { id: 'linux', label: 'Linux', icon: Terminal },
+  { id: 'mobile', label: 'Mobile', icon: Smartphone },
 ]
 
-export function Downloads() {
+export function Downloads({ release, isLoading = false }: DownloadsProps) {
   const [selectedPlatform, setSelectedPlatform] =
     useState<PlatformId>('windows')
 
-  const activePlatform =
-    DOWNLOAD_PLATFORMS.find((platform) => platform.id === selectedPlatform) ??
-    DOWNLOAD_PLATFORMS[0]
+  const activeTab =
+    PLATFORM_TABS.find((tab) => tab.id === selectedPlatform) ?? PLATFORM_TABS[0]
+  const activeOptions = release.platforms[activeTab.id] ?? []
 
   const gridClass =
-    activePlatform.options.length === 1
+    activeOptions.length === 1
       ? 'mx-auto grid max-w-md grid-cols-1 gap-6'
-      : activePlatform.options.length === 2
-        ? 'grid grid-cols-1 gap-6 sm:grid-cols-2'
+      : activeOptions.length === 2
+        ? 'mx-auto grid max-w-3xl grid-cols-1 gap-6 sm:grid-cols-2'
         : 'grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3'
 
   return (
@@ -134,9 +54,40 @@ export function Downloads() {
             Downloads
           </h2>
           <p className="mt-2.5 text-sm text-[#94a3b8] sm:text-base">
-            Pilih platform terlebih dahulu untuk melihat paket unduhan yang
-            tersedia.
+            Rilis terbaru diambil otomatis langsung dari GitHub Releases.
           </p>
+
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs">
+            <a
+              href={release.releaseUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-blue-400/25 bg-blue-500/10 px-3 py-1 font-mono text-blue-300 transition-colors hover:border-blue-400/45 hover:text-white"
+            >
+              <span>{release.version}</span>
+              <span className="text-blue-400/60">•</span>
+              <span>
+                {isLoading
+                  ? 'Memeriksa GitHub...'
+                  : release.isFallback
+                    ? 'Latest Release'
+                    : 'GitHub Live'}
+              </span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+
+            {release.checksumUrl && (
+              <a
+                href={release.checksumUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 font-mono text-[#94a3b8] transition-colors hover:border-white/[0.18] hover:text-white"
+              >
+                <FileCheck2 className="h-3.5 w-3.5 text-blue-400" />
+                SHA256SUMS.txt
+              </a>
+            )}
+          </div>
         </div>
 
         <div className="mt-8 flex justify-center">
@@ -145,9 +96,9 @@ export function Downloads() {
             aria-label="Pilihan platform unduhan"
             className="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
           >
-            {DOWNLOAD_PLATFORMS.map((platform) => {
+            {PLATFORM_TABS.map((platform) => {
               const Icon = platform.icon
-              const isActive = platform.id === activePlatform.id
+              const isActive = platform.id === activeTab.id
               return (
                 <button
                   key={platform.id}
@@ -189,48 +140,59 @@ export function Downloads() {
         <div className="mt-10">
           <AnimatePresence mode="wait">
             <motion.div
-              key={activePlatform.id}
+              key={activeTab.id}
               role="tabpanel"
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
               transition={{ duration: 0.2, ease: 'easeOut' }}
             >
-              <div className={gridClass}>
-                {activePlatform.options.map((option) => (
-                  <div
-                    key={option.title}
-                    className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-blue-400/25"
-                  >
-                    <div>
-                      <div className="mb-4 flex items-center justify-between gap-2">
-                        <span className="rounded-full border border-white/[0.08] bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-medium text-[#e8edf5]">
-                          {option.format}
-                        </span>
-                        <span className="font-mono text-xs text-[#7d8ba1]">
-                          {option.arch} • {option.size}
-                        </span>
-                      </div>
-                      <h4 className="text-base font-semibold text-white">
-                        {option.title}
-                      </h4>
-                      <p className="mt-1.5 text-sm leading-relaxed text-[#94a3b8]">
-                        {option.description}
-                      </p>
-                    </div>
-
-                    <motion.button
-                      type="button"
-                      whileHover={{ scale: 1.02 }}
-                      whileTap={{ scale: 0.98 }}
-                      className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#e8edf5] px-4 py-2.5 text-sm font-semibold text-[#06080f] shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors hover:bg-white cursor-pointer"
+              {activeOptions.length === 0 ? (
+                <div className="mx-auto max-w-md rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 text-center text-sm text-[#94a3b8]">
+                  Belum ada aset untuk platform {activeTab.label} pada rilis{' '}
+                  {release.version}.
+                </div>
+              ) : (
+                <div className={gridClass}>
+                  {activeOptions.map((option) => (
+                    <div
+                      key={option.id}
+                      className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-blue-400/25"
                     >
-                      <Download className="h-4 w-4" />
-                      Download {option.title}
-                    </motion.button>
-                  </div>
-                ))}
-              </div>
+                      <div>
+                        <div className="mb-4 flex items-center justify-between gap-2">
+                          <span className="rounded-full border border-white/[0.08] bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-medium text-[#e8edf5]">
+                            {option.format}
+                          </span>
+                          <span className="font-mono text-xs text-[#7d8ba1]">
+                            {option.arch} • {option.size}
+                          </span>
+                        </div>
+                        <h4 className="text-base font-semibold text-white">
+                          {option.title}
+                        </h4>
+                        <p className="mt-1.5 text-sm leading-relaxed text-[#94a3b8]">
+                          {option.description}
+                        </p>
+                        <p className="mt-3 truncate font-mono text-[11px] text-[#6d7c94]">
+                          {option.fileName}
+                        </p>
+                      </div>
+
+                      <motion.a
+                        href={option.downloadUrl}
+                        download={option.fileName}
+                        whileHover={{ scale: 1.02 }}
+                        whileTap={{ scale: 0.98 }}
+                        className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#e8edf5] px-4 py-2.5 text-sm font-semibold text-[#06080f] shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors hover:bg-white cursor-pointer"
+                      >
+                        <Download className="h-4 w-4" />
+                        Download {option.title}
+                      </motion.a>
+                    </div>
+                  ))}
+                </div>
+              )}
             </motion.div>
           </AnimatePresence>
         </div>
