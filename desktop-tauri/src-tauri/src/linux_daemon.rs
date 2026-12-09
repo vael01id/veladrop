@@ -31,6 +31,8 @@ pub struct LinuxUiBridge {
     ui_tx: Mutex<Option<mpsc::UnboundedSender<DaemonToUi>>>,
     child: Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>,
     tray_handle: Mutex<Option<ksni::Handle<VelaDaemonTray>>>,
+    tray_update_dirty: Arc<AtomicBool>,
+    tray_update_running: Arc<AtomicBool>,
     rt: OnceLock<tokio::runtime::Handle>,
     pub quit_notify: Arc<Notify>,
 }
@@ -49,6 +51,8 @@ impl LinuxUiBridge {
             ui_tx: Mutex::new(None),
             child: Arc::new(tokio::sync::Mutex::new(None)),
             tray_handle: Mutex::new(None),
+            tray_update_dirty: Arc::new(AtomicBool::new(false)),
+            tray_update_running: Arc::new(AtomicBool::new(false)),
             rt: OnceLock::new(),
             quit_notify: Arc::new(Notify::new()),
         })
@@ -236,8 +240,47 @@ impl LinuxUiBridge {
         self.send_if_connected(DaemonToUi::State {
             snapshot: snap.clone(),
         });
-        if let Some(handle) = self.tray_handle.lock().unwrap().as_ref() {
-            handle.update(|_| {});
+        // Clone the ksni handle and drop tray_handle lock before updating so we never hold
+        // tray_handle across ksni's non-reentrant model Mutex or block the Tokio reactor thread.
+        let handle = self.tray_handle.lock().unwrap().clone();
+        if let Some(handle) = handle {
+            self.tray_update_dirty.store(true, Ordering::Release);
+            if self
+                .tray_update_running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let dirty = self.tray_update_dirty.clone();
+                let running = self.tray_update_running.clone();
+                let rt = self
+                    .rt
+                    .get()
+                    .cloned()
+                    .or_else(|| tokio::runtime::Handle::try_current().ok());
+                if let Some(rt) = rt {
+                    rt.spawn_blocking(move || loop {
+                        dirty.store(false, Ordering::Release);
+                        handle.update(|_| {});
+                        if !dirty.load(Ordering::Acquire) {
+                            running.store(false, Ordering::Release);
+                            if !dirty.swap(false, Ordering::AcqRel)
+                                || running
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::AcqRel,
+                                        Ordering::Acquire,
+                                    )
+                                    .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                } else {
+                    running.store(false, Ordering::Release);
+                }
+            }
         }
     }
 
@@ -320,11 +363,10 @@ impl LinuxUiBridge {
 
     pub fn spawn_tray(self: &Arc<Self>, core: Arc<VelaCore>) {
         let rt = tokio::runtime::Handle::current();
-        let _ = self.rt.set(rt.clone());
+        let _ = self.rt.set(rt);
         let tray = VelaDaemonTray {
             core,
             bridge: self.clone(),
-            rt,
             icon_argb: load_embedded_tray_icon(),
         };
         let service = ksni::TrayService::new(tray);
@@ -1148,7 +1190,6 @@ async fn dispatch_rpc(
 pub struct VelaDaemonTray {
     core: Arc<VelaCore>,
     bridge: Arc<LinuxUiBridge>,
-    rt: tokio::runtime::Handle,
     icon_argb: Vec<ksni::Icon>,
 }
 
@@ -1220,7 +1261,10 @@ impl Tray for VelaDaemonTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.core.toggle_popover();
+        let core = self.core.clone();
+        let _ = self.bridge.spawn_task(async move {
+            core.toggle_popover();
+        });
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -1257,7 +1301,10 @@ impl Tray for VelaDaemonTray {
             StandardItem {
                 label: "Open Top Portal".to_string(),
                 activate: Box::new(|this: &mut Self| {
-                    this.core.open_portal(false);
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        core.open_portal(false);
+                    });
                 }),
                 ..Default::default()
             }
@@ -1265,7 +1312,10 @@ impl Tray for VelaDaemonTray {
             StandardItem {
                 label: "Open Vela Panel".to_string(),
                 activate: Box::new(|this: &mut Self| {
-                    this.core.show_popover();
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        core.show_popover();
+                    });
                 }),
                 ..Default::default()
             }
@@ -1273,7 +1323,10 @@ impl Tray for VelaDaemonTray {
             StandardItem {
                 label: "Scan Nearby Devices".to_string(),
                 activate: Box::new(|this: &mut Self| {
-                    this.core.refresh_discovery();
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        core.refresh_discovery();
+                    });
                 }),
                 ..Default::default()
             }
@@ -1283,8 +1336,11 @@ impl Tray for VelaDaemonTray {
                 label: "Auto Clipboard Sync".to_string(),
                 checked: auto_clip,
                 activate: Box::new(|this: &mut Self| {
-                    let cur = this.core.state.read().unwrap().auto_clipboard_sync;
-                    this.core.set_auto_clipboard_sync(!cur);
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        let cur = core.state.read().unwrap().auto_clipboard_sync;
+                        core.set_auto_clipboard_sync(!cur);
+                    });
                 }),
                 ..Default::default()
             }
@@ -1293,8 +1349,11 @@ impl Tray for VelaDaemonTray {
                 label: "Auto-Open Saved Folder".to_string(),
                 checked: auto_open,
                 activate: Box::new(|this: &mut Self| {
-                    let cur = this.core.state.read().unwrap().auto_open_received;
-                    this.core.set_auto_open_received(!cur);
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        let cur = core.state.read().unwrap().auto_open_received;
+                        core.set_auto_open_received(!cur);
+                    });
                 }),
                 ..Default::default()
             }
@@ -1303,8 +1362,11 @@ impl Tray for VelaDaemonTray {
                 label: "Auto-Sort by Category".to_string(),
                 checked: sort_cat,
                 activate: Box::new(|this: &mut Self| {
-                    let cur = this.core.state.read().unwrap().sort_by_category;
-                    this.core.set_sort_by_category(!cur);
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        let cur = core.state.read().unwrap().sort_by_category;
+                        core.set_sort_by_category(!cur);
+                    });
                 }),
                 ..Default::default()
             }
@@ -1313,8 +1375,11 @@ impl Tray for VelaDaemonTray {
                 label: "BLE Proximity".to_string(),
                 checked: ble_en,
                 activate: Box::new(|this: &mut Self| {
-                    let cur = this.core.state.read().unwrap().ble_proximity_enabled;
-                    this.core.set_ble_proximity_enabled(!cur);
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        let cur = core.state.read().unwrap().ble_proximity_enabled;
+                        core.set_ble_proximity_enabled(!cur);
+                    });
                 }),
                 ..Default::default()
             }
@@ -1323,8 +1388,11 @@ impl Tray for VelaDaemonTray {
                 label: "Start on Login".to_string(),
                 checked: start_login,
                 activate: Box::new(|this: &mut Self| {
-                    let cur = this.core.state.read().unwrap().start_on_login;
-                    this.core.set_start_on_login(!cur);
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        let cur = core.state.read().unwrap().start_on_login;
+                        core.set_start_on_login(!cur);
+                    });
                 }),
                 ..Default::default()
             }
@@ -1333,9 +1401,12 @@ impl Tray for VelaDaemonTray {
             StandardItem {
                 label: "Open Downloads Folder".to_string(),
                 activate: Box::new(|this: &mut Self| {
-                    let dir = this.core.current_drop_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = win32_native::open_path(&dir.to_string_lossy());
+                    let core = this.core.clone();
+                    let _ = this.bridge.spawn_task(async move {
+                        let dir = core.current_drop_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = win32_native::open_path(&dir.to_string_lossy());
+                    });
                 }),
                 ..Default::default()
             }
@@ -1379,5 +1450,28 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(80)).await;
         });
         std::env::remove_var("VELADROP_UI_BIN");
+    }
+
+    #[test]
+    fn broadcast_state_never_deadlocks_while_tray_model_locked() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build current-thread runtime");
+        let bridge = LinuxUiBridge::new();
+        bridge.set_runtime(rt.handle().clone());
+
+        let (core, _rx) = VelaCore::initialize();
+        let snap = core.state.read().unwrap().build_snapshot();
+
+        let started = std::time::Instant::now();
+        rt.block_on(async {
+            bridge.broadcast_state(&snap);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "broadcast_state must return immediately without blocking caller"
+        );
     }
 }

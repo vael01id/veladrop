@@ -122,7 +122,7 @@ fn main() {
     }
 
     let rt = tokio::runtime::Builder::new_current_thread()
-        .max_blocking_threads(2)
+        .max_blocking_threads(4)
         .enable_all()
         .build()
         .expect("Failed to build Vela Tokio runtime");
