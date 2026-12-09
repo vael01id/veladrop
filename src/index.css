@@ -14,16 +14,6 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-.hero-cursor-sheen {
-  background: radial-gradient(
-    460px circle at var(--mx, 50%) var(--my, 50%),
-    rgba(96, 165, 250, 0.3),
-    rgba(37, 99, 235, 0.12) 45%,
-    transparent 72%
-  );
-  mix-blend-mode: screen;
-}
-
 @keyframes o-ring-orbit {
   from {
     transform: rotate(0deg);

@@ -29,8 +29,6 @@ export function Main({ screenshotSrc }: MainProps) {
     const rect = el.getBoundingClientRect()
     const x = event.clientX - rect.left
     const y = event.clientY - rect.top
-    el.style.setProperty('--mx', `${x}px`)
-    el.style.setProperty('--my', `${y}px`)
     rawX.set(x / rect.width - 0.5)
     rawY.set(y / rect.height - 0.5)
   }
@@ -77,14 +75,6 @@ export function Main({ screenshotSrc }: MainProps) {
               <div className="neon-o-ring-sheen animate-o-ring-orbit absolute inset-0 opacity-75" />
             </motion.div>
           </motion.div>
-
-          {/* Cursor-following blue specular spotlight */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.8, delay: 2.1 }}
-            className="hero-cursor-sheen absolute inset-0"
-          />
 
           {/* Deep midnight vignette edges */}
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_92%_88%_at_50%_50%,transparent_58%,#06080f_100%)]" />
