@@ -428,7 +428,7 @@ impl VelaCore {
             }
         });
 
-        // Demand-driven 25ms overlay hit-tester (sleeps with 0% CPU when idle!)
+        // Demand-driven 10ms overlay hit-tester (sleeps with 0% CPU when idle!)
         let core_hit = self.clone();
         tauri::async_runtime::spawn(async move {
             loop {
@@ -438,7 +438,7 @@ impl VelaCore {
                     continue;
                 }
                 core_hit.poll_cursor_hit_test();
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         });
 
@@ -1136,6 +1136,7 @@ impl VelaCore {
         if let Some((ov, _)) = self.ensure_overlay_window() {
             let mon = win32_native::primary_monitor_bounds();
             let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
+            let _ = ov.set_ignore_cursor_events(false);
             if let Some(hwnd) = window_hwnd(&ov) {
                 win32_native::show_overlay_noactivate(
                     hwnd,
@@ -1288,18 +1289,26 @@ impl VelaCore {
     }
 
     pub fn set_interactive_rects(&self, rects: Vec<InteractiveRect>) {
-        self.state.write().unwrap().interactive_rects = rects;
+        let needs_hit = {
+            let mut g = self.state.write().unwrap();
+            g.interactive_rects = rects;
+            g.needs_interactive_hit_test()
+        };
+        if needs_hit {
+            self.poll_cursor_hit_test();
+        }
         self.hit_test_wake.notify_one();
     }
 
     pub fn sync_overlay_window(&self) {
-        let (mode, drag_armed, has_content, needs_hit) = {
+        let (mode, drag_armed, has_content, needs_hit, last_clickable) = {
             let g = self.state.read().unwrap();
             (
                 g.overlay_mode,
                 g.drag_armed,
                 g.has_visible_overlay_content(),
                 g.needs_interactive_hit_test(),
+                g.last_overlay_clickable,
             )
         };
 
@@ -1307,6 +1316,7 @@ impl VelaCore {
             if let Some((ov, _)) = self.ensure_overlay_window() {
                 let mon = win32_native::primary_monitor_bounds();
                 let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
+                let _ = ov.set_ignore_cursor_events(false);
                 if let Some(hwnd) = window_hwnd(&ov) {
                     win32_native::show_overlay_noactivate(
                         hwnd,
@@ -1331,6 +1341,7 @@ impl VelaCore {
             if let Some((ov, _)) = self.ensure_overlay_window() {
                 let mon = win32_native::primary_monitor_bounds();
                 let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
+                let keep_clickable = last_clickable && mode != OverlayMode::Portal;
                 if let Some(hwnd) = window_hwnd(&ov) {
                     win32_native::show_overlay_noactivate(
                         hwnd,
@@ -1339,10 +1350,11 @@ impl VelaCore {
                         mon.width,
                         scaled_h,
                         false,
-                        true,
+                        !keep_clickable,
                     );
                 }
                 if needs_hit {
+                    self.poll_cursor_hit_test();
                     self.hit_test_wake.notify_one();
                 }
             }
@@ -1351,6 +1363,7 @@ impl VelaCore {
             self.state.write().unwrap().last_overlay_clickable = false;
             if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 if let Some(ov) = app.get_webview_window("overlay") {
+                    let _ = ov.set_ignore_cursor_events(true);
                     if let Some(hwnd) = window_hwnd(&ov) {
                         win32_native::hide_overlay_click_through(hwnd);
                     }
@@ -1438,15 +1451,19 @@ impl VelaCore {
             )
         };
 
-        if inside != prev_click {
-            self.state.write().unwrap().last_overlay_clickable = inside;
-            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
-                if let Some(ov) = app.get_webview_window("overlay") {
-                    if let Some(hwnd) = window_hwnd(&ov) {
-                        win32_native::configure_overlay_window_styles(hwnd, !inside, true);
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(ov) = app.get_webview_window("overlay") {
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    let live_ct = win32_native::is_overlay_click_through(hwnd);
+                    if inside != prev_click || live_ct != !inside {
+                        self.state.write().unwrap().last_overlay_clickable = inside;
+                        let _ = ov.set_ignore_cursor_events(!inside);
+                        win32_native::set_overlay_interactive_hover(hwnd, inside);
                     }
                 }
             }
+        } else if inside != prev_click {
+            self.state.write().unwrap().last_overlay_clickable = inside;
         }
 
         let over_card = has_incoming_card && !closing && inside;

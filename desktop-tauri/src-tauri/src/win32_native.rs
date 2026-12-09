@@ -478,20 +478,70 @@ mod imp {
         }
     }
 
-    unsafe fn apply_overlay_ex_style(h: HWND, click_through: bool) {
+    unsafe fn apply_overlay_ex_style(h: HWND, click_through: bool, preserve_noactivate: bool) {
         let cur = GetWindowLongPtrW(h, GWL_EXSTYLE);
-        let mut next = cur
-            | (WS_EX_LAYERED.0 as isize)
-            | (WS_EX_NOACTIVATE.0 as isize)
-            | (WS_EX_TOOLWINDOW.0 as isize);
+        let mut next = cur | (WS_EX_LAYERED.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
         next &= !(WS_EX_APPWINDOW.0 as isize);
         if click_through {
-            next |= WS_EX_TRANSPARENT.0 as isize;
+            next |= (WS_EX_TRANSPARENT.0 as isize) | (WS_EX_NOACTIVATE.0 as isize);
         } else {
             next &= !(WS_EX_TRANSPARENT.0 as isize);
+            if !preserve_noactivate {
+                next |= WS_EX_NOACTIVATE.0 as isize;
+            }
         }
         if next != cur {
             SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+        }
+    }
+
+    pub fn is_overlay_click_through(hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            return true;
+        }
+        unsafe {
+            let h = HWND(hwnd_raw as *mut _);
+            if !IsWindow(h).as_bool() {
+                return true;
+            }
+            (GetWindowLongPtrW(h, GWL_EXSTYLE) & (WS_EX_TRANSPARENT.0 as isize)) != 0
+        }
+    }
+
+    pub fn set_overlay_interactive_hover(hwnd_raw: isize, interactive_hover: bool) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        unsafe {
+            let h = HWND(hwnd_raw as *mut _);
+            if !IsWindow(h).as_bool() {
+                return;
+            }
+            let cur = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let mut next = cur | (WS_EX_LAYERED.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
+            next &= !(WS_EX_APPWINDOW.0 as isize);
+            if interactive_hover {
+                next &= !(WS_EX_TRANSPARENT.0 as isize);
+                next &= !(WS_EX_NOACTIVATE.0 as isize);
+            } else {
+                next |= (WS_EX_TRANSPARENT.0 as isize) | (WS_EX_NOACTIVATE.0 as isize);
+            }
+            if next != cur {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+            }
+            let _ = SetWindowPos(
+                h,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOOWNERZORDER
+                    | SWP_FRAMECHANGED,
+            );
         }
     }
 
@@ -504,7 +554,7 @@ mod imp {
             if !IsWindow(h).as_bool() {
                 return;
             }
-            apply_overlay_ex_style(h, click_through);
+            apply_overlay_ex_style(h, click_through, false);
             let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
             let _ = SetWindowPos(
                 h,
@@ -539,7 +589,11 @@ mod imp {
             if !IsWindow(h).as_bool() {
                 return;
             }
-            apply_overlay_ex_style(h, click_through);
+            // When click_through == true or screen_saver_top == true (initial arrival / Portal drag),
+            // ALWAYS enforce WS_EX_NOACTIVATE. When click_through == false && !screen_saver_top
+            // (preserving an already-hovered non-Portal card across sync updates), preserve the
+            // current WS_EX_NOACTIVATE bit while keeping WS_EX_TRANSPARENT OFF.
+            apply_overlay_ex_style(h, click_through, !click_through && !screen_saver_top);
             let w = width.max(1);
             let ht = height.max(1);
             let _ = SetWindowPos(
@@ -575,7 +629,7 @@ mod imp {
             if !IsWindow(h).as_bool() {
                 return;
             }
-            apply_overlay_ex_style(h, true);
+            apply_overlay_ex_style(h, true, false);
             let _ = SetWindowPos(
                 h,
                 HWND_NOTOPMOST,
@@ -1719,6 +1773,12 @@ mod imp {
 
     pub fn remove_overlay_noactivate_subclass(_hwnd: isize) {}
 
+    pub fn is_overlay_click_through(_hwnd_raw: isize) -> bool {
+        true
+    }
+
+    pub fn set_overlay_interactive_hover(_hwnd_raw: isize, _interactive_hover: bool) {}
+
     pub fn configure_overlay_window_styles(_hwnd: isize, _click_through: bool, _topmost: bool) {}
 
     pub fn show_overlay_noactivate(
@@ -1813,12 +1873,12 @@ mod imp {
 
 pub use imp::{
     configure_overlay_window_styles, get_cursor_pos, hide_overlay_click_through,
-    install_overlay_noactivate_subclass, is_start_on_login_enabled, is_system_dark_mode,
-    open_external_url, open_path, primary_monitor_bounds, primary_work_area,
+    install_overlay_noactivate_subclass, is_overlay_click_through, is_start_on_login_enabled,
+    is_system_dark_mode, open_external_url, open_path, primary_monitor_bounds, primary_work_area,
     read_clipboard_image_png, read_clipboard_text, refresh_explorer,
-    remove_overlay_noactivate_subclass, reveal_in_folder, set_start_on_login,
-    show_overlay_noactivate, start_clipboard_watcher, start_drag_edge_watcher, start_file_drag,
-    start_native_drag_probe, trim_process_working_set, write_clipboard_files,
+    remove_overlay_noactivate_subclass, reveal_in_folder, set_overlay_interactive_hover,
+    set_start_on_login, show_overlay_noactivate, start_clipboard_watcher, start_drag_edge_watcher,
+    start_file_drag, start_native_drag_probe, trim_process_working_set, write_clipboard_files,
     write_clipboard_image_file, write_clipboard_image_png, write_clipboard_text,
     NativeDragProbeHandle,
 };
@@ -1908,5 +1968,77 @@ mod tests {
         probe.stop();
         // Second stop must be idempotent.
         probe.stop();
+    }
+
+    #[test]
+    fn overlay_interactive_hover_and_click_through_styles_toggle_cleanly() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{HINSTANCE, HWND};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        };
+
+        assert!(is_overlay_click_through(0));
+
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                w!("STATIC"),
+                w!("VelaOverlayStyleTest"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                HWND::default(),
+                None,
+                HINSTANCE::default(),
+                None,
+            )
+            .expect("create test HWND");
+            let raw = hwnd.0 as isize;
+
+            assert!(is_overlay_click_through(raw));
+
+            // Enter interactive hover -> strips BOTH WS_EX_TRANSPARENT and WS_EX_NOACTIVATE
+            set_overlay_interactive_hover(raw, true);
+            assert!(!is_overlay_click_through(raw));
+            let ex_hover = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            assert_eq!(ex_hover & (WS_EX_TRANSPARENT.0 as isize), 0);
+            assert_eq!(ex_hover & (WS_EX_NOACTIVATE.0 as isize), 0);
+            assert_ne!(ex_hover & (WS_EX_LAYERED.0 as isize), 0);
+            assert_ne!(ex_hover & (WS_EX_TOOLWINDOW.0 as isize), 0);
+
+            // Non-portal sync update while already hovered must preserve interactive hover
+            show_overlay_noactivate(raw, 0, 0, 10, 10, false, false);
+            assert!(!is_overlay_click_through(raw));
+            let ex_after_sync = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            assert_eq!(ex_after_sync & (WS_EX_TRANSPARENT.0 as isize), 0);
+            assert_eq!(ex_after_sync & (WS_EX_NOACTIVATE.0 as isize), 0);
+
+            // Portal drag mode (screen_saver_top = true) must always enforce WS_EX_NOACTIVATE
+            show_overlay_noactivate(raw, 0, 0, 10, 10, true, false);
+            assert!(!is_overlay_click_through(raw));
+            let ex_portal = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            assert_ne!(ex_portal & (WS_EX_NOACTIVATE.0 as isize), 0);
+
+            // Leave interactive hover -> restores BOTH WS_EX_TRANSPARENT and WS_EX_NOACTIVATE
+            set_overlay_interactive_hover(raw, false);
+            assert!(is_overlay_click_through(raw));
+            let ex_leave = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            assert_ne!(ex_leave & (WS_EX_TRANSPARENT.0 as isize), 0);
+            assert_ne!(ex_leave & (WS_EX_NOACTIVATE.0 as isize), 0);
+
+            // Hide restores click-through + NOACTIVATE unconditionally
+            set_overlay_interactive_hover(raw, true);
+            hide_overlay_click_through(raw);
+            assert!(is_overlay_click_through(raw));
+            let ex_hidden = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            assert_ne!(ex_hidden & (WS_EX_TRANSPARENT.0 as isize), 0);
+            assert_ne!(ex_hidden & (WS_EX_NOACTIVATE.0 as isize), 0);
+
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

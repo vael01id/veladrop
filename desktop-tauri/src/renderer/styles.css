@@ -1842,6 +1842,41 @@ body,
   }
 }
 
+/* Explicit Overlay Card Cursors (prevents background app I-beam/link cursor bleed via WM_SETCURSOR) */
+.hmos-incoming-card,
+.hmos-pair-card,
+.island-capsule,
+.island-batch-wrap,
+.island-deck-card,
+.island-outgoing-pill,
+.hmos-outgoing-pill {
+  cursor: default;
+}
+
+.celestial-perimeter-pill,
+.hmos-incoming-card button,
+.hmos-pair-card button,
+.island-capsule button,
+.island-batch-wrap button,
+.island-outgoing-pill button,
+.hmos-outgoing-pill button {
+  cursor: pointer;
+}
+
+.island-circle-btn.is-draggable,
+.island-squircle-thumb.is-draggable,
+.hmos-incoming-thumb-wrap.is-draggable,
+.hmos-drag-pill {
+  cursor: grab;
+}
+
+.island-circle-btn.is-draggable:active,
+.island-squircle-thumb.is-draggable:active,
+.hmos-incoming-thumb-wrap.is-draggable:active,
+.hmos-drag-pill:active {
+  cursor: grabbing;
+}
+
 /* =========================================================
    VELA v2.1 COOL SLATE-OBSIDIAN MONOCHROME TRAY (#popover)
    ========================================================= */
