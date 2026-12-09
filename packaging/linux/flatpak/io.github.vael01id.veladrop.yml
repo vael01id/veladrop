@@ -34,13 +34,13 @@ modules:
       - type: archive
         only-arches:
           - x86_64
-        url: https://github.com/vael01id/veladrop/releases/download/v2.1.5/veladrop-2.1.5-linux-x86_64.tar.gz
+        url: https://github.com/vael01id/veladrop/releases/download/v2.1.6/veladrop-2.1.6-linux-x86_64.tar.gz
         sha256: REPLACE_WITH_X86_64_SHA256
         strip-components: 1
       - type: archive
         only-arches:
           - aarch64
-        url: https://github.com/vael01id/veladrop/releases/download/v2.1.5/veladrop-2.1.5-linux-aarch64.tar.gz
+        url: https://github.com/vael01id/veladrop/releases/download/v2.1.6/veladrop-2.1.6-linux-aarch64.tar.gz
         sha256: REPLACE_WITH_AARCH64_SHA256
         strip-components: 1
       - type: file
