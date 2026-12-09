@@ -46,6 +46,6 @@ chrono = "0.4"
 async-channel = "2"
 cairo-rs = "0.20"
 libc = "0.2"
-wayland-client = "0.31"
+wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

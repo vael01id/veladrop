@@ -30,16 +30,17 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
+use crate::portal_gl::{cairo_surface_to_rgba, GlFrameParams, PortalGlRenderer};
 use crate::portal_render::{
-    build_file_card_surface, render_to_argb_buffer, GenieCardSpec, PortalAnim, PortalVisualState,
+    build_file_card_surface, render_capsule_surface, render_to_argb_buffer, GenieCardSpec,
+    PortalAnim, PortalVisualState,
 };
 use crate::sender;
 use crate::state::{AppEngine, UiEvent, UiSnapshot};
 
 const SENSOR_W: i32 = 1200;
 const SENSOR_H: i32 = 8;
-const PORTAL_W: i32 = 1200;
-const PORTAL_H: i32 = 300;
+const PORTAL_H: i32 = 520;
 
 pub enum PortalCommand {
     UpdateSnapshot(UiSnapshot),
@@ -56,6 +57,26 @@ pub enum PortalCommand {
     Shutdown,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum GlCardKind {
+    DropFile,
+    IslandOut,
+    IslandIn,
+}
+
+struct GlCardAnim {
+    kind: GlCardKind,
+    p: f64,
+    duration_s: f64,
+    origin_x: f64,
+    origin_y: f64,
+    width_px: f64,
+    height_px: f64,
+    radius_px: f64,
+    impact_fired: bool,
+    impact_at_p: f64,
+}
+
 #[allow(dead_code)]
 struct WaylandPortalApp {
     compositor: WlCompositor,
@@ -68,10 +89,10 @@ struct WaylandPortalApp {
     pointer: Option<WlPointer>,
     keyboard: Option<WlKeyboard>,
 
+    use_gl: bool,
     configured: bool,
     pending_resize: bool,
-    target_w: i32,
-    target_h: i32,
+    target_is_open: bool,
     current_w: i32,
     current_h: i32,
     visual: PortalVisualState,
@@ -96,23 +117,30 @@ struct WaylandPortalApp {
     cmd_tx: mpsc::Sender<PortalCommand>,
     needs_redraw: bool,
 
+    // Exact Windows PortalShaderCanvas.tsx smoothed uniform state
     anim_epoch: Instant,
     last_tick: Instant,
     last_draw: Instant,
-    anim_open: f64,
-    anim_opening: bool,
-    anim_pull: f64,
-    anim_ingest: f64,
-    anim_genie_in: f64,
-    anim_genie_out: f64,
-    anim_pointer_x: f64,
+    cur_intensity: f64,
+    cur_mode: f64,
+    cur_pointer_x: f64,
+    cur_pull: f64,
+    cur_ingest: f64,
     target_pointer_x: f64,
     target_pointer_y: f64,
     display_pct: f64,
+
+    // Active GPU card animation + pending texture upload
+    gl_card: Option<GlCardAnim>,
+    pending_card_rgba: Option<(i32, i32, Vec<u8>)>,
+    last_overlay_key: String,
+    overlay_rect_px: (f64, f64, f64, f64),
+    overlay_alpha: f64,
+
+    // Fallback Cairo-SHM state (used only if EGL/GLES3 is unavailable)
+    genie_card: Option<GenieCardSpec>,
     capsule_hidden: bool,
     last_visible_visual: Option<PortalVisualState>,
-    genie_card: Option<GenieCardSpec>,
-    genie_impact_fired: bool,
     outgoing_toast: Option<(String, String, Option<Instant>)>,
     incoming_phase_started: Option<Instant>,
     incoming_birth_pulsed: bool,
@@ -146,7 +174,7 @@ impl WaylandPortalApp {
             .unwrap_or_default()
     }
 
-    fn desired_state(&self) -> (PortalVisualState, i32, i32, KeyboardInteractivity) {
+    fn desired_state(&self) -> (PortalVisualState, bool, KeyboardInteractivity) {
         let dark = self.dark_mode();
         if self.drag_active || self.manual_open {
             return (
@@ -155,8 +183,7 @@ impl WaylandPortalApp {
                     armed: self.drag_active,
                     dark,
                 },
-                PORTAL_W,
-                PORTAL_H,
+                true,
                 if self.manual_open {
                     KeyboardInteractivity::OnDemand
                 } else {
@@ -165,27 +192,25 @@ impl WaylandPortalApp {
             );
         }
 
-        // Flying Genie file card keeps portal open and never gets overwritten mid-flight
-        if self.genie_card.is_some()
+        if self.gl_card.is_some()
+            || self.genie_card.is_some()
             || self
                 .drop_grace_until
                 .map(|d| Instant::now() < d)
                 .unwrap_or(false)
         {
-            return (
+            let st = self.swallowing_capsule.clone().unwrap_or_else(|| {
                 PortalVisualState::DragPortal {
                     target_name: self.target_name(),
                     armed: true,
                     dark,
-                },
-                PORTAL_W,
-                PORTAL_H,
-                KeyboardInteractivity::None,
-            );
+                }
+            });
+            return (st, true, KeyboardInteractivity::None);
         }
 
         if let Some(ref sw) = self.swallowing_capsule {
-            return (sw.clone(), PORTAL_W, PORTAL_H, KeyboardInteractivity::None);
+            return (sw.clone(), true, KeyboardInteractivity::None);
         }
 
         if let Some((ref filename, ref peer_name, _)) = self.outgoing_toast {
@@ -195,8 +220,7 @@ impl WaylandPortalApp {
                     peer_name: peer_name.clone(),
                     dark,
                 },
-                PORTAL_W,
-                PORTAL_H,
+                true,
                 KeyboardInteractivity::None,
             );
         }
@@ -209,8 +233,7 @@ impl WaylandPortalApp {
                         code: pp.code.clone(),
                         dark,
                     },
-                    PORTAL_W,
-                    PORTAL_H,
+                    true,
                     KeyboardInteractivity::None,
                 );
             }
@@ -223,8 +246,7 @@ impl WaylandPortalApp {
                         pct: self.display_pct.round().clamp(0.0, 100.0) as u8,
                         dark,
                     },
-                    PORTAL_W,
-                    PORTAL_H,
+                    true,
                     KeyboardInteractivity::None,
                 );
             }
@@ -237,57 +259,52 @@ impl WaylandPortalApp {
                     peer_name: peer_name.clone(),
                     dark,
                 },
-                PORTAL_W,
-                PORTAL_H,
+                true,
                 KeyboardInteractivity::None,
             );
         }
 
-        if self.anim_open > 0.005
-            || self.anim_ingest > 0.005
-            || self.anim_genie_out > 0.001
-        {
-            if self.dome_exhaling_only {
-                return (
-                    PortalVisualState::DragPortal {
-                        target_name: String::new(),
-                        armed: false,
-                        dark,
-                    },
-                    PORTAL_W,
-                    PORTAL_H,
-                    KeyboardInteractivity::None,
-                );
-            }
-            let fallback = self.last_visible_visual.clone().unwrap_or_else(|| {
+        if self.cur_intensity > 0.004 || self.cur_ingest > 0.004 {
+            return (
                 PortalVisualState::DragPortal {
-                    target_name: self.target_name(),
+                    target_name: String::new(),
                     armed: false,
                     dark,
-                }
-            });
-            return (fallback, PORTAL_W, PORTAL_H, KeyboardInteractivity::None);
+                },
+                true,
+                KeyboardInteractivity::None,
+            );
         }
 
         (
             PortalVisualState::IdleSensor,
-            SENSOR_W,
-            SENSOR_H,
+            false,
             KeyboardInteractivity::None,
         )
     }
 
-    fn current_anim(&self) -> PortalAnim {
-        PortalAnim {
-            time: self.anim_epoch.elapsed().as_secs_f64(),
-            open: self.anim_open,
-            opening: self.anim_opening,
-            pull: self.anim_pull,
-            ingest: self.anim_ingest,
-            pointer_x: self.anim_pointer_x,
-            genie_in: self.anim_genie_in,
-            genie_out: self.anim_genie_out,
-            capsule_hidden: self.capsule_hidden,
+    fn start_island_card_anim(&mut self, state: &PortalVisualState, kind: GlCardKind) {
+        let anim = PortalAnim::default();
+        if let Some((mut surf, w, h, top_y, rad)) = render_capsule_surface(state, &anim) {
+            let duration_s = match kind {
+                GlCardKind::IslandIn => 0.48,
+                GlCardKind::IslandOut => 0.56,
+                GlCardKind::DropFile => 0.52,
+            };
+            let (sw, sh, rgba) = cairo_surface_to_rgba(&mut surf, false);
+            self.pending_card_rgba = Some((sw, sh, rgba));
+            self.gl_card = Some(GlCardAnim {
+                kind,
+                p: 0.0,
+                duration_s,
+                origin_x: 0.5,
+                origin_y: (top_y + h * 0.5) / PORTAL_H as f64,
+                width_px: w,
+                height_px: h,
+                radius_px: rad,
+                impact_fired: false,
+                impact_at_p: if kind == GlCardKind::IslandOut { 0.19 } else { 2.0 },
+            });
         }
     }
 
@@ -298,87 +315,108 @@ impl WaylandPortalApp {
         if let Some(d) = self.drop_grace_until {
             if Instant::now() >= d {
                 self.drop_grace_until = None;
-                if self.genie_card.is_none() {
+                if self.gl_card.is_none() && self.genie_card.is_none() {
                     self.dome_exhaling_only = true;
                 }
             }
         }
 
-        // Advance flying Genie file card (560ms); trigger delayed impact at 46% (~260ms)
-        if let Some(ref mut card) = self.genie_card {
-            card.progress += dt / 0.56;
-            if card.progress >= 0.46 && !self.genie_impact_fired {
-                self.genie_impact_fired = true;
-                self.anim_ingest = 1.0;
+        // Advance GPU card pass (File drop 520ms, Island Out 560ms, Island In 480ms)
+        let mut finished_kind = None;
+        if let Some(ref mut c) = self.gl_card {
+            c.p += dt / c.duration_s;
+            if c.p >= c.impact_at_p && !c.impact_fired {
+                c.impact_fired = true;
+                self.cur_ingest = 1.0;
             }
-            if card.progress >= 1.0 {
+            if c.p >= 1.0 {
+                finished_kind = Some(c.kind);
+            }
+        }
+        if let Some(kind) = finished_kind {
+            self.gl_card = None;
+            if kind == GlCardKind::DropFile {
                 self.genie_card = None;
-                self.genie_impact_fired = false;
-                self.dome_exhaling_only = true;
-            }
-        }
-
-        // Advance Outgoing Sent Hold (0.26s unfurl + 1.1s hold) -> 440ms S-curve Genie swallow
-        let mut outgoing_genie_in = 0.0;
-        if let Some((filename, peer_name, shown_at)) = self.outgoing_toast.clone() {
-            if self.genie_card.is_none() {
-                let start = shown_at.unwrap_or_else(|| {
-                    let now = Instant::now();
-                    self.outgoing_toast = Some((filename.clone(), peer_name.clone(), Some(now)));
-                    now
-                });
-                let el = start.elapsed().as_secs_f64();
-                if el < 0.26 {
-                    outgoing_genie_in = (el / 0.26).clamp(0.001, 1.0);
-                } else if el >= 1.36 {
-                    self.outgoing_toast = None;
-                    self.swallowing_capsule = Some(PortalVisualState::OutgoingComplete {
-                        filename,
-                        peer_name,
-                        dark: self.dark_mode(),
-                    });
-                    self.anim_genie_out = 0.001;
-                    self.anim_ingest = 0.70;
+                if self.outgoing_toast.is_none() {
+                    self.dome_exhaling_only = true;
                 }
-            }
-        }
-
-        // Advance 4-Beat Incoming emergence (240ms portal-open -> 480ms genie-in -> 4s hold -> 440ms swallow)
-        let mut incoming_beat1_hidden = false;
-        self.anim_genie_in = outgoing_genie_in;
-        if let Some((filename, peer_name, _, _)) = self.incoming_toast.clone() {
-            let started = *self.incoming_phase_started.get_or_insert_with(Instant::now);
-            let el = started.elapsed().as_secs_f64();
-            if el < 0.24 {
-                incoming_beat1_hidden = true;
-                if el >= 0.11 && !self.incoming_birth_pulsed {
-                    self.incoming_birth_pulsed = true;
-                    self.anim_ingest = 0.65;
-                }
-            } else if el < 0.72 {
-                self.anim_genie_in = ((el - 0.24) / 0.48).clamp(0.0, 1.0);
-            } else if el >= 4.72 {
-                self.incoming_toast = None;
-                self.incoming_phase_started = None;
-                self.incoming_birth_pulsed = false;
-                self.swallowing_capsule = Some(PortalVisualState::IncomingComplete {
-                    filename,
-                    peer_name,
-                    dark: self.dark_mode(),
-                });
-                self.anim_genie_out = 0.001;
-                self.anim_ingest = 0.65;
-            }
-        }
-
-        // Advance S-curve swallow UP into arch lip (440ms)
-        if self.anim_genie_out > 0.0 {
-            self.anim_genie_out += dt / 0.44;
-            if self.anim_genie_out >= 1.0 {
-                self.anim_genie_out = 0.0;
+            } else if kind == GlCardKind::IslandOut {
                 self.swallowing_capsule = None;
                 self.last_visible_visual = None;
                 self.dome_exhaling_only = true;
+            }
+        }
+
+        if let Some(ref mut card) = self.genie_card {
+            card.progress += dt / 0.52;
+            if card.progress >= 1.0 {
+                self.genie_card = None;
+            }
+        }
+
+        // Outgoing Sent Hold (1.1s) -> 560ms coupled IslandOut swallow
+        if let Some((filename, peer_name, shown_at)) = self.outgoing_toast.clone() {
+            if self.gl_card.is_none() {
+                let start = shown_at.unwrap_or_else(|| {
+                    let now = Instant::now();
+                    self.outgoing_toast = Some((filename.clone(), peer_name.clone(), Some(now)));
+                    let st = PortalVisualState::OutgoingComplete {
+                        filename: filename.clone(),
+                        peer_name: peer_name.clone(),
+                        dark: self.dark_mode(),
+                    };
+                    self.start_island_card_anim(&st, GlCardKind::IslandIn);
+                    now
+                });
+                if start.elapsed() >= Duration::from_millis(1420) {
+                    self.outgoing_toast = None;
+                    let st = PortalVisualState::OutgoingComplete {
+                        filename,
+                        peer_name,
+                        dark: self.dark_mode(),
+                    };
+                    self.swallowing_capsule = Some(st.clone());
+                    self.start_island_card_anim(&st, GlCardKind::IslandOut);
+                }
+            }
+        }
+
+        // Incoming 4-Beat emergence (0-260ms Beat1 portal-open -> 260-740ms Beat2 genie-in -> 4s hold -> 560ms Beat4 swallow)
+        let mut incoming_beat1_hidden = false;
+        let mut is_recv_mode = false;
+        if let Some((filename, peer_name, _, _)) = self.incoming_toast.clone() {
+            is_recv_mode = true;
+            let started = *self.incoming_phase_started.get_or_insert_with(Instant::now);
+            let el = started.elapsed().as_secs_f64();
+            if el < 0.26 {
+                incoming_beat1_hidden = true;
+                if el >= 0.18 && !self.incoming_birth_pulsed {
+                    self.incoming_birth_pulsed = true;
+                    self.cur_ingest = 1.0;
+                }
+            } else if el < 0.74 {
+                if !self.incoming_birth_pulsed {
+                    self.incoming_birth_pulsed = true;
+                }
+                if self.gl_card.is_none() && el < 0.35 {
+                    let st = PortalVisualState::IncomingComplete {
+                        filename,
+                        peer_name,
+                        dark: self.dark_mode(),
+                    };
+                    self.start_island_card_anim(&st, GlCardKind::IslandIn);
+                }
+            } else if el >= 4.74 {
+                self.incoming_toast = None;
+                self.incoming_phase_started = None;
+                self.incoming_birth_pulsed = false;
+                let st = PortalVisualState::IncomingComplete {
+                    filename,
+                    peer_name,
+                    dark: self.dark_mode(),
+                };
+                self.swallowing_capsule = Some(st.clone());
+                self.start_island_card_anim(&st, GlCardKind::IslandOut);
             }
         }
 
@@ -395,79 +433,100 @@ impl WaylandPortalApp {
 
         let has_active_state = self.drag_active
             || self.manual_open
-            || self.genie_card.is_some()
+            || self.gl_card.is_some()
             || self.swallowing_capsule.is_some()
             || self.outgoing_toast.is_some()
             || self.incoming_toast.is_some()
             || has_pair
             || transfer_pct.is_some();
-        if has_active_state || (self.anim_open <= 0.005 && self.anim_ingest <= 0.005) {
-            self.dome_exhaling_only = false;
+        if has_active_state || (self.cur_intensity <= 0.004 && self.cur_ingest <= 0.004) {
+            if has_active_state {
+                self.dome_exhaling_only = false;
+            } else {
+                self.dome_exhaling_only = false;
+            }
         }
 
-        self.capsule_hidden = self.genie_card.is_some()
+        self.capsule_hidden = self.gl_card.is_some()
             || self.drop_grace_until.is_some()
             || self.dome_exhaling_only
             || incoming_beat1_hidden;
 
-        let wants_open = has_active_state || self.drop_grace_until.is_some();
+        // Coupled dome collapse during IslandOut (collapse at 50% for outgoing, 45% for incoming)
+        let swallow_collapsing = self
+            .gl_card
+            .as_ref()
+            .map(|c| c.kind == GlCardKind::IslandOut && c.p >= 0.48)
+            .unwrap_or(false);
 
-        if wants_open || self.anim_genie_out > 0.001 {
-            self.anim_opening = true;
-            self.anim_open = (self.anim_open + dt / 0.24).min(1.0);
-        } else if self.anim_ingest > 0.18 {
-            self.anim_opening = false;
-            self.anim_open = (self.anim_open - dt * 0.55).max(0.55);
-        } else {
-            self.anim_opening = false;
-            self.anim_open = (self.anim_open - dt / 0.24).max(0.0);
-        }
-
-        let target_pull = if self.genie_impact_fired && self.genie_card.is_some() {
-            0.98
-        } else if self.drag_active || self.genie_card.is_some() {
-            0.70
-        } else if self.anim_genie_in > 0.001 || self.anim_genie_out > 0.001 {
-            0.85
-        } else if self.incoming_toast.is_some() && self.capsule_hidden {
-            0.35
+        let target_intensity = if (has_active_state || self.drop_grace_until.is_some())
+            && !self.dome_exhaling_only
+            && !swallow_collapsing
+        {
+            1.0
         } else {
             0.0
         };
-        let pull_rate = if target_pull > self.anim_pull {
-            dt / 0.18
+        let int_rate = if target_intensity > self.cur_intensity {
+            10.5
         } else {
-            dt / 0.24
+            5.2
         };
-        self.anim_pull += (target_pull - self.anim_pull) * pull_rate.min(1.0);
+        self.cur_intensity += (target_intensity - self.cur_intensity) * (dt * int_rate).min(1.0);
 
-        if self.anim_ingest > 0.0 {
-            self.anim_ingest = (self.anim_ingest - dt / 0.74).max(0.0);
+        let target_mode = if is_recv_mode
+            || matches!(
+                self.swallowing_capsule,
+                Some(PortalVisualState::IncomingComplete { .. })
+            ) {
+            2.0
+        } else {
+            1.0
+        };
+        self.cur_mode += (target_mode - self.cur_mode) * (dt * 8.5).min(1.0);
+        self.cur_pointer_x += (self.target_pointer_x - self.cur_pointer_x) * (dt * 9.0).min(1.0);
+
+        let target_pull = match self.gl_card.as_ref().map(|c| (c.kind, c.impact_fired)) {
+            Some((GlCardKind::DropFile, true)) => 0.98,
+            Some((GlCardKind::DropFile, false)) => 0.56,
+            Some((GlCardKind::IslandIn, _)) => 0.88,
+            Some((GlCardKind::IslandOut, _)) => 0.36,
+            None if self.drag_active => 0.56,
+            None if incoming_beat1_hidden => 0.34,
+            None if self.cur_ingest > 0.1 => 0.24,
+            None => 0.0,
+        };
+        self.cur_pull += (target_pull - self.cur_pull) * (dt * 7.5).min(1.0);
+
+        if self.cur_ingest > 0.0 {
+            self.cur_ingest = (self.cur_ingest - dt / 0.76).max(0.0);
         }
 
-        let ptr_lerp = (dt * 12.0).min(1.0);
-        self.anim_pointer_x += (self.target_pointer_x - self.anim_pointer_x) * ptr_lerp;
-
         if let Some(target_pct) = transfer_pct {
-            let pct_lerp = (dt * 14.0).min(1.0);
-            self.display_pct += (target_pct - self.display_pct) * pct_lerp;
+            self.display_pct += (target_pct - self.display_pct) * (dt * 14.0).min(1.0);
         } else {
             self.display_pct = 0.0;
         }
 
-        wants_open
-            || self.anim_open > 0.005
-            || self.anim_ingest > 0.005
-            || self.anim_genie_out > 0.001
+        let target_ov_alpha = if !self.capsule_hidden && has_active_state {
+            1.0
+        } else {
+            0.0
+        };
+        self.overlay_alpha += (target_ov_alpha - self.overlay_alpha) * (dt * 18.0).min(1.0);
+
+        has_active_state
+            || self.drop_grace_until.is_some()
+            || self.cur_intensity > 0.004
+            || self.cur_ingest > 0.004
     }
 
     fn sync_state_and_draw(
         &mut self,
         qh: &QueueHandle<Self>,
-        cached_card: Option<&cairo::ImageSurface>,
+        gl: Option<&mut PortalGlRenderer>,
     ) {
-
-        let (next_visual, next_w, next_h, kb_mode) = self.desired_state();
+        let (next_visual, next_open, kb_mode) = self.desired_state();
         if !matches!(next_visual, PortalVisualState::IdleSensor)
             && self.swallowing_capsule.is_none()
             && !self.dome_exhaling_only
@@ -476,29 +535,33 @@ impl WaylandPortalApp {
         } else if matches!(next_visual, PortalVisualState::IdleSensor) {
             self.last_visible_visual = None;
         }
-        let size_changed = next_w != self.target_w || next_h != self.target_h;
-        let visual_changed = next_visual != self.visual;
 
-        if size_changed {
-            self.target_w = next_w;
-            self.target_h = next_h;
+        if next_open != self.target_is_open {
+            self.target_is_open = next_open;
             self.visual = next_visual;
             self.pending_resize = true;
             self.needs_redraw = true;
-            self.layer_surface.set_size(next_w as u32, next_h as u32);
+            if next_open {
+                self.layer_surface
+                    .set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+                self.layer_surface.set_size(0, PORTAL_H as u32);
+            } else {
+                self.layer_surface.set_anchor(Anchor::Top);
+                self.layer_surface
+                    .set_size(SENSOR_W as u32, SENSOR_H as u32);
+            }
             self.layer_surface.set_keyboard_interactivity(kb_mode);
-            // Commit size change WITHOUT attaching a mismatched buffer; Configure will draw!
             self.surface.commit();
             return;
         }
 
-        if visual_changed {
+        if next_visual != self.visual {
             self.visual = next_visual;
             self.needs_redraw = true;
         }
 
         if self.configured && !self.pending_resize && self.needs_redraw {
-            self.draw_and_commit(qh, cached_card);
+            self.draw_and_commit(qh, gl);
             self.needs_redraw = false;
         }
     }
@@ -507,12 +570,18 @@ impl WaylandPortalApp {
         let region = self.compositor.create_region(qh, ());
         if matches!(self.visual, PortalVisualState::IdleSensor) {
             region.add(0, 0, w, h);
-        } else if matches!(self.visual, PortalVisualState::DragPortal { .. }) && self.drag_active {
-            region.add(0, 0, w, h.min(220));
-        } else if self.genie_card.is_none() && self.swallowing_capsule.is_none() {
-            let box_w = 420.min(w);
+        } else if self.drag_active {
+            let box_w = 1200.min(w);
             let box_x = (w - box_w) / 2;
-            region.add(box_x, 0, box_w, h.min(164));
+            region.add(box_x, 0, box_w, 220.min(h));
+        } else if !self.capsule_hidden
+            && self.gl_card.is_none()
+            && self.swallowing_capsule.is_none()
+            && !self.dome_exhaling_only
+        {
+            let box_w = 400.min(w);
+            let box_x = (w - box_w) / 2;
+            region.add(box_x, 74, box_w, 108.min(h));
         }
         self.surface.set_input_region(Some(&region));
         region.destroy();
@@ -521,21 +590,126 @@ impl WaylandPortalApp {
     fn draw_and_commit(
         &mut self,
         qh: &QueueHandle<Self>,
-        cached_card: Option<&cairo::ImageSurface>,
+        gl_opt: Option<&mut PortalGlRenderer>,
     ) {
         let w = self.current_w.max(1);
         let h = self.current_h.max(1);
-        let anim = self.current_anim();
+        self.update_input_region(qh, w, h);
+
+        if let Some(gl) = gl_opt {
+            if matches!(self.visual, PortalVisualState::IdleSensor) {
+                gl.render_idle_sensor(w, h);
+                self.last_draw = Instant::now();
+                return;
+            }
+
+            if let Some((cw, ch, rgba)) = self.pending_card_rgba.take() {
+                gl.upload_genie_card_rgba(cw, ch, &rgba);
+            }
+
+            // Upload settled capsule texture only when state/pct changes
+            if !self.capsule_hidden && !matches!(self.visual, PortalVisualState::IdleSensor) {
+                let key = format!("{:?}", self.visual);
+                let is_animated_cap = matches!(
+                    self.visual,
+                    PortalVisualState::TransferCapsule { .. }
+                        | PortalVisualState::OutgoingComplete { .. }
+                        | PortalVisualState::IncomingComplete { .. }
+                        | PortalVisualState::DragPortal { .. }
+                );
+                if key != self.last_overlay_key || is_animated_cap {
+                    self.last_overlay_key = key;
+                    let anim = PortalAnim {
+                        time: self.anim_epoch.elapsed().as_secs_f64(),
+                        ..PortalAnim::default()
+                    };
+                    if let Some((mut cap_surf, cw, ch, top_y, _)) =
+                        render_capsule_surface(&self.visual, &anim)
+                    {
+                        gl.upload_overlay_capsule(&mut cap_surf);
+                        let x0 = ((w as f64 - cw) * 0.5) / w as f64;
+                        let y0 = top_y / h as f64;
+                        let x1 = x0 + cw / w as f64;
+                        let y1 = y0 + ch / h as f64;
+                        self.overlay_rect_px = (x0, y0, x1, y1);
+                    }
+                }
+            }
+
+            let (card_active, card_p, card_origin, card_size, card_dir, card_aspect, card_radius) =
+                if let Some(ref c) = self.gl_card {
+                    let dir = match c.kind {
+                        GlCardKind::DropFile => 0.0,
+                        GlCardKind::IslandOut => 1.0,
+                        GlCardKind::IslandIn => 2.0,
+                    };
+                    (
+                        true,
+                        c.p as f32,
+                        (c.origin_x as f32, c.origin_y as f32),
+                        ((c.width_px / w as f64) as f32, (c.height_px / h as f64) as f32),
+                        dir,
+                        (c.width_px / c.height_px.max(1.0)) as f32,
+                        (c.radius_px / c.height_px.max(1.0)) as f32,
+                    )
+                } else {
+                    (false, 0.0, (0.5, 0.5), (0.08, 0.24), 0.0, 1.0, 0.14)
+                };
+
+            let params = GlFrameParams {
+                width: w,
+                height: h,
+                time: self.anim_epoch.elapsed().as_secs_f32(),
+                intensity: self.cur_intensity as f32,
+                ingest: self.cur_ingest as f32,
+                mode: self.cur_mode as f32,
+                pointer_x: self.cur_pointer_x as f32,
+                pull: self.cur_pull as f32,
+                card_active,
+                card_p,
+                card_origin,
+                card_size,
+                card_dir,
+                card_aspect,
+                card_radius,
+                overlay_rect: (
+                    self.overlay_rect_px.0 as f32,
+                    self.overlay_rect_px.1 as f32,
+                    self.overlay_rect_px.2 as f32,
+                    self.overlay_rect_px.3 as f32,
+                ),
+                overlay_alpha: if card_active || self.capsule_hidden {
+                    0.0
+                } else {
+                    self.overlay_alpha as f32
+                },
+            };
+            gl.render_frame(&params);
+            self.last_draw = Instant::now();
+            return;
+        }
+
+        // Software Cairo SHM fallback (if EGL/GLES3 unavailable)
+        let anim = PortalAnim {
+            time: self.anim_epoch.elapsed().as_secs_f64(),
+            open: self.cur_intensity,
+            opening: self.cur_intensity > 0.5,
+            pull: self.cur_pull,
+            ingest: self.cur_ingest,
+            pointer_x: self.cur_pointer_x,
+            genie_in: 0.0,
+            genie_out: 0.0,
+            capsule_hidden: self.capsule_hidden,
+        };
         let pixels = render_to_argb_buffer(
             w,
             h,
             &self.visual,
             &anim,
             self.genie_card.as_ref(),
-            cached_card,
+            None,
         );
         let byte_len = pixels.len();
-
         let Ok(mut memfd) = create_shm_file(byte_len) else {
             return;
         };
@@ -545,7 +719,6 @@ impl WaylandPortalApp {
         }
         let pool = self.shm.create_pool(memfd.as_fd(), byte_len as i32, qh, ());
         let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
-        self.update_input_region(qh, w, h);
         self.surface.attach(Some(&buffer), 0, 0);
         self.surface.damage_buffer(0, 0, w, h);
         self.surface.commit();
@@ -575,11 +748,8 @@ impl WaylandPortalApp {
                     self.incoming_birth_pulsed = false;
                 } else if first.direction == "out" && first.ok {
                     self.dome_exhaling_only = false;
-                    self.outgoing_toast = Some((
-                        first.filename.clone(),
-                        first.peer_name.clone(),
-                        None,
-                    ));
+                    self.outgoing_toast =
+                        Some((first.filename.clone(), first.peer_name.clone(), None));
                 }
             }
         }
@@ -677,10 +847,10 @@ pub fn spawn_wayland_portal(
         data_device,
         pointer: None,
         keyboard: None,
+        use_gl: true,
         configured: false,
         pending_resize: false,
-        target_w: SENSOR_W,
-        target_h: SENSOR_H,
+        target_is_open: false,
         current_w: SENSOR_W,
         current_h: SENSOR_H,
         visual: PortalVisualState::IdleSensor,
@@ -705,20 +875,22 @@ pub fn spawn_wayland_portal(
         anim_epoch: Instant::now(),
         last_tick: Instant::now(),
         last_draw: Instant::now(),
-        anim_open: 0.0,
-        anim_opening: true,
-        anim_pull: 0.0,
-        anim_ingest: 0.0,
-        anim_genie_in: 0.0,
-        anim_genie_out: 0.0,
-        anim_pointer_x: 0.5,
+        cur_intensity: 0.0,
+        cur_mode: 1.0,
+        cur_pointer_x: 0.5,
+        cur_pull: 0.0,
+        cur_ingest: 0.0,
         target_pointer_x: 0.5,
-        target_pointer_y: 148.0,
+        target_pointer_y: 160.0,
         display_pct: 0.0,
+        gl_card: None,
+        pending_card_rgba: None,
+        last_overlay_key: String::new(),
+        overlay_rect_px: (0.4, 0.15, 0.6, 0.30),
+        overlay_alpha: 0.0,
+        genie_card: None,
         capsule_hidden: false,
         last_visible_visual: None,
-        genie_card: None,
-        genie_impact_fired: false,
         outgoing_toast: None,
         incoming_phase_started: None,
         incoming_birth_pulsed: false,
@@ -735,8 +907,17 @@ pub fn spawn_wayland_portal(
                 eprintln!("[Vela] Wayland portal initial roundtrip error: {e}");
                 return;
             }
+
+            let wl_display_ptr = conn.backend().display_ptr() as *mut std::ffi::c_void;
+            let wl_surface_ptr = app.surface.id().as_ptr() as *mut std::ffi::c_void;
+            let mut gl_renderer =
+                PortalGlRenderer::new(wl_display_ptr, wl_surface_ptr, SENSOR_W, SENSOR_H);
+            app.use_gl = gl_renderer.is_some();
+            if !app.use_gl {
+                eprintln!("[Vela] Wayland EGL/GLES3 unavailable; using Cairo SHM fallback");
+            }
+
             let wl_fd = conn.as_fd().as_raw_fd();
-            let mut cached_card_surface: Option<cairo::ImageSurface> = None;
 
             loop {
                 while let Ok(cmd) = cmd_rx.try_recv() {
@@ -758,20 +939,45 @@ pub fn spawn_wayland_portal(
                             app.drop_grace_until = None;
                             app.dome_exhaling_only = false;
                             app.swallowing_capsule = None;
-                            app.anim_genie_out = 0.0;
                             app.target_pointer_x = 0.5;
-                            app.genie_impact_fired = false;
+                            let is_img = path
+                                .as_ref()
+                                .and_then(|p| p.extension())
+                                .and_then(|e| e.to_str())
+                                .map(|e| {
+                                    matches!(
+                                        e.to_ascii_lowercase().as_str(),
+                                        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+                                    )
+                                })
+                                .unwrap_or(false);
                             let spec = GenieCardSpec {
                                 label,
                                 ext,
                                 count,
                                 thumb_path: path,
-                                start_x: start_x.clamp(0.20, 0.80),
-                                start_y: start_y.clamp(115.0, 178.0),
+                                start_x: start_x.clamp(0.15, 0.85),
+                                start_y: start_y.clamp(115.0, 240.0),
                                 progress: 0.0,
                                 dark: app.dark_mode(),
                             };
-                            cached_card_surface = Some(build_file_card_surface(&spec));
+                            let mut surf = build_file_card_surface(&spec);
+                            let (cw, ch, rgba) = cairo_surface_to_rgba(&mut surf, false);
+                            app.pending_card_rgba = Some((cw, ch, rgba));
+                            let w_px = if is_img { 136.0 } else { 154.0 };
+                            let h_px = if is_img { 136.0 } else { 132.0 };
+                            app.gl_card = Some(GlCardAnim {
+                                kind: GlCardKind::DropFile,
+                                p: 0.0,
+                                duration_s: 0.52,
+                                origin_x: start_x.clamp(0.12, 0.88),
+                                origin_y: (start_y / PORTAL_H as f64).clamp(0.24, 0.52),
+                                width_px: w_px,
+                                height_px: h_px,
+                                radius_px: h_px * 0.14,
+                                impact_fired: false,
+                                impact_at_p: 280.0 / 520.0,
+                            });
                             app.genie_card = Some(spec);
                             app.needs_redraw = true;
                         }
@@ -806,14 +1012,11 @@ pub fn spawn_wayland_portal(
                 }
 
                 let animating = app.tick_animations();
-                if app.genie_card.is_none() && cached_card_surface.is_some() {
-                    cached_card_surface = None;
-                }
                 if animating && app.last_draw.elapsed() >= Duration::from_millis(14) {
                     app.needs_redraw = true;
                 }
 
-                app.sync_state_and_draw(&qh, cached_card_surface.as_ref());
+                app.sync_state_and_draw(&qh, gl_renderer.as_mut());
                 if let Err(e) = conn.flush() {
                     eprintln!("[Vela] Wayland portal flush error: {e}");
                     return;
@@ -894,7 +1097,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for WaylandPortalApp {
         event: zwlr_layer_surface_v1::Event,
         _data: &(),
         _conn: &Connection,
-        qh: &QueueHandle<Self>,
+        _qh: &QueueHandle<Self>,
     ) {
         match event {
             zwlr_layer_surface_v1::Event::Configure {
@@ -911,8 +1114,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for WaylandPortalApp {
                 if height > 0 {
                     state.current_h = height as i32;
                 }
-                state.draw_and_commit(qh, None);
-                state.needs_redraw = false;
+                state.needs_redraw = true;
             }
             zwlr_layer_surface_v1::Event::Closed => {
                 state.manual_open = false;
@@ -1125,10 +1327,9 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
                 state.active_offer = Some(offer);
                 state.leave_deadline = None;
                 state.dome_exhaling_only = false;
-                state.anim_genie_out = 0.0;
                 state.target_pointer_x =
                     (x / state.current_w.max(1) as f64).clamp(0.15, 0.85);
-                state.target_pointer_y = y.clamp(115.0, 178.0);
+                state.target_pointer_y = y.clamp(125.0, 220.0);
                 state.drag_active = true;
                 state.needs_redraw = true;
             }
@@ -1136,7 +1337,7 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
                 state.leave_deadline = None;
                 state.target_pointer_x =
                     (x / state.current_w.max(1) as f64).clamp(0.15, 0.85);
-                state.target_pointer_y = y.clamp(115.0, 178.0);
+                state.target_pointer_y = y.clamp(125.0, 220.0);
                 if let (Some(ref offer), Some(ref mime)) = (&state.active_offer, &state.accepted_mime)
                 {
                     offer.accept(state.last_enter_serial, Some(mime.clone()));

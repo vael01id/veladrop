@@ -1,6 +1,7 @@
 mod clipboard;
 mod config;
 mod discovery;
+mod portal_gl;
 mod portal_render;
 mod portal_wayland;
 mod protocol;

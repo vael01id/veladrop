@@ -1124,6 +1124,32 @@ fn draw_capsule_contents(
     }
 }
 
+/// Render ONLY the settled capsule onto a tight offscreen surface for GPU Pass 3 or Genie warp.
+/// Returns `(surface, cap_w, cap_h, settled_top_y, border_radius_px)`.
+pub fn render_capsule_surface(
+    state: &PortalVisualState,
+    anim: &PortalAnim,
+) -> Option<(cairo::ImageSurface, f64, f64, f64, f64)> {
+    let (cap_w, cap_h, cap_y, radius): (f64, f64, f64, f64) = match state {
+        PortalVisualState::DragPortal { .. } => (340.0, 72.0, 86.0, 24.0),
+        PortalVisualState::TransferCapsule { .. } => (356.0, 72.0, 86.0, 22.0),
+        PortalVisualState::IncomingComplete { .. } => (350.0, 68.0, 86.0, 22.0),
+        PortalVisualState::OutgoingComplete { .. } => (340.0, 64.0, 86.0, 24.0),
+        PortalVisualState::PairCard { .. } => (350.0, 76.0, 86.0, 22.0),
+        PortalVisualState::IdleSensor => return None,
+    };
+    let pad = 8.0;
+    let sw = (cap_w + pad * 2.0).ceil() as i32;
+    let sh = (cap_h + pad * 2.0).ceil() as i32;
+    let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, sw, sh).ok()?;
+    {
+        let cr = cairo::Context::new(&surf).ok()?;
+        draw_capsule_contents(&cr, pad, pad, cap_w, cap_h, state, anim);
+    }
+    surf.flush();
+    Some((surf, cap_w + pad * 2.0, cap_h + pad * 2.0, cap_y - pad, radius))
+}
+
 pub fn render_portal_cairo(
     cr: &cairo::Context,
     width: f64,
