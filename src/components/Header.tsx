@@ -1,4 +1,4 @@
-import { Download, Send } from 'lucide-react'
+import { Download } from 'lucide-react'
 import { motion } from 'motion/react'
 
 export function Header() {
@@ -14,23 +14,13 @@ export function Header() {
           href="#main"
           className="flex items-center gap-2.5 text-sm font-semibold tracking-tight text-white"
         >
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-b from-sky-400 to-blue-600 text-white shadow-[0_0_16px_rgba(59,130,246,0.45)]">
-            <Send className="h-3.5 w-3.5" />
-          </span>
+          <img
+            src="/logo.png"
+            alt="VelaDrop logo"
+            className="h-8 w-8 rounded-lg object-cover shadow-[0_0_16px_rgba(59,130,246,0.3)]"
+          />
           VelaDrop
         </a>
-
-        <nav className="hidden items-center gap-7 text-[13px] font-medium text-[#94a3b8] md:flex">
-          <a href="#main" className="transition-colors hover:text-white">
-            Main
-          </a>
-          <a href="#information" className="transition-colors hover:text-white">
-            Information
-          </a>
-          <a href="#downloads" className="transition-colors hover:text-white">
-            Downloads
-          </a>
-        </nav>
 
         <a
           href="#downloads"

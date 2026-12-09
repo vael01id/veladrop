@@ -415,7 +415,14 @@ export function FeatureShowcase({ screenshotSrc }: FeatureShowcaseProps) {
         {/* macOS-style desktop menu bar */}
         <div className="flex items-center justify-between border-b border-white/[0.05] bg-black/35 px-4 py-2 text-[11px] text-[#b4c0d4] backdrop-blur-md">
           <div className="flex items-center gap-4">
-            <span className="font-semibold text-white">VelaDrop</span>
+            <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+              <img
+                src="/logo.png"
+                alt=""
+                className="h-4 w-4 rounded object-cover"
+              />
+              VelaDrop
+            </span>
             <span className="hidden sm:inline">File</span>
             <span className="hidden sm:inline">Transfer</span>
             <span className="hidden sm:inline">Devices</span>
