@@ -385,13 +385,13 @@ class ProtocolAndUtilsTest {
         val drop = VelaConfig.DEFAULT_DROP_DIR
 
         val img = NetworkUtils.planSmartDestination(drop, "pic.png", "image/png", sortByCategory = true)
-        assertEquals(VelaConfig.GALLERY_DIR, img.dirPath)
-        assertEquals("Gallery · Pictures/Vela", img.folderLabel)
+        assertEquals("$drop/Images", img.dirPath)
+        assertEquals("Download/Vela/Images", img.folderLabel)
         assertTrue(img.isMedia)
 
         val vid = NetworkUtils.planSmartDestination(drop, "clip.mp4", "video/mp4", sortByCategory = true)
-        assertEquals(VelaConfig.MOVIES_DIR, vid.dirPath)
-        assertEquals("Gallery · Movies/Vela", vid.folderLabel)
+        assertEquals("$drop/Videos", vid.dirPath)
+        assertEquals("Download/Vela/Videos", vid.folderLabel)
         assertTrue(vid.isMedia)
 
         val doc = NetworkUtils.planSmartDestination(drop, "invoice.pdf", "application/pdf", sortByCategory = true)
@@ -426,8 +426,8 @@ class ProtocolAndUtilsTest {
         assertEquals("Download/Vela", flatDoc.folderLabel)
         assertFalse(flatDoc.isMedia)
 
-        assertEquals("Pictures/Vela", NetworkUtils.mediaStoreRelativePath(img))
-        assertEquals("Movies/Vela", NetworkUtils.mediaStoreRelativePath(vid))
+        assertEquals("Download/Vela/Images", NetworkUtils.mediaStoreRelativePath(img))
+        assertEquals("Download/Vela/Videos", NetworkUtils.mediaStoreRelativePath(vid))
         assertEquals("Download/Vela/Documents", NetworkUtils.mediaStoreRelativePath(doc))
         assertEquals("Download/Vela", NetworkUtils.mediaStoreRelativePath(flatDoc))
     }

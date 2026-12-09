@@ -418,11 +418,7 @@ object NetworkUtils {
         val category = classifyFileCategory(safeName, mime)
         val isMedia = category == "Images" || category == "Videos"
         val (dirPath, folderLabel) = if (sortByCategory) {
-            when (category) {
-                "Images" -> VelaConfig.GALLERY_DIR to "Gallery · Pictures/Vela"
-                "Videos" -> VelaConfig.MOVIES_DIR to "Gallery · Movies/Vela"
-                else -> "${defaultDropDir.trimEnd('/', '\\')}/$category" to "Download/Vela/$category"
-            }
+            "${defaultDropDir.trimEnd('/', '\\')}/$category" to "Download/Vela/$category"
         } else {
             defaultDropDir to "Download/Vela"
         }
@@ -461,12 +457,7 @@ object NetworkUtils {
         val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
             ?: guessMimeFromName(plan.safeName)
         val msRelPath = mediaStoreRelativePath(plan)
-        val collection: Uri = when {
-            hasNestedDir -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            sortByCategory && plan.category == "Images" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            sortByCategory && plan.category == "Videos" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        }
+        val collection: Uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         val mediaUri = runCatching {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, plan.safeName)

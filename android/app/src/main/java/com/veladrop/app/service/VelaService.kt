@@ -180,7 +180,7 @@ class VelaService : Service() {
                     sizeBytes = 3_420_000L,
                     sentBytes = 940_000L,
                     pct = 27,
-                    savedFolder = "Gallery · Pictures/Vela",
+                    savedFolder = "Download/Vela/Images",
                     via = ProtocolConstants.VIA_DIRECT_LAN,
                 )
             )
@@ -191,8 +191,8 @@ class VelaService : Service() {
             app.repository.completeIncoming(
                 transferId = id,
                 filename = "IMG_2026_Celestial.png",
-                savedPath = "${VelaConfig.GALLERY_DIR}/IMG_2026_Celestial.png",
-                savedFolder = "Gallery · Pictures/Vela",
+                savedPath = "${VelaConfig.DEFAULT_DROP_DIR}/Images/IMG_2026_Celestial.png",
+                savedFolder = "Download/Vela/Images",
                 autoOpened = false,
                 via = ProtocolConstants.VIA_DIRECT_LAN,
                 ok = true,
@@ -267,9 +267,9 @@ class VelaService : Service() {
                     batchId = batchId,
                     index = 0,
                     transferId = items[0].transferId,
-                    savedPath = "${VelaConfig.GALLERY_DIR}/${items[0].filename}",
-                    saveDir = VelaConfig.GALLERY_DIR,
-                    savedFolder = "Pictures/Vela",
+                    savedPath = "${VelaConfig.DEFAULT_DROP_DIR}/Images/${items[0].filename}",
+                    saveDir = "${VelaConfig.DEFAULT_DROP_DIR}/Images",
+                    savedFolder = "Download/Vela/Images",
                     writtenBytes = items[0].sizeBytes,
                     ok = true,
                 )
@@ -303,7 +303,7 @@ class VelaService : Service() {
                     )
                 }
                 delay(200L)
-                val folder = if (item.mime.startsWith("image/")) VelaConfig.GALLERY_DIR else app.config.dropDirPath
+                val folder = if (item.mime.startsWith("image/")) "${VelaConfig.DEFAULT_DROP_DIR}/Images" else app.config.dropDirPath
                 app.repository.markIncomingBatchItemPeeling(
                     batchId = batchId,
                     index = item.index,

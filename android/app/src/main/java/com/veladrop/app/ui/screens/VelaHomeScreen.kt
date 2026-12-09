@@ -761,7 +761,7 @@ fun VelaHomeScreen(
                                             icon = Icons.Rounded.Folder,
                                             title = "Auto-Sort by File Category",
                                             subtitle = if (sortByCategory) {
-                                                "Sort into Pictures, Movies & Download categories"
+                                                "Sort into Download/Vela/<Category> folders"
                                             } else {
                                                 "Save directly to Download/Vela"
                                             },
