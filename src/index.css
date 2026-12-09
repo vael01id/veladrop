@@ -3,3 +3,45 @@
 html {
   scroll-behavior: smooth;
 }
+
+.hero-aurora {
+  background-color: #03040c;
+  background-image:
+    radial-gradient(
+      ellipse 46% 36% at 50% 6%,
+      rgba(134, 219, 178, 0.36) 0%,
+      rgba(124, 152, 238, 0.2) 48%,
+      transparent 76%
+    ),
+    radial-gradient(
+      ellipse 68% 60% at 50% 42%,
+      rgba(37, 84, 245, 0.72) 0%,
+      rgba(22, 54, 184, 0.45) 48%,
+      transparent 78%
+    ),
+    radial-gradient(
+      ellipse 35% 75% at 0% 50%,
+      rgba(3, 4, 12, 0.92) 0%,
+      transparent 75%
+    ),
+    radial-gradient(
+      ellipse 35% 75% at 100% 50%,
+      rgba(3, 4, 12, 0.92) 0%,
+      transparent 75%
+    );
+}
+
+.hero-fluted {
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.05) 0px,
+    rgba(255, 255, 255, 0.015) 14px,
+    rgba(0, 0, 0, 0.22) 28px,
+    rgba(255, 255, 255, 0.04) 42px
+  );
+  mask-image: radial-gradient(
+    ellipse 85% 90% at 50% 35%,
+    black 35%,
+    transparent 90%
+  );
+}
