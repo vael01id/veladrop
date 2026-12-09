@@ -21,6 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-react'
+import { VelaLogo } from '../VelaLogo'
 
 type TrayView = 'main' | 'settings' | 'activity'
 type AppearancePref = 'auto' | 'dark' | 'light'
@@ -89,33 +90,6 @@ function formatCountdown(totalSeconds: number): string {
   const m = Math.floor(totalSeconds / 60)
   const s = totalSeconds % 60
   return `${m}:${String(s).padStart(2, '0')}`
-}
-
-function VelaSailMark({ size = 20 }: { size?: number }) {
-  return (
-    <svg
-      viewBox="0 0 100 100"
-      width={size}
-      height={size}
-      className="tray-sail-svg"
-      aria-hidden="true"
-    >
-      <path
-        fill="currentColor"
-        opacity="0.72"
-        d="M 52.8,29.5 C 49.6,41.6 42.6,52.8 31.2,61.0 Q 21.8,62.4 13.8,66.8 C 20.6,56.2 37.2,42.8 52.8,29.5 Z"
-      />
-      <path
-        fill="currentColor"
-        d="M 58.6,17.2 C 72.4,25.0 81.8,41.2 79.2,57.8 Q 78.4,61.8 76.8,64.4 Q 59.2,58.8 39.8,60.6 C 51.4,51.4 59.0,36.6 58.6,17.2 Z"
-      />
-      <path
-        fill="currentColor"
-        opacity="0.88"
-        d="M 9.6,76.8 Q 50.0,53.2 90.4,76.8 Q 50.0,61.4 9.6,76.8 Z"
-      />
-    </svg>
-  )
 }
 
 function MonochromeSwitch({
@@ -336,7 +310,10 @@ export function DesktopTrayReplica() {
             <>
               <header className="tray-header">
                 <span className="tray-brand-icon" aria-hidden="true">
-                  <VelaSailMark size={20} />
+                  <VelaLogo
+                    className="tray-mark-svg h-5 w-5"
+                    monochrome={resolvedTheme === 'light'}
+                  />
                 </span>
                 <input
                   type="text"
@@ -801,7 +778,10 @@ export function DesktopTrayReplica() {
 
               <footer className="tray-footer">
                 <div className="tray-footer-brand">
-                  <VelaSailMark size={14} />
+                  <VelaLogo
+                    className="tray-mark-svg h-3.5 w-3.5"
+                    monochrome={resolvedTheme === 'light'}
+                  />
                   <span>Vela 2.1</span>
                 </div>
                 <button
@@ -903,7 +883,10 @@ export function DesktopTrayReplica() {
 
               <footer className="tray-footer">
                 <div className="tray-footer-brand">
-                  <VelaSailMark size={14} />
+                  <VelaLogo
+                    className="tray-mark-svg h-3.5 w-3.5"
+                    monochrome={resolvedTheme === 'light'}
+                  />
                   <span>Vela 2.1</span>
                 </div>
                 <button
