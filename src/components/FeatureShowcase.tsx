@@ -54,13 +54,13 @@ const STAGE_TABS: StageTab[] = [
   },
   {
     id: 'android',
-    label: 'Android Mini-Gallery',
-    subtitle: 'Quick Beam edge sheet & stack drag',
+    label: 'Mini-Gallery',
+    subtitle: 'Android edge sheet with album chips & stack drag',
     icon: Smartphone,
   },
   {
     id: 'pairing',
-    label: 'Offline Pairing & QR',
+    label: 'Pairing & QR',
     subtitle: 'BLE, NFC HCE, Tailscale mesh & browser Web Drop',
     icon: QrCode,
   },
@@ -73,12 +73,12 @@ export function FeatureShowcase({ version }: FeatureShowcaseProps) {
   return (
     <div className="mx-auto w-full">
       {/* Raycast-style segmented mode bar */}
-      <div className="mb-5 flex flex-col items-center justify-between gap-4 sm:flex-row">
-        <div>
+      <div className="mb-5 flex flex-col items-start justify-between gap-4 lg:flex-row lg:items-center">
+        <div className="min-w-0">
           <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#6d778a]">
             Interactive Preview
           </p>
-          <p className="mt-0.5 text-[14px] text-[#9aa4b5]">
+          <p className="mt-0.5 truncate text-[14px] text-[#9aa4b5]">
             {currentTab.subtitle}
           </p>
         </div>
@@ -86,7 +86,7 @@ export function FeatureShowcase({ version }: FeatureShowcaseProps) {
         <div
           role="tablist"
           aria-label="Vela product surfaces"
-          className="inline-flex shrink-0 flex-wrap items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+          className="inline-flex shrink-0 flex-wrap items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] sm:flex-nowrap"
         >
           {STAGE_TABS.map((tab) => {
             const Icon = tab.icon
@@ -98,7 +98,7 @@ export function FeatureShowcase({ version }: FeatureShowcaseProps) {
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => setActiveTab(tab.id)}
-                className="relative inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors"
+                className="relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors"
               >
                 {isActive && (
                   <motion.span
@@ -123,8 +123,8 @@ export function FeatureShowcase({ version }: FeatureShowcaseProps) {
         </div>
       </div>
 
-      {/* Main Obsidian Hardware Frame */}
-      <div className="stage-grid-bg relative overflow-hidden rounded-[22px] border border-white/[0.09] p-4 shadow-[0_32px_90px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.08)] sm:p-8">
+      {/* Main Obsidian Hardware Frame — fixed height on desktop so switching tabs never shifts layout */}
+      <div className="stage-grid-bg relative flex flex-col justify-center overflow-hidden rounded-[22px] border border-white/[0.09] p-4 shadow-[0_32px_90px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.08)] sm:p-8 lg:min-h-[578px]">
         <AnimatePresence mode="wait">
           <motion.div
             key={activeTab}
@@ -157,8 +157,8 @@ interface MockDevice {
 }
 
 const PAIRED_DEVICES: MockDevice[] = [
-  { id: 'xiaomi', name: 'Xiaomi CPH2585', kind: 'phone', status: 'LAN', portal: true },
-  { id: 'arch', name: 'Arch-Syid', kind: 'laptop', status: 'Offline' },
+  { id: 'pixel', name: 'Pixel 9 Pro', kind: 'phone', status: 'LAN', portal: true },
+  { id: 'workstation', name: 'Linux Workstation', kind: 'laptop', status: 'Offline' },
 ]
 
 function ToggleSwitch({
@@ -196,11 +196,11 @@ function ToggleSwitch({
 
 function InteractiveTrayStage({ version }: { version: string }) {
   const [query, setQuery] = useState('')
-  const [selectedId, setSelectedId] = useState('xiaomi')
+  const [selectedId, setSelectedId] = useState('pixel')
   const [view, setView] = useState<'main' | 'settings'>('main')
   const [actionsOpen, setActionsOpen] = useState(false)
   const [everyoneOn, setEveryoneOn] = useState(false)
-  const [pairedVivo, setPairedVivo] = useState(false)
+  const [pairedNearby, setPairedNearby] = useState(false)
   const [copiedIp, setCopiedIp] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
 
@@ -216,10 +216,10 @@ function InteractiveTrayStage({ version }: { version: string }) {
     return () => window.clearTimeout(timer)
   }, [toast])
 
-  const allPaired: MockDevice[] = pairedVivo
+  const allPaired: MockDevice[] = pairedNearby
     ? [
         ...PAIRED_DEVICES,
-        { id: 'vivo', name: 'Vivo V2322', kind: 'phone', status: 'LAN' },
+        { id: 'galaxy', name: 'Galaxy S25', kind: 'phone', status: 'LAN' },
       ]
     : PAIRED_DEVICES
 
@@ -227,7 +227,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
   const filteredPaired = allPaired.filter((d) =>
     d.name.toLowerCase().includes(q),
   )
-  const showNearby = !pairedVivo && ('vivo v2322'.includes(q) || q === '')
+  const showNearby = !pairedNearby && ('galaxy s25'.includes(q) || q === '')
   const activeDevice =
     allPaired.find((d) => d.id === selectedId && d.status === 'LAN') ??
     allPaired[0]
@@ -345,7 +345,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                         <Smartphone className="h-4 w-4 text-[#8b95a5]" />
                         <div>
                           <div className="text-[13px] font-medium leading-tight text-[#f5f7fa]">
-                            Vivo V2322
+                            Galaxy S25
                           </div>
                           <div className="mt-0.5 text-[11px] text-[#6d778a]">
                             Nearby
@@ -355,9 +355,9 @@ function InteractiveTrayStage({ version }: { version: string }) {
                       <button
                         type="button"
                         onClick={() => {
-                          setPairedVivo(true)
-                          setSelectedId('vivo')
-                          triggerToast('Paired Vivo V2322 over TLS 1.3')
+                          setPairedNearby(true)
+                          setSelectedId('galaxy')
+                          triggerToast('Paired Galaxy S25 over TLS 1.3')
                         }}
                         className="cursor-pointer rounded-lg border border-white/[0.1] bg-[#242a38] px-3 py-1 text-[12px] font-medium text-[#f5f7fa] transition-colors hover:bg-[#2d3547]"
                       >
@@ -597,7 +597,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                   <div className="obsidian-subsurface divide-y divide-white/[0.06] rounded-xl text-[12.5px]">
                     <div className="flex items-center justify-between px-3.5 py-2.5">
                       <span className="text-[#d6dde8]">Device</span>
-                      <span className="text-[#8b95a5]">MyBookHypeAMD</span>
+                      <span className="text-[#8b95a5]">Studio Desktop</span>
                     </div>
                     <div className="flex items-center justify-between px-3.5 py-2.5">
                       <span className="text-[#d6dde8]">Tailscale</span>
@@ -609,7 +609,7 @@ function InteractiveTrayStage({ version }: { version: string }) {
                         }}
                         className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-[#d6dde8] hover:text-white"
                       >
-                        100.91.173.67
+                        100.64.0.12
                         {copiedIp ? (
                           <Check className="h-3.5 w-3.5 text-[#34d399]" />
                         ) : (
@@ -773,7 +773,7 @@ function InteractivePortalStage() {
               />
               <span>
                 {phase === 'beaming'
-                  ? `Beaming to Xiaomi CPH2585…`
+                  ? 'Beaming to Pixel 9 Pro…'
                   : 'Celestial Portal · Top Edge Ready'}
               </span>
             </div>
@@ -830,7 +830,7 @@ function InteractivePortalStage() {
             {/* Action Row */}
             <div className="mt-3.5 flex items-center justify-between">
               <span className="text-[11.5px] text-[#6d778a]">
-                Xiaomi CPH2585 → MyBookHypeAMD
+                Pixel 9 Pro → Studio Desktop
               </span>
               <div className="flex items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#1a1e28] px-2.5 py-1 text-[11.5px] font-medium text-[#d6dde8]">
@@ -1001,7 +1001,7 @@ function InteractiveAndroidStage() {
                 className="flex-1 cursor-pointer rounded-xl bg-[#f5f7fa] py-2 text-[12px] font-semibold text-[#0b0d12] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {sentNotice
-                  ? 'Beamed to MyBookHypeAMD'
+                  ? 'Beamed to Studio Desktop'
                   : `Beam Stack (${selected.length})`}
               </button>
               <span className="rounded-xl border border-white/[0.08] bg-[#1a1e28] px-3 py-2 text-[11.5px] font-medium text-[#b4bece]">
@@ -1133,7 +1133,7 @@ function InteractivePairingStage() {
                 Scan to Drop Files from Any Browser
               </div>
               <div className="mt-1 rounded-lg border border-white/[0.08] bg-[#1a1e28] px-3 py-1 font-mono text-[11.5px] text-[#9aa4b5]">
-                https://192.168.0.103:3112/drop
+                https://192.168.1.24:3112/drop
               </div>
             </>
           )}
@@ -1171,11 +1171,11 @@ function InteractivePairingStage() {
               <div className="obsidian-subsurface divide-y divide-white/[0.06] rounded-xl text-[12.5px]">
                 <div className="flex items-center justify-between px-3.5 py-2.5">
                   <span className="text-[#f5f7fa]">LAN Direct</span>
-                  <span className="font-mono text-[#8b95a5]">192.168.0.103:3112</span>
+                  <span className="font-mono text-[#8b95a5]">192.168.1.24:3112</span>
                 </div>
                 <div className="flex items-center justify-between px-3.5 py-2.5">
                   <span className="text-[#f5f7fa]">Tailscale Mesh</span>
-                  <span className="font-mono text-[#8b95a5]">100.91.173.67:3112</span>
+                  <span className="font-mono text-[#8b95a5]">100.64.0.12:3112</span>
                 </div>
                 <div className="flex items-center justify-between px-3.5 py-2.5">
                   <span className="text-[#f5f7fa]">BLE Beacon</span>
