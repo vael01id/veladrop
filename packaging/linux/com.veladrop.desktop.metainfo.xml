@@ -25,6 +25,11 @@
   <url type="bugtracker">https://github.com/vael01id/veladrop/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="2.1.5" date="2026-12-09">
+      <description>
+        <p>Ultra-low Linux idle memory (~4.3 MB PSS / ~5.2 MB RSS via single-thread Tokio, ring-only TLS, HTTP/1.1-only hyper, M_ARENA_MAX=1, and smaps-verified MADV_DONTNEED) and the Obsidian Pearl V-Wing icon across Windows, Android, and Linux.</p>
+      </description>
+    </release>
     <release version="2.1.3" date="2026-12-09">
       <description>
         <p>Split-process Linux architecture (&lt;15 MB idle RAM), Live Save Folder picker, Cool Slate-Obsidian monochrome UI, and Celestial Portal drag-drop fixes.</p>

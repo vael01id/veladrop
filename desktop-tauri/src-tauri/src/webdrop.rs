@@ -423,15 +423,14 @@ pub fn render_web_drop_html(device_name: &str, active: bool) -> String {
   <section class="glass"><div class="inner">
     <div class="brand">
       <div class="mark" aria-hidden="true">
-        <svg viewBox="0 0 100 100" width="38" height="38">
+        <svg viewBox="0 0 100 100" width="38" height="38" fill="none">
           <defs>
-            <linearGradient id="bg" x1="50%" y1="0%" x2="50%" y2="100%"><stop offset="0%" stop-color="#1C2842"/><stop offset="100%" stop-color="#090D16"/></linearGradient>
-            <linearGradient id="fg" x1="88%" y1="12%" x2="14%" y2="92%"><stop offset="0%" stop-color="#D6ECFF"/><stop offset="100%" stop-color="#93C5FD"/></linearGradient>
+            <linearGradient id="bg" x1="18%" y1="6%" x2="82%" y2="96%"><stop offset="0%" stop-color="#171B24"/><stop offset="48%" stop-color="#0F121A"/><stop offset="100%" stop-color="#0B0E14"/></linearGradient>
+            <linearGradient id="rim" x1="50%" y1="2%" x2="50%" y2="98%"><stop offset="0%" stop-color="#AEA79C" stop-opacity="0.88"/><stop offset="60%" stop-color="#343842" stop-opacity="0.52"/><stop offset="100%" stop-color="#222630" stop-opacity="0.58"/></linearGradient>
           </defs>
-          <rect width="100" height="100" rx="22" fill="url(#bg)"/>
-          <path fill="url(#fg)" d="M 53.3,31.3 C 50.6,41.8 44.5,51.6 34.5,59.0 Q 25.6,60.2 18.5,64.0 C 24.4,54.8 39.2,43.0 53.3,31.3 Z"/>
-          <path fill="#F4FAFF" d="M 58.2,20.6 C 70.5,27.5 78.8,41.8 76.5,56.5 Q 75.8,60.0 74.4,62.3 Q 58.8,57.4 41.5,58.9 C 51.8,50.8 58.6,37.8 58.2,20.6 Z"/>
-          <path fill="#BAE6FD" d="M 11.8,73.2 Q 50.0,51.4 88.2,73.2 Q 50.0,58.9 11.8,73.2 Z"/>
+          <rect x="2.6" y="2.6" width="94.8" height="94.8" rx="22.5" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.35"/>
+          <path fill="#B8B2A8" d="M 86.4 31.0 C 81.4 40.4, 75.6 50.0, 69.2 56.6 C 63.6 61.6, 56.8 61.2, 51.4 54.4 C 56.8 43.4, 65.4 31.4, 79.0 31.0 Z"/>
+          <path fill="#FAFBFD" d="M 13.6 31.0 C 27.6 30.8, 36.2 35.0, 44.2 48.2 C 49.6 57.0, 55.2 65.0, 65.8 63.4 C 67.6 63.1, 69.2 62.4, 70.6 61.4 C 65.0 70.6, 58.6 78.6, 49.8 78.8 C 41.6 79.0, 36.8 73.4, 31.2 63.4 C 25.0 52.2, 19.2 41.2, 13.6 31.0 Z"/>
         </svg>
       </div>
       <div>

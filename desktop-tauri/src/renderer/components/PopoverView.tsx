@@ -278,28 +278,23 @@ function buildMockPreviewState(
   };
 }
 
-function VelaSailMark({ size = 20 }: { size?: number }) {
+function VelaMark({ size = 20 }: { size?: number }) {
   return (
     <svg
-      viewBox="0 0 100 100"
+      viewBox="8 24 84 60"
       width={size}
-      height={size}
-      className="tray-sail-svg"
+      height={Math.round((size * 60) / 84)}
+      className="tray-mark-svg"
+      fill="none"
       aria-hidden="true"
     >
       <path
-        fill="currentColor"
-        opacity="0.72"
-        d="M 52.8,29.5 C 49.6,41.6 42.6,52.8 31.2,61.0 Q 21.8,62.4 13.8,66.8 C 20.6,56.2 37.2,42.8 52.8,29.5 Z"
+        fill="var(--tray-mark-wing-right)"
+        d="M 86.4 31.0 C 81.4 40.4, 75.6 50.0, 69.2 56.6 C 63.6 61.6, 56.8 61.2, 51.4 54.4 C 56.8 43.4, 65.4 31.4, 79.0 31.0 Z"
       />
       <path
-        fill="currentColor"
-        d="M 58.6,17.2 C 72.4,25.0 81.8,41.2 79.2,57.8 Q 78.4,61.8 76.8,64.4 Q 59.2,58.8 39.8,60.6 C 51.4,51.4 59.0,36.6 58.6,17.2 Z"
-      />
-      <path
-        fill="currentColor"
-        opacity="0.88"
-        d="M 9.6,76.8 Q 50.0,53.2 90.4,76.8 Q 50.0,61.4 9.6,76.8 Z"
+        fill="var(--tray-mark-wing-left)"
+        d="M 13.6 31.0 C 27.6 30.8, 36.2 35.0, 44.2 48.2 C 49.6 57.0, 55.2 65.0, 65.8 63.4 C 67.6 63.1, 69.2 62.4, 70.6 61.4 C 65.0 70.6, 58.6 78.6, 49.8 78.8 C 41.6 79.0, 36.8 73.4, 31.2 63.4 C 25.0 52.2, 19.2 41.2, 13.6 31.0 Z"
       />
     </svg>
   );
@@ -1115,7 +1110,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
         <>
           <header className="tray-header">
             <div className="tray-brand-icon" title="Vela">
-              <VelaSailMark size={20} />
+              <VelaMark size={20} />
             </div>
             <input
               ref={searchInputRef}
@@ -1740,7 +1735,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
 
           <footer className="tray-footer">
             <div className="tray-footer-brand">
-              <VelaSailMark size={14} />
+              <VelaMark size={14} />
               <span>Vela 2.1</span>
             </div>
             <button type="button" className="tray-footer-cmd" onClick={handleBack}>
@@ -1895,7 +1890,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
 
           <footer className="tray-footer">
             <div className="tray-footer-brand">
-              <VelaSailMark size={14} />
+              <VelaMark size={14} />
               <span>Vela 2.1</span>
             </div>
             <button type="button" className="tray-footer-cmd" onClick={handleBack}>
@@ -1985,7 +1980,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
 
           <footer className="tray-footer">
             <div className="tray-footer-brand">
-              <VelaSailMark size={14} />
+              <VelaMark size={14} />
               <span>Vela 2.1</span>
             </div>
             <button type="button" className="tray-footer-cmd" onClick={handleBack}>

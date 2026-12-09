@@ -130,45 +130,35 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 
 fn draw_vela_glyph(cr: &cairo::Context, cx: f64, cy: f64, scale: f64, dark: bool) {
     let _ = cr.save();
-    cr.translate(cx - 50.0 * scale, cy - 50.0 * scale);
+    cr.translate(cx - 50.0 * scale, cy - 54.9 * scale);
     cr.scale(scale, scale);
 
-    // Foresail
-    cr.move_to(53.3, 31.3);
-    cr.curve_to(50.6, 41.8, 44.5, 51.6, 34.5, 59.0);
-    cr.curve_to(28.5, 59.8, 23.0, 61.5, 18.5, 64.0);
-    cr.curve_to(24.4, 54.8, 39.2, 43.0, 53.3, 31.3);
+    // Right Recessed Wing
+    cr.move_to(86.4, 31.0);
+    cr.curve_to(81.4, 40.4, 75.6, 50.0, 69.2, 56.6);
+    cr.curve_to(63.6, 61.6, 56.8, 61.2, 51.4, 54.4);
+    cr.curve_to(56.8, 43.4, 65.4, 31.4, 79.0, 31.0);
     cr.close_path();
     if dark {
-        cr.set_source_rgba(0.65, 0.83, 1.0, 0.92);
+        cr.set_source_rgba(0.76, 0.73, 0.69, 0.92);
     } else {
-        cr.set_source_rgba(0.05, 0.35, 0.97, 0.85);
+        cr.set_source_rgba(0.35, 0.39, 0.46, 0.88);
     }
     let _ = cr.fill();
 
-    // Mainsail
-    cr.move_to(58.2, 20.6);
-    cr.curve_to(70.5, 27.5, 78.8, 41.8, 76.5, 56.5);
-    cr.curve_to(76.0, 58.8, 75.3, 60.8, 74.4, 62.3);
-    cr.curve_to(64.0, 59.0, 52.8, 57.9, 41.5, 58.9);
-    cr.curve_to(51.8, 50.8, 58.6, 37.8, 58.2, 20.6);
+    // Left Foreground Wing
+    cr.move_to(13.6, 31.0);
+    cr.curve_to(27.6, 30.8, 36.2, 35.0, 44.2, 48.2);
+    cr.curve_to(49.6, 57.0, 55.2, 65.0, 65.8, 63.4);
+    cr.curve_to(67.6, 63.1, 69.2, 62.4, 70.6, 61.4);
+    cr.curve_to(65.0, 70.6, 58.6, 78.6, 49.8, 78.8);
+    cr.curve_to(41.6, 79.0, 36.8, 73.4, 31.2, 63.4);
+    cr.curve_to(25.0, 52.2, 19.2, 41.2, 13.6, 31.0);
     cr.close_path();
     if dark {
-        cr.set_source_rgba(0.96, 0.98, 1.0, 0.98);
+        cr.set_source_rgba(0.98, 0.985, 0.99, 0.98);
     } else {
-        cr.set_source_rgba(0.06, 0.09, 0.16, 0.96);
-    }
-    let _ = cr.fill();
-
-    // Horizon arc
-    cr.move_to(11.8, 73.2);
-    cr.curve_to(36.0, 58.5, 64.0, 58.5, 88.2, 73.2);
-    cr.curve_to(64.0, 63.5, 36.0, 63.5, 11.8, 73.2);
-    cr.close_path();
-    if dark {
-        cr.set_source_rgba(0.73, 0.90, 0.99, 0.95);
-    } else {
-        cr.set_source_rgba(0.05, 0.35, 0.97, 0.92);
+        cr.set_source_rgba(0.06, 0.08, 0.12, 0.96);
     }
     let _ = cr.fill();
 

@@ -1903,6 +1903,8 @@ body,
   --tray-section: #6e788a;
   --tray-icon: #9aa5b6;
   --tray-online: #f5f7fa;
+  --tray-mark-wing-left: #fafbfd;
+  --tray-mark-wing-right: #a69f95;
   --tray-toggle-on-bg: #f5f7fa;
   --tray-toggle-on-knob: #14171e;
   --tray-toggle-off-bg: #2b3140;
@@ -1955,6 +1957,8 @@ body,
   --tray-section: #6c7587;
   --tray-icon: #5b6475;
   --tray-online: #111827;
+  --tray-mark-wing-left: #111827;
+  --tray-mark-wing-right: #555c68;
   --tray-toggle-on-bg: #11141b;
   --tray-toggle-on-knob: #ffffff;
   --tray-toggle-off-bg: #d5dbe6;
@@ -2006,7 +2010,7 @@ body,
   flex-shrink: 0;
 }
 
-.tray-sail-svg {
+.tray-mark-svg {
   display: block;
 }
 

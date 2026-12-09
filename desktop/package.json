@@ -1,7 +1,7 @@
 {
   "name": "veladrop-desktop",
   "productName": "Vela",
-  "version": "2.1.3",
+  "version": "2.1.5",
   "private": true,
   "description": "Vela Desktop — Celestial P2P File & Clipboard Bridge for Windows",
   "main": "dist-electron/main.cjs",

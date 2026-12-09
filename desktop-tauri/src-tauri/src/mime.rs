@@ -257,17 +257,6 @@ fn sample_cubic(p0: Pt, p1: Pt, p2: Pt, p3: Pt, steps: usize, out: &mut Vec<Pt>)
     }
 }
 
-fn sample_quad(p0: Pt, p1: Pt, p2: Pt, steps: usize, out: &mut Vec<Pt>) {
-    for i in 1..=steps {
-        let t = i as f64 / steps as f64;
-        let mt = 1.0 - t;
-        out.push((
-            mt * mt * p0.0 + 2.0 * mt * t * p1.0 + t * t * p2.0,
-            mt * mt * p0.1 + 2.0 * mt * t * p1.1 + t * t * p2.1,
-        ));
-    }
-}
-
 fn point_in_poly(px: f64, py: f64, poly: &[Pt]) -> bool {
     let mut inside = false;
     let n = poly.len();
@@ -283,33 +272,32 @@ fn point_in_poly(px: f64, py: f64, poly: &[Pt]) -> bool {
     inside
 }
 
-fn build_vela_mark_polygons() -> [Vec<Pt>; 3] {
+fn build_vela_mark_polygons() -> [Vec<Pt>; 2] {
     let scale = 1.18;
-    let map_pt = |(x, y): Pt| (50.0 + (x - 50.0) * scale, 50.0 + (y - 47.0) * scale);
+    let map_pt = |(x, y): Pt| (50.0 + (x - 50.0) * scale, 50.0 + (y - 54.9) * scale);
 
-    let mut foresail = vec![(53.3, 31.3)];
-    sample_cubic((53.3, 31.3), (50.6, 41.8), (44.5, 51.6), (34.5, 59.0), 18, &mut foresail);
-    sample_quad((34.5, 59.0), (25.6, 60.2), (18.5, 64.0), 12, &mut foresail);
-    sample_cubic((18.5, 64.0), (24.4, 54.8), (39.2, 43.0), (53.3, 31.3), 18, &mut foresail);
+    // Right Recessed Wing
+    let mut right_wing = vec![(86.4, 31.0)];
+    sample_cubic((86.4, 31.0), (81.4, 40.4), (75.6, 50.0), (69.2, 56.6), 18, &mut right_wing);
+    sample_cubic((69.2, 56.6), (63.6, 61.6), (56.8, 61.2), (51.4, 54.4), 16, &mut right_wing);
+    sample_cubic((51.4, 54.4), (56.8, 43.4), (65.4, 31.4), (79.0, 31.0), 18, &mut right_wing);
 
-    let mut mainsail = vec![(58.2, 20.6)];
-    sample_cubic((58.2, 20.6), (70.5, 27.5), (78.8, 41.8), (76.5, 56.5), 20, &mut mainsail);
-    sample_quad((76.5, 56.5), (75.8, 60.0), (74.4, 62.3), 8, &mut mainsail);
-    sample_quad((74.4, 62.3), (58.8, 57.4), (41.5, 58.9), 14, &mut mainsail);
-    sample_cubic((41.5, 58.9), (51.8, 50.8), (58.6, 37.8), (58.2, 20.6), 20, &mut mainsail);
-
-    let mut horizon = vec![(11.8, 73.2)];
-    sample_quad((11.8, 73.2), (50.0, 50.6), (88.2, 73.2), 22, &mut horizon);
-    sample_quad((88.2, 73.2), (50.0, 60.0), (11.8, 73.2), 22, &mut horizon);
+    // Left Foreground Wing
+    let mut left_wing = vec![(13.6, 31.0)];
+    sample_cubic((13.6, 31.0), (27.6, 30.8), (36.2, 35.0), (44.2, 48.2), 18, &mut left_wing);
+    sample_cubic((44.2, 48.2), (49.6, 57.0), (55.2, 65.0), (65.8, 63.4), 16, &mut left_wing);
+    sample_cubic((65.8, 63.4), (67.6, 63.1), (69.2, 62.4), (70.6, 61.4), 8, &mut left_wing);
+    sample_cubic((70.6, 61.4), (65.0, 70.6), (58.6, 78.6), (49.8, 78.8), 16, &mut left_wing);
+    sample_cubic((49.8, 78.8), (41.6, 79.0), (36.8, 73.4), (31.2, 63.4), 16, &mut left_wing);
+    sample_cubic((31.2, 63.4), (25.0, 52.2), (19.2, 41.2), (13.6, 31.0), 18, &mut left_wing);
 
     [
-        foresail.into_iter().map(map_pt).collect(),
-        mainsail.into_iter().map(map_pt).collect(),
-        horizon.into_iter().map(map_pt).collect(),
+        right_wing.into_iter().map(map_pt).collect(),
+        left_wing.into_iter().map(map_pt).collect(),
     ]
 }
 
-/// 4x4 supersampled monochrome Vela twin-sail + horizon RGBA glyph for tray icon
+/// 4x4 supersampled monochrome Vela Obsidian Pearl V-wing RGBA glyph for tray icon
 pub fn render_tray_rgba(size: u32, connected: bool, dark_taskbar: bool) -> Vec<u8> {
     let polys = build_vela_mark_polygons();
     let mut rgba = vec![0u8; (size * size * 4) as usize];
@@ -330,10 +318,7 @@ pub fn render_tray_rgba(size: u32, connected: bool, dark_taskbar: bool) -> Vec<u
                 let py = ((y as f64 + (sy as f64 + 0.5) / sub as f64) / size as f64) * 100.0;
                 for sx in 0..sub {
                     let px = ((x as f64 + (sx as f64 + 0.5) / sub as f64) / size as f64) * 100.0;
-                    if point_in_poly(px, py, &polys[0])
-                        || point_in_poly(px, py, &polys[1])
-                        || point_in_poly(px, py, &polys[2])
-                    {
+                    if point_in_poly(px, py, &polys[0]) || point_in_poly(px, py, &polys[1]) {
                         hits += 1;
                     }
                 }
