@@ -38,11 +38,11 @@ function easeOutQuart(t: number): number {
 function createBokehSprites(): HTMLCanvasElement[] {
   return SPRITE_COLORS.map(([inner, mid, outer]) => {
     const sprite = document.createElement('canvas')
-    sprite.width = 32
-    sprite.height = 32
+    sprite.width = 16
+    sprite.height = 16
     const sCtx = sprite.getContext('2d')
     if (sCtx) {
-      const grad = sCtx.createRadialGradient(16, 16, 0.5, 16, 16, 15.5)
+      const grad = sCtx.createRadialGradient(8, 8, 0.5, 8, 8, 7.5)
       grad.addColorStop(0, inner)
       grad.addColorStop(0.28, mid)
       grad.addColorStop(1, outer)
