@@ -70,7 +70,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
         onMouseLeave={handleMouseLeave}
         className="relative flex min-h-[100svh] flex-col items-center justify-start overflow-hidden px-5 pt-[clamp(11rem,22svh,13.5rem)] pb-16 sm:px-6 min-[720px]:justify-center min-[720px]:pt-22 min-[720px]:pb-16 lg:min-h-[clamp(800px,98svh,940px)]"
       >
-        {/* Dual-Pass WebGL2 Celestial Eclipse + Sparkle Shards */}
+        {/* Single-Quad WebGL2 Fluted Optical Glass Celestial Ring */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 overflow-hidden select-none"

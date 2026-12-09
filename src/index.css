@@ -147,6 +147,52 @@ kbd,
   }
 }
 
+/* Global Obsidian scrollbar (arrowless floating pill in Chromium/WebKit, thin dark in Firefox) */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b0d12;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+  border: 2px solid #0b0d12;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(203, 213, 225, 0.44);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: rgba(245, 247, 250, 0.58);
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-corner {
+  background: #0b0d12;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.28) #0b0d12;
+  }
+
+  .thin-dark-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+}
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -156,13 +202,9 @@ kbd,
   display: none;
 }
 
-.thin-dark-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
-}
-
 .thin-dark-scroll::-webkit-scrollbar {
   width: 5px;
+  height: 5px;
 }
 
 .thin-dark-scroll::-webkit-scrollbar-track {
@@ -172,4 +214,8 @@ kbd,
 .thin-dark-scroll::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.14);
   border-radius: 9999px;
+}
+
+.thin-dark-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
 }
