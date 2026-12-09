@@ -109,11 +109,12 @@ struct WaylandPortalApp {
     last_visible_visual: Option<PortalVisualState>,
     genie_card: Option<GenieCardSpec>,
     genie_impact_fired: bool,
-    outgoing_toast: Option<(String, String, Instant)>,
+    outgoing_toast: Option<(String, String, Option<Instant>)>,
     incoming_phase_started: Option<Instant>,
     incoming_birth_pulsed: bool,
     swallowing_capsule: Option<PortalVisualState>,
     drop_grace_until: Option<Instant>,
+    dome_exhaling_only: bool,
     seen_initial_snapshot: bool,
 }
 
@@ -242,6 +243,18 @@ impl WaylandPortalApp {
             || self.anim_ingest > 0.005
             || self.anim_genie_out > 0.001
         {
+            if self.dome_exhaling_only {
+                return (
+                    PortalVisualState::DragPortal {
+                        target_name: String::new(),
+                        armed: false,
+                        dark,
+                    },
+                    PORTAL_W,
+                    PORTAL_H,
+                    KeyboardInteractivity::None,
+                );
+            }
             let fallback = self.last_visible_visual.clone().unwrap_or_else(|| {
                 PortalVisualState::DragPortal {
                     target_name: self.target_name(),
@@ -281,6 +294,9 @@ impl WaylandPortalApp {
         if let Some(d) = self.drop_grace_until {
             if Instant::now() >= d {
                 self.drop_grace_until = None;
+                if self.genie_card.is_none() {
+                    self.dome_exhaling_only = true;
+                }
             }
         }
 
@@ -294,31 +310,43 @@ impl WaylandPortalApp {
             if card.progress >= 1.0 {
                 self.genie_card = None;
                 self.genie_impact_fired = false;
+                self.dome_exhaling_only = true;
             }
         }
 
-        // Advance Outgoing Sent Hold (1.1s) -> 440ms S-curve Genie swallow
-        if let Some((filename, peer_name, ts)) = self.outgoing_toast.clone() {
-            if ts.elapsed() >= Duration::from_millis(1100) && self.genie_card.is_none() {
-                self.outgoing_toast = None;
-                self.swallowing_capsule = Some(PortalVisualState::OutgoingComplete {
-                    filename,
-                    peer_name,
-                    dark: self.dark_mode(),
+        // Advance Outgoing Sent Hold (0.26s unfurl + 1.1s hold) -> 440ms S-curve Genie swallow
+        let mut outgoing_genie_in = 0.0;
+        if let Some((filename, peer_name, shown_at)) = self.outgoing_toast.clone() {
+            if self.genie_card.is_none() {
+                let start = shown_at.unwrap_or_else(|| {
+                    let now = Instant::now();
+                    self.outgoing_toast = Some((filename.clone(), peer_name.clone(), Some(now)));
+                    now
                 });
-                self.anim_genie_out = 0.001;
-                self.anim_ingest = 0.70;
+                let el = start.elapsed().as_secs_f64();
+                if el < 0.26 {
+                    outgoing_genie_in = (el / 0.26).clamp(0.001, 1.0);
+                } else if el >= 1.36 {
+                    self.outgoing_toast = None;
+                    self.swallowing_capsule = Some(PortalVisualState::OutgoingComplete {
+                        filename,
+                        peer_name,
+                        dark: self.dark_mode(),
+                    });
+                    self.anim_genie_out = 0.001;
+                    self.anim_ingest = 0.70;
+                }
             }
         }
 
         // Advance 4-Beat Incoming emergence (240ms portal-open -> 480ms genie-in -> 4s hold -> 440ms swallow)
-        self.capsule_hidden = self.genie_card.is_some();
-        self.anim_genie_in = 0.0;
+        let mut incoming_beat1_hidden = false;
+        self.anim_genie_in = outgoing_genie_in;
         if let Some((filename, peer_name, _, _)) = self.incoming_toast.clone() {
             let started = *self.incoming_phase_started.get_or_insert_with(Instant::now);
             let el = started.elapsed().as_secs_f64();
             if el < 0.24 {
-                self.capsule_hidden = true;
+                incoming_beat1_hidden = true;
                 if el >= 0.11 && !self.incoming_birth_pulsed {
                     self.incoming_birth_pulsed = true;
                     self.anim_ingest = 0.65;
@@ -345,6 +373,8 @@ impl WaylandPortalApp {
             if self.anim_genie_out >= 1.0 {
                 self.anim_genie_out = 0.0;
                 self.swallowing_capsule = None;
+                self.last_visible_visual = None;
+                self.dome_exhaling_only = true;
             }
         }
 
@@ -359,15 +389,24 @@ impl WaylandPortalApp {
             .and_then(|s| s.active_transfer.as_ref())
             .map(|t| t.pct as f64);
 
-        let wants_open = self.drag_active
+        let has_active_state = self.drag_active
             || self.manual_open
             || self.genie_card.is_some()
-            || self.drop_grace_until.is_some()
             || self.swallowing_capsule.is_some()
             || self.outgoing_toast.is_some()
             || self.incoming_toast.is_some()
             || has_pair
             || transfer_pct.is_some();
+        if has_active_state || (self.anim_open <= 0.005 && self.anim_ingest <= 0.005) {
+            self.dome_exhaling_only = false;
+        }
+
+        self.capsule_hidden = self.genie_card.is_some()
+            || self.drop_grace_until.is_some()
+            || self.dome_exhaling_only
+            || incoming_beat1_hidden;
+
+        let wants_open = has_active_state || self.drop_grace_until.is_some();
 
         if wants_open || self.anim_genie_out > 0.001 {
             self.anim_opening = true;
@@ -421,9 +460,12 @@ impl WaylandPortalApp {
     fn sync_state_and_draw(&mut self, qh: &QueueHandle<Self>) {
 
         let (next_visual, next_w, next_h, kb_mode) = self.desired_state();
-        if !matches!(next_visual, PortalVisualState::IdleSensor) {
+        if !matches!(next_visual, PortalVisualState::IdleSensor)
+            && self.swallowing_capsule.is_none()
+            && !self.dome_exhaling_only
+        {
             self.last_visible_visual = Some(next_visual.clone());
-        } else {
+        } else if matches!(next_visual, PortalVisualState::IdleSensor) {
             self.last_visible_visual = None;
         }
         let size_changed = next_w != self.target_w || next_h != self.target_h;
@@ -503,6 +545,7 @@ impl WaylandPortalApp {
             if self.last_history_id.as_deref() != Some(&first.id) {
                 self.last_history_id = Some(first.id.clone());
                 if first.direction == "in" && first.ok {
+                    self.dome_exhaling_only = false;
                     self.incoming_toast = Some((
                         first.filename.clone(),
                         first.peer_name.clone(),
@@ -512,10 +555,11 @@ impl WaylandPortalApp {
                     self.incoming_phase_started = Some(Instant::now());
                     self.incoming_birth_pulsed = false;
                 } else if first.direction == "out" && first.ok {
+                    self.dome_exhaling_only = false;
                     self.outgoing_toast = Some((
                         first.filename.clone(),
                         first.peer_name.clone(),
-                        Instant::now(),
+                        None,
                     ));
                 }
             }
@@ -660,6 +704,7 @@ pub fn spawn_wayland_portal(
         incoming_birth_pulsed: false,
         swallowing_capsule: None,
         drop_grace_until: None,
+        dome_exhaling_only: false,
         seen_initial_snapshot: false,
     };
 
@@ -677,6 +722,7 @@ pub fn spawn_wayland_portal(
                     match cmd {
                         PortalCommand::UpdateSnapshot(snap) => app.handle_snapshot(snap),
                         PortalCommand::ToggleManualPortal => {
+                            app.dome_exhaling_only = false;
                             app.manual_open = !app.manual_open;
                             app.needs_redraw = true;
                         }
@@ -688,6 +734,7 @@ pub fn spawn_wayland_portal(
                             start_x,
                         } => {
                             app.drop_grace_until = None;
+                            app.dome_exhaling_only = false;
                             app.swallowing_capsule = None;
                             app.anim_genie_out = 0.0;
                             app.target_pointer_x = 0.5;
@@ -1048,6 +1095,7 @@ impl Dispatch<WlDataDevice, ()> for WaylandPortalApp {
                 state.accepted_mime = Some(mime);
                 state.active_offer = Some(offer);
                 state.leave_deadline = None;
+                state.dome_exhaling_only = false;
                 state.anim_genie_out = 0.0;
                 state.target_pointer_x =
                     (x / state.current_w.max(1) as f64).clamp(0.15, 0.85);
