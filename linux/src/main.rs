@@ -1,6 +1,8 @@
 mod clipboard;
 mod config;
 mod discovery;
+mod portal_render;
+mod portal_wayland;
 mod protocol;
 mod receiver;
 mod sender;
@@ -8,16 +10,29 @@ mod state;
 mod tray;
 mod ui;
 
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gtk4::prelude::*;
 use libadwaita as adw;
+use tokio::io::AsyncReadExt;
+use tokio::net::UnixListener;
 
 use crate::state::{AppEngine, UiEvent};
 use crate::tray::{TrayStatus, VelaTray};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn ctl_socket_path() -> PathBuf {
+    let dir = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/tmp".to_string());
+    PathBuf::from(dir).join("veladrop-ctl.sock")
+}
 
 fn print_help() {
     println!(
@@ -28,10 +43,14 @@ fn print_help() {
          \n\
          OPTIONS:\n\
            --background, --minimized   Start quietly in the system tray\n\
+           --toggle-portal             Toggle the Top-Edge Celestial Portal on a running instance\n\
            --x11                       Force GTK X11 backend (GDK_BACKEND=x11)\n\
            --wayland                   Force GTK Wayland backend (GDK_BACKEND=wayland)\n\
            -V, --version               Print version and exit\n\
-           -h, --help                  Print this help message and exit"
+           -h, --help                  Print this help message and exit\n\
+         \n\
+         HYPRLAND KEYBIND TIP:\n\
+           bind = CTRL SHIFT, B, exec, veladrop --toggle-portal"
     );
 }
 
@@ -43,6 +62,17 @@ fn main() {
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
+        return;
+    }
+    if args.iter().any(|a| a == "--toggle-portal") {
+        let sock = ctl_socket_path();
+        if let Ok(mut stream) = UnixStream::connect(&sock) {
+            let _ = stream.write_all(b"toggle-portal\n");
+            let mut ack = [0u8; 8];
+            let _ = stream.read(&mut ack);
+            return;
+        }
+        eprintln!("Vela is not running yet; start veladrop first.");
         return;
     }
 
@@ -70,6 +100,7 @@ fn main() {
 
     {
         let eng = engine.clone();
+        let ui_tx_ctl = ui_tx.clone();
         rt.spawn(async move {
             let port = eng.http_port().await;
             let (scan_tx, scan_rx) = tokio::sync::mpsc::channel(8);
@@ -84,6 +115,26 @@ fn main() {
                     sender::poll_paired_reachability(&eng).await;
                 }
             });
+
+            let sock_path = ctl_socket_path();
+            let _ = std::fs::remove_file(&sock_path);
+            if let Ok(listener) = UnixListener::bind(&sock_path) {
+                loop {
+                    if let Ok((mut stream, _)) = listener.accept().await {
+                        let tx = ui_tx_ctl.clone();
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 64];
+                            if let Ok(n) = stream.read(&mut buf).await {
+                                let cmd = String::from_utf8_lossy(&buf[..n]);
+                                if cmd.trim() == "toggle-portal" {
+                                    let _ = tx.send(UiEvent::TogglePortal).await;
+                                }
+                            }
+                            let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, b"ok\n").await;
+                        });
+                    }
+                }
+            }
         });
     }
 

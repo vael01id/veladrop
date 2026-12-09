@@ -114,6 +114,14 @@ impl Tray for VelaTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
+                label: "Open Top Portal".to_string(),
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.ui_tx.send_blocking(UiEvent::TogglePortal);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 label: "Open Vela Panel".to_string(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.ui_tx.send_blocking(UiEvent::ShowWindow);

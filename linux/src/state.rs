@@ -92,6 +92,7 @@ pub enum UiEvent {
     SetClipboardText(String),
     SetClipboardImagePng(Vec<u8>),
     SetClipboardFiles(Vec<String>),
+    TogglePortal,
     ShowWindow,
     ToggleWindow,
     QuitApp,
@@ -165,6 +166,10 @@ impl AppEngine {
 
     pub async fn set_scan_sender(&self, tx: mpsc::Sender<()>) {
         *self.scan_tx.write().await = Some(tx);
+    }
+
+    pub fn ui_sender(&self) -> async_channel::Sender<UiEvent> {
+        self.ui_tx.clone()
     }
 
     pub async fn trigger_scan(&self) {

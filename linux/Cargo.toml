@@ -44,3 +44,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 hostname = "0.4"
 chrono = "0.4"
 async-channel = "2"
+cairo-rs = "0.20"
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
