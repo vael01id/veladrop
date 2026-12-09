@@ -1,8 +1,15 @@
 pub mod ble;
+#[cfg(feature = "tauri-ui")]
 pub mod commands;
 pub mod config;
 pub mod core;
 pub mod discovery;
+#[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+pub mod linux_daemon;
+#[cfg(target_os = "linux")]
+pub mod linux_ipc;
+#[cfg(target_os = "linux")]
+pub mod linux_native;
 pub mod mime;
 pub mod prober;
 pub mod protocol;
@@ -11,20 +18,25 @@ pub mod sender;
 pub mod state;
 pub mod tls;
 pub mod webdrop;
-#[cfg(target_os = "linux")]
-pub mod linux_native;
 pub mod win32_native;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "tauri-ui")]
 use crate::commands::*;
+#[cfg(feature = "tauri-ui")]
 use crate::core::VelaCore;
+#[cfg(feature = "tauri-ui")]
 use crate::protocol::OverlayMode;
+#[cfg(feature = "tauri-ui")]
 use std::sync::Arc;
+#[cfg(feature = "tauri-ui")]
 use tauri::Manager;
+#[cfg(feature = "tauri-ui")]
 use tauri_plugin_global_shortcut::{Code, Modifiers, ShortcutState};
 
+#[cfg(feature = "tauri-ui")]
 pub fn run() {
     crate::tls::init_crypto_provider();
     let (core, event_rx) = VelaCore::initialize();

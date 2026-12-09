@@ -8,8 +8,9 @@ Summary:        Celestial P2P file & clipboard bridge for Linux and Android
 
 License:        GPL-3.0-or-later
 URL:            https://github.com/vael01id/veladrop
-Requires:       gtk4
-Requires:       libadwaita
+Requires:       gtk3
+Requires:       webkit2gtk4.1
+Requires:       gtk-layer-shell
 
 %description
 Vela is a universal, zero-cloud P2P file and clipboard bridge between your Linux
@@ -23,6 +24,10 @@ mkdir -p %{buildroot}/usr/bin \
          %{buildroot}/usr/share/licenses/veladrop
 
 install -m755 %{_vela_bin} %{buildroot}/usr/bin/veladrop
+if [ -n "%{_vela_ui_bin}" ] && [ -f "%{_vela_ui_bin}" ]; then
+  mkdir -p %{buildroot}/usr/lib/veladrop
+  install -m755 %{_vela_ui_bin} %{buildroot}/usr/lib/veladrop/veladrop-ui
+fi
 install -m644 %{_vela_root}/packaging/linux/com.veladrop.desktop.desktop %{buildroot}/usr/share/applications/com.veladrop.desktop.desktop
 install -m644 %{_vela_root}/packaging/linux/com.veladrop.desktop.metainfo.xml %{buildroot}/usr/share/metainfo/com.veladrop.desktop.metainfo.xml
 install -m644 %{_vela_root}/LICENSE %{buildroot}/usr/share/licenses/veladrop/LICENSE
@@ -36,6 +41,7 @@ done
 
 %files
 /usr/bin/veladrop
+/usr/lib/veladrop/veladrop-ui
 /usr/share/applications/com.veladrop.desktop.desktop
 /usr/share/metainfo/com.veladrop.desktop.metainfo.xml
 /usr/share/icons/hicolor/*/apps/com.veladrop.desktop.png

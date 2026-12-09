@@ -2,6 +2,7 @@
 //! Keeps Windows `win32_native.rs` and React frontend 100% untouched.
 
 use std::collections::HashMap;
+#[cfg(feature = "tauri-ui")]
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -9,10 +10,14 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc};
+#[cfg(feature = "tauri-ui")]
+use std::sync::OnceLock;
 use std::time::Duration;
 
+#[cfg(feature = "tauri-ui")]
 use cairo::{RectangleInt, Region};
+#[cfg(feature = "tauri-ui")]
 use gtk::prelude::*;
 use percent_encoding::percent_decode_str;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
@@ -35,6 +40,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
+#[cfg(feature = "tauri-ui")]
 use crate::protocol::InteractiveRect;
 use crate::win32_native::{
     ClipboardWatcherHandle, CursorPoint, DragEdgeEvent, DragWatcherHandle, NativeProbeEvent,
@@ -129,6 +135,7 @@ pub fn is_system_dark_mode() -> bool {
 // GTK-LAYER-SHELL & TRANSPARENT CLICK-THROUGH OVERLAY
 // =========================================================
 
+#[cfg(feature = "tauri-ui")]
 struct LayerShellFns {
     is_supported: unsafe extern "C" fn() -> libc::c_int,
     is_layer_window: unsafe extern "C" fn(*mut c_void) -> libc::c_int,
@@ -140,11 +147,15 @@ struct LayerShellFns {
     set_keyboard_mode: unsafe extern "C" fn(*mut c_void, libc::c_int),
 }
 
+#[cfg(feature = "tauri-ui")]
 unsafe impl Send for LayerShellFns {}
+#[cfg(feature = "tauri-ui")]
 unsafe impl Sync for LayerShellFns {}
 
+#[cfg(feature = "tauri-ui")]
 static LAYER_SHELL_FNS: OnceLock<Option<LayerShellFns>> = OnceLock::new();
 
+#[cfg(feature = "tauri-ui")]
 fn load_layer_shell() -> Option<&'static LayerShellFns> {
     LAYER_SHELL_FNS
         .get_or_init(|| unsafe {
@@ -176,6 +187,7 @@ fn load_layer_shell() -> Option<&'static LayerShellFns> {
         .as_ref()
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn setup_linux_overlay_window(win: &tauri::WebviewWindow) {
     let win_c = win.clone();
     let _ = win.run_on_main_thread(move || {
@@ -233,6 +245,7 @@ pub fn setup_linux_overlay_window(win: &tauri::WebviewWindow) {
     });
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn apply_linux_overlay_input_rects(
     win: &tauri::WebviewWindow,
     rects: &[InteractiveRect],
@@ -264,6 +277,7 @@ pub fn apply_linux_overlay_input_rects(
     });
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn show_linux_overlay(
     win: &tauri::WebviewWindow,
     rects: &[InteractiveRect],
@@ -279,6 +293,7 @@ pub fn show_linux_overlay(
     });
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn hide_linux_overlay(win: &tauri::WebviewWindow) {
     let win_c = win.clone();
     let _ = win.run_on_main_thread(move || {
@@ -538,7 +553,12 @@ pub fn show_overlay_noactivate(
 ) {
 }
 pub fn hide_overlay_click_through(_hwnd: isize) {}
-pub fn trim_process_working_set() {}
+pub fn trim_process_working_set() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
 
 pub fn start_file_drag(_file_path: &str) -> Result<(), String> {
     Err("File drag-out handled by WebKit/GTK".to_string())

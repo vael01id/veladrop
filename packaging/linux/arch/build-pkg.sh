@@ -5,10 +5,10 @@ set -euo pipefail
 # Runnable on both Arch Linux and Ubuntu CI runners.
 #
 # Usage:
-#   build-pkg.sh <version> <arch: x86_64|aarch64> <binary_path> <output_dir>
+#   build-pkg.sh <version> <arch: x86_64|aarch64> <binary_path> <output_dir> [ui_binary_path]
 
 if [[ $# -lt 4 ]]; then
-  echo "Usage: $0 <version> <x86_64|aarch64> <binary_path> <output_dir>" >&2
+  echo "Usage: $0 <version> <x86_64|aarch64> <binary_path> <output_dir> [ui_binary_path]" >&2
   exit 1
 fi
 
@@ -16,6 +16,7 @@ VERSION="$1"
 ARCH="$2"
 BIN_PATH="$3"
 OUT_DIR="$4"
+UI_BIN_PATH="${5:-$(dirname "$BIN_PATH")/veladrop-ui}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
@@ -35,6 +36,10 @@ mkdir -p "${PKG_ROOT}/usr/bin" \
   "${PKG_ROOT}/usr/share/licenses/veladrop-bin"
 
 install -m755 "$BIN_PATH" "${PKG_ROOT}/usr/bin/veladrop"
+if [[ -f "$UI_BIN_PATH" ]]; then
+  mkdir -p "${PKG_ROOT}/usr/lib/veladrop"
+  install -m755 "$UI_BIN_PATH" "${PKG_ROOT}/usr/lib/veladrop/veladrop-ui"
+fi
 install -m644 "${REPO_ROOT}/packaging/linux/com.veladrop.desktop.desktop" "${PKG_ROOT}/usr/share/applications/com.veladrop.desktop.desktop"
 install -m644 "${REPO_ROOT}/packaging/linux/com.veladrop.desktop.metainfo.xml" "${PKG_ROOT}/usr/share/metainfo/com.veladrop.desktop.metainfo.xml"
 install -m644 "${REPO_ROOT}/LICENSE" "${PKG_ROOT}/usr/share/licenses/veladrop-bin/LICENSE"
@@ -66,7 +71,6 @@ provides = veladrop
 depend = gtk3
 depend = webkit2gtk-4.1
 depend = gtk-layer-shell
-depend = libayatana-appindicator
 optdepend = wl-clipboard: Wayland clipboard sync
 optdepend = xclip: X11 clipboard sync
 optdepend = tailscale: zero-config P2P fallback outside local LAN

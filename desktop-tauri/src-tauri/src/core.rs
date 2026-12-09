@@ -4,7 +4,9 @@ use crate::config::{
     save_user_preference, DesktopConfig, StoredConfig,
 };
 use crate::discovery::{start_lan_discovery, LanDiscoveryHandle};
-use crate::mime::{is_image_mime, render_tray_rgba};
+#[cfg(feature = "tauri-ui")]
+use crate::mime::render_tray_rgba;
+use crate::mime::is_image_mime;
 use crate::prober::{fetch_auth_cert, fetch_health, PeerProber};
 use crate::protocol::*;
 use crate::receiver::{start_dual_servers, ReceiverEvent, ReceiverShared};
@@ -24,12 +26,75 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+#[cfg(feature = "tauri-ui")]
 use tauri::image::Image as TauriImage;
+#[cfg(feature = "tauri-ui")]
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+#[cfg(feature = "tauri-ui")]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+#[cfg(feature = "tauri-ui")]
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[cfg(feature = "tauri-ui")]
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use tokio::sync::{mpsc, Notify};
+
+#[cfg(feature = "tauri-ui")]
+type AppSlot = Arc<RwLock<Option<tauri::AppHandle>>>;
+#[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+type AppSlot = Arc<crate::linux_daemon::LinuxUiBridge>;
+
+#[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+static DAEMON_RT: std::sync::OnceLock<tokio::runtime::Handle> = std::sync::OnceLock::new();
+
+fn spawn_bg<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    #[cfg(feature = "tauri-ui")]
+    {
+        tauri::async_runtime::spawn(fut);
+    }
+    #[cfg(not(feature = "tauri-ui"))]
+    {
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        if let Some(h) = DAEMON_RT.get() {
+            h.spawn(fut);
+            return;
+        }
+        tokio::spawn(fut);
+    }
+}
+
+fn emit_state_slot(slot: &AppSlot, snap: &DesktopStateSnapshot) {
+    #[cfg(feature = "tauri-ui")]
+    {
+        if let Some(app) = slot.read().unwrap().as_ref() {
+            let _ = app.emit("vela:state", snap);
+        }
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+    {
+        slot.broadcast_state(snap);
+    }
+}
+
+fn hide_overlay_slot(slot: &AppSlot) {
+    #[cfg(feature = "tauri-ui")]
+    {
+        if let Some(app) = slot.read().unwrap().as_ref() {
+            if let Some(ov) = app.get_webview_window("overlay") {
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    win32_native::hide_overlay_click_through(hwnd);
+                }
+                let _ = ov.hide();
+            }
+        }
+    }
+    #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+    {
+        slot.request_sync_overlay(false, false, false, Vec::new());
+    }
+}
 
 pub const OVERLAY_HEIGHT: i32 = 520;
 pub const PROBE_HEIGHT: i32 = 72;
@@ -50,8 +115,12 @@ pub struct VelaCore {
     native_probe: RwLock<Option<NativeDragProbeHandle>>,
     clip_watcher: RwLock<Option<ClipboardWatcherHandle>>,
     ble_probe_times: RwLock<HashMap<String, u64>>,
-    app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
+    #[cfg(feature = "tauri-ui")]
+    app_handle: AppSlot,
+    #[cfg(feature = "tauri-ui")]
     tray_icon: RwLock<Option<TrayIcon>>,
+    #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+    pub ui_bridge: AppSlot,
     hit_test_wake: Arc<Notify>,
     overlay_sync_wake: Arc<Notify>,
     escape_registered: AtomicBool,
@@ -151,7 +220,10 @@ impl VelaCore {
             last_drop_dedupe: None,
         }));
 
-        let app_handle: Arc<RwLock<Option<tauri::AppHandle>>> = Arc::new(RwLock::new(None));
+        #[cfg(feature = "tauri-ui")]
+        let app_handle: AppSlot = Arc::new(RwLock::new(None));
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        let app_handle: AppSlot = crate::linux_daemon::LinuxUiBridge::new();
         let (event_tx, event_rx) = mpsc::unbounded_channel::<ReceiverEvent>();
         let prober = Arc::new(PeerProber::new());
         let hit_wake = Arc::new(Notify::new());
@@ -181,9 +253,7 @@ impl VelaCore {
                 g.web_drop_snapshot = snap_wd;
                 g.build_snapshot()
             };
-            if let Some(app) = app_for_wd.read().unwrap().as_ref() {
-                let _ = app.emit("vela:state", &full_snap);
-            }
+            emit_state_slot(&app_for_wd, &full_snap);
         }));
         *web_drop_holder.write().unwrap() = Some(web_drop.clone());
 
@@ -267,9 +337,7 @@ impl VelaCore {
                 };
                 hit_out.notify_one();
                 sync_out.notify_one();
-                if let Some(app) = app_out.read().unwrap().as_ref() {
-                    let _ = app.emit("vela:state", &snap);
-                }
+                emit_state_slot(&app_out, &snap);
             },
             move |out_batch| {
                 let snap = {
@@ -279,9 +347,7 @@ impl VelaCore {
                 };
                 hit_out_b.notify_one();
                 sync_out_b.notify_one();
-                if let Some(app) = app_out_b.read().unwrap().as_ref() {
-                    let _ = app.emit("vela:state", &snap);
-                }
+                emit_state_slot(&app_out_b, &snap);
             },
             move |hist_item| {
                 let mut g = st_hist.write().unwrap();
@@ -303,8 +369,12 @@ impl VelaCore {
             native_probe: RwLock::new(None),
             clip_watcher: RwLock::new(None),
             ble_probe_times: RwLock::new(HashMap::new()),
+            #[cfg(feature = "tauri-ui")]
             app_handle,
+            #[cfg(feature = "tauri-ui")]
             tray_icon: RwLock::new(None),
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            ui_bridge: app_handle,
             hit_test_wake: hit_wake,
             overlay_sync_wake,
             escape_registered: AtomicBool::new(false),
@@ -318,10 +388,11 @@ impl VelaCore {
         (core, event_rx)
     }
 
+    #[cfg(feature = "tauri-ui")]
     pub fn start(
         self: &Arc<Self>,
         app: tauri::AppHandle,
-        mut event_rx: mpsc::UnboundedReceiver<ReceiverEvent>,
+        event_rx: mpsc::UnboundedReceiver<ReceiverEvent>,
     ) {
         *self.app_handle.write().unwrap() = Some(app.clone());
         self.recompute_devices();
@@ -341,9 +412,46 @@ impl VelaCore {
         // Register Ctrl+Shift+B global shortcut
         let _ = app.global_shortcut().register("CommandOrControl+Shift+B");
 
+        self.start_common_services(event_rx);
+
+        #[cfg(target_os = "linux")]
+        if !std::env::args().any(|a| a == "--background") {
+            let c_show = self.clone();
+            spawn_bg(async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                c_show.show_popover();
+            });
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+    pub fn start_daemon(
+        self: &Arc<Self>,
+        event_rx: mpsc::UnboundedReceiver<ReceiverEvent>,
+        start_background: bool,
+    ) {
+        let _ = DAEMON_RT.set(tokio::runtime::Handle::current());
+        self.recompute_devices();
+        self.ui_bridge.spawn_tray(self.clone());
+        self.ui_bridge.start_ipc_server(self.clone());
+        self.start_common_services(event_rx);
+
+        if !start_background {
+            let c_show = self.clone();
+            spawn_bg(async move {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                c_show.show_popover();
+            });
+        }
+    }
+
+    fn start_common_services(
+        self: &Arc<Self>,
+        mut event_rx: mpsc::UnboundedReceiver<ReceiverEvent>,
+    ) {
         // Start dual HTTP (:3102) + HTTPS (:3112) servers
         let recv_clone = self.receiver.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             if let Err(e) = start_dual_servers(recv_clone).await {
                 eprintln!("[Vela] Dual server startup warning: {e}");
             }
@@ -352,7 +460,7 @@ impl VelaCore {
         // Start UDP :3105 discovery
         let st_guest = self.state.clone();
         let core_disc = self.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             let core_disc_cb = core_disc.clone();
             let handle = start_lan_discovery(
                 core_disc.config.clone(),
@@ -369,7 +477,7 @@ impl VelaCore {
                     }
                     core_disc_cb.recompute_devices();
                     let c = core_disc_cb.clone();
-                    tauri::async_runtime::spawn(async move {
+                    spawn_bg(async move {
                         c.refresh_probes().await;
                     });
                 },
@@ -379,7 +487,7 @@ impl VelaCore {
 
         // Receiver event pump
         let core_ev = self.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             while let Some(ev) = event_rx.recv().await {
                 core_ev.handle_receiver_event(ev).await;
             }
@@ -387,7 +495,7 @@ impl VelaCore {
 
         // Periodic prober + theme refresh every 6s (very low idle CPU)
         let core_probe = self.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             tokio::time::sleep(Duration::from_millis(600)).await;
             core_probe.refresh_probes().await;
             let mut iv = tokio::time::interval(Duration::from_secs(6));
@@ -413,7 +521,7 @@ impl VelaCore {
 
         // Demand-driven overlay sync wake (ensures lazy overlay spawns on outgoing transfers & tears down when cleared)
         let core_ov_sync = self.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             loop {
                 core_ov_sync.overlay_sync_wake.notified().await;
                 core_ov_sync.sync_overlay_window();
@@ -430,7 +538,7 @@ impl VelaCore {
 
         // Demand-driven 10ms overlay hit-tester (sleeps with 0% CPU when idle!)
         let core_hit = self.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             loop {
                 let needs = core_hit.state.read().unwrap().needs_interactive_hit_test();
                 if !needs {
@@ -442,7 +550,7 @@ impl VelaCore {
             }
         });
 
-        // Native 0ms Win32 IDropTarget probe HWND (zero WebView2 spawned on non-file drags!)
+        // Native 0ms IDropTarget / Wayland drag probe (zero UI process spawned on non-file drags!)
         let core_probe = self.clone();
         let probe_handle = win32_native::start_native_drag_probe(move |ev| match ev {
             NativeProbeEvent::FileEnter(paths) => {
@@ -452,7 +560,7 @@ impl VelaCore {
                 }
                 core_probe.open_portal(true);
                 let handoff = core_probe.clone();
-                tauri::async_runtime::spawn(async move {
+                spawn_bg(async move {
                     tokio::time::sleep(Duration::from_millis(140)).await;
                     handoff.hide_native_probe();
                 });
@@ -504,7 +612,7 @@ impl VelaCore {
         let core_clip = self.clone();
         let clip_handle = win32_native::start_clipboard_watcher(move |_seq| {
             let c = core_clip.clone();
-            tauri::async_runtime::spawn(async move {
+            spawn_bg(async move {
                 c.handle_local_clipboard_change().await;
             });
         });
@@ -515,15 +623,6 @@ impl VelaCore {
 
         // Schedule initial idle working-set trim 3s after boot
         self.schedule_idle_trim();
-
-        #[cfg(target_os = "linux")]
-        if !std::env::args().any(|a| a == "--background") {
-            let c_show = self.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                c_show.show_popover();
-            });
-        }
     }
 
     pub fn shutdown(&self) {
@@ -539,6 +638,8 @@ impl VelaCore {
         if let Some(b) = self.ble_service.write().unwrap().take() {
             b.stop();
         }
+        #[cfg(feature = "tauri-ui")]
+        #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
                 if let Some(hwnd) = window_hwnd(&ov) {
@@ -549,6 +650,7 @@ impl VelaCore {
         }
     }
 
+    #[cfg(feature = "tauri-ui")]
     fn setup_tray(self: &Arc<Self>, app: &tauri::AppHandle) {
         let dark = self.state.read().unwrap().is_dark_theme;
         let rgba = render_tray_rgba(32, true, dark);
@@ -615,6 +717,7 @@ impl VelaCore {
         }
     }
 
+    #[cfg(feature = "tauri-ui")]
     fn build_tray_menu(&self, app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         let (status_label, auto_clip, auto_open, sort_cat, ble_en, start_login) = {
             let g = self.state.read().unwrap();
@@ -690,26 +793,29 @@ impl VelaCore {
     }
 
     pub fn update_tray(&self) {
-        let Some(app) = self.app_handle.read().unwrap().clone() else {
-            return;
-        };
-        let Some(tray) = self.tray_icon.read().unwrap().clone() else {
-            return;
-        };
-        if let Ok(menu) = self.build_tray_menu(&app) {
-            let _ = tray.set_menu(Some(menu));
+        #[cfg(feature = "tauri-ui")]
+        {
+            let Some(app) = self.app_handle.read().unwrap().clone() else {
+                return;
+            };
+            let Some(tray) = self.tray_icon.read().unwrap().clone() else {
+                return;
+            };
+            if let Ok(menu) = self.build_tray_menu(&app) {
+                let _ = tray.set_menu(Some(menu));
+            }
+            let (connected, dark) = {
+                let g = self.state.read().unwrap();
+                let paired_online = g.enriched_devices.iter().any(|d| {
+                    d.device.paired.unwrap_or(false)
+                        && d.device.online
+                        && d.device.device_id != self.config.device_id
+                });
+                (paired_online || g.discovery_active, g.is_dark_theme)
+            };
+            let rgba = render_tray_rgba(32, connected, dark);
+            let _ = tray.set_icon(Some(TauriImage::new_owned(rgba, 32, 32)));
         }
-        let (connected, dark) = {
-            let g = self.state.read().unwrap();
-            let paired_online = g.enriched_devices.iter().any(|d| {
-                d.device.paired.unwrap_or(false)
-                    && d.device.online
-                    && d.device.device_id != self.config.device_id
-            });
-            (paired_online || g.discovery_active, g.is_dark_theme)
-        };
-        let rgba = render_tray_rgba(32, connected, dark);
-        let _ = tray.set_icon(Some(TauriImage::new_owned(rgba, 32, 32)));
     }
 
     pub fn get_snapshot(&self) -> DesktopStateSnapshot {
@@ -724,9 +830,10 @@ impl VelaCore {
         if !is_idle {
             self.cancel_idle_teardown();
         }
-        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
-            let _ = app.emit("vela:state", &snap);
-        }
+        #[cfg(feature = "tauri-ui")]
+        emit_state_slot(&self.app_handle, &snap);
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        emit_state_slot(&self.ui_bridge, &snap);
         if is_idle {
             self.schedule_idle_trim();
         }
@@ -737,12 +844,16 @@ impl VelaCore {
         self.idle_trim_gen.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn schedule_idle_trim(&self) {
+    pub fn schedule_idle_trim(&self) {
+        #[cfg(feature = "tauri-ui")]
+        let slot = self.app_handle.clone();
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        let slot = self.ui_bridge.clone();
         schedule_idle_teardown(
             self.idle_trim_gen.clone(),
             self.idle_teardown_armed.clone(),
             self.state.clone(),
-            self.app_handle.clone(),
+            slot,
         );
     }
 
@@ -937,7 +1048,7 @@ impl VelaCore {
             disc.scan_now();
         }
         let c = self.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             c.refresh_probes().await;
         });
     }
@@ -982,7 +1093,7 @@ impl VelaCore {
         true
     }
 
-    pub fn send_dropped_files_direct(self: &Arc<Self>, paths: Vec<String>) {
+    pub(crate) fn send_dropped_files_direct(self: &Arc<Self>, paths: Vec<String>) {
         let valid: Vec<String> = paths
             .into_iter()
             .filter(|p| !p.is_empty() && Path::new(p).exists())
@@ -1014,12 +1125,13 @@ impl VelaCore {
         };
         if let Some(t) = target {
             let sender = self.sender.clone();
-            tauri::async_runtime::spawn(async move {
+            spawn_bg(async move {
                 let _ = sender.send_batch(&t, &valid).await;
             });
         }
     }
 
+    #[cfg(feature = "tauri-ui")]
     /// Lazily spawns the Overlay WebView2 window ONLY when needed (0 WebView2 processes at idle!).
     /// Returns `(window, was_cold_created)`.
     fn ensure_overlay_window(&self) -> Option<(WebviewWindow, bool)> {
@@ -1144,28 +1256,36 @@ impl VelaCore {
             g.overlay_mode = OverlayMode::Portal;
             g.last_overlay_clickable = true;
         }
-        if let Some((ov, _)) = self.ensure_overlay_window() {
-            let mon = win32_native::primary_monitor_bounds();
-            let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
-            let _ = ov.set_ignore_cursor_events(false);
-            if let Some(hwnd) = window_hwnd(&ov) {
-                win32_native::show_overlay_noactivate(
-                    hwnd,
-                    mon.x,
-                    mon.y,
-                    mon.width,
-                    scaled_h,
-                    false,
-                    false,
-                );
+        #[cfg(feature = "tauri-ui")]
+        {
+            if let Some((ov, _)) = self.ensure_overlay_window() {
+                let mon = win32_native::primary_monitor_bounds();
+                let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
+                let _ = ov.set_ignore_cursor_events(false);
+                if let Some(hwnd) = window_hwnd(&ov) {
+                    win32_native::show_overlay_noactivate(
+                        hwnd,
+                        mon.x,
+                        mon.y,
+                        mon.width,
+                        scaled_h,
+                        false,
+                        false,
+                    );
+                }
+                #[cfg(target_os = "linux")]
+                crate::linux_native::show_linux_overlay(&ov, &[], true);
             }
-            #[cfg(target_os = "linux")]
-            crate::linux_native::show_linux_overlay(&ov, &[], true);
-        }
+            #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
-            if !self.escape_registered.swap(true, Ordering::SeqCst) {
-                let _ = app.global_shortcut().register("Escape");
+                if !self.escape_registered.swap(true, Ordering::SeqCst) {
+                    let _ = app.global_shortcut().register("Escape");
+                }
             }
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        {
+            self.ui_bridge.request_sync_overlay(true, true, true, Vec::new());
         }
         self.broadcast_state();
     }
@@ -1173,8 +1293,10 @@ impl VelaCore {
     pub fn close_portal(&self) {
         self.arm_gen.fetch_add(1, Ordering::SeqCst);
         self.hide_native_probe();
+        #[cfg(feature = "tauri-ui")]
         if self.escape_registered.swap(false, Ordering::SeqCst) {
-            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            #[cfg(feature = "tauri-ui")]
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 let _ = app.global_shortcut().unregister("Escape");
             }
         }
@@ -1201,7 +1323,7 @@ impl VelaCore {
         self.broadcast_state();
     }
 
-    pub fn arm_drag_probe(&self) {
+    pub fn arm_drag_probe(self: &Arc<Self>) {
         let already_portal = self.state.read().unwrap().overlay_mode == OverlayMode::Portal;
         if already_portal {
             return;
@@ -1223,29 +1345,24 @@ impl VelaCore {
         }
 
         // Safety auto-disarm after 1500ms if no FileEnter arrives
-        let state = self.state.clone();
-        let app_slot = self.app_handle.clone();
+        let core_arm = self.clone();
         let arm_gen = self.arm_gen.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             if arm_gen.load(Ordering::SeqCst) != my_gen {
                 return;
             }
             let should_disarm = {
-                let g = state.read().unwrap();
+                let g = core_arm.state.read().unwrap();
                 g.drag_armed && g.overlay_mode != OverlayMode::Portal
             };
             if should_disarm {
                 {
-                    let mut g = state.write().unwrap();
+                    let mut g = core_arm.state.write().unwrap();
                     g.drag_armed = false;
                     g.last_overlay_clickable = false;
                 }
-                if let Some(app) = app_slot.read().unwrap().as_ref() {
-                    if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
-                        core_arc.hide_native_probe();
-                    }
-                }
+                core_arm.hide_native_probe();
             }
         });
     }
@@ -1282,7 +1399,9 @@ impl VelaCore {
             )
         };
         if override_click {
-            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            #[cfg(feature = "tauri-ui")]
+            #[cfg(feature = "tauri-ui")]
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 if let Some(ov) = app.get_webview_window("overlay") {
                     if let Some(hwnd) = window_hwnd(&ov) {
                         win32_native::configure_overlay_window_styles(hwnd, false, true);
@@ -1291,6 +1410,8 @@ impl VelaCore {
                     crate::linux_native::apply_linux_overlay_input_rects(&ov, &[], true);
                 }
             }
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            self.ui_bridge.request_sync_overlay(true, self.state.read().unwrap().overlay_mode == OverlayMode::Portal, true, Vec::new());
             return;
         }
         if needs_hit {
@@ -1298,6 +1419,8 @@ impl VelaCore {
             return;
         }
         self.state.write().unwrap().last_overlay_clickable = !ignore;
+        #[cfg(feature = "tauri-ui")]
+        #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
                 if let Some(hwnd) = window_hwnd(&ov) {
@@ -1305,6 +1428,13 @@ impl VelaCore {
                 }
                 #[cfg(target_os = "linux")]
                 crate::linux_native::apply_linux_overlay_input_rects(&ov, &[], !ignore);
+            }
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        {
+            let visible = self.state.read().unwrap().has_visible_overlay_content();
+            if visible {
+                self.ui_bridge.request_sync_overlay(true, false, !ignore, Vec::new());
             }
         }
     }
@@ -1318,10 +1448,23 @@ impl VelaCore {
                 g.overlay_mode == OverlayMode::Portal || g.drag_armed,
             )
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", feature = "tauri-ui"))]
+        #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
                 crate::linux_native::apply_linux_overlay_input_rects(&ov, &rects, full_interactive);
+            }
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        {
+            let visible = self.state.read().unwrap().has_visible_overlay_content();
+            if visible {
+                self.ui_bridge.request_sync_overlay(
+                    true,
+                    self.state.read().unwrap().overlay_mode == OverlayMode::Portal,
+                    full_interactive,
+                    rects,
+                );
             }
         }
         let _ = full_interactive;
@@ -1344,6 +1487,7 @@ impl VelaCore {
         };
 
         if mode == OverlayMode::Portal {
+            #[cfg(feature = "tauri-ui")]
             if let Some((ov, _)) = self.ensure_overlay_window() {
                 let mon = win32_native::primary_monitor_bounds();
                 let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
@@ -1362,6 +1506,8 @@ impl VelaCore {
                 #[cfg(target_os = "linux")]
                 crate::linux_native::show_linux_overlay(&ov, &[], true);
             }
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            self.ui_bridge.request_sync_overlay(true, true, true, Vec::new());
             return;
         }
 
@@ -1371,10 +1517,11 @@ impl VelaCore {
         }
 
         if has_content {
+            let keep_clickable = last_clickable && mode != OverlayMode::Portal;
+            #[cfg(feature = "tauri-ui")]
             if let Some((ov, _)) = self.ensure_overlay_window() {
                 let mon = win32_native::primary_monitor_bounds();
                 let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
-                let keep_clickable = last_clickable && mode != OverlayMode::Portal;
                 if let Some(hwnd) = window_hwnd(&ov) {
                     win32_native::show_overlay_noactivate(
                         hwnd,
@@ -1391,15 +1538,22 @@ impl VelaCore {
                     let rects = self.state.read().unwrap().interactive_rects.clone();
                     crate::linux_native::show_linux_overlay(&ov, &rects, keep_clickable);
                 }
-                if needs_hit {
-                    self.poll_cursor_hit_test();
-                    self.hit_test_wake.notify_one();
-                }
+            }
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            {
+                let rects = self.state.read().unwrap().interactive_rects.clone();
+                self.ui_bridge.request_sync_overlay(true, false, keep_clickable, rects);
+            }
+            if needs_hit {
+                self.poll_cursor_hit_test();
+                self.hit_test_wake.notify_one();
             }
         } else {
             self.state.write().unwrap().interactive_rects.clear();
             self.state.write().unwrap().last_overlay_clickable = false;
-            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            #[cfg(feature = "tauri-ui")]
+            #[cfg(feature = "tauri-ui")]
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 if let Some(ov) = app.get_webview_window("overlay") {
                     let _ = ov.set_ignore_cursor_events(true);
                     if let Some(hwnd) = window_hwnd(&ov) {
@@ -1410,6 +1564,8 @@ impl VelaCore {
                     let _ = ov.hide();
                 }
             }
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            self.ui_bridge.request_sync_overlay(false, false, false, Vec::new());
             #[cfg(target_os = "linux")]
             if let Some(ref probe) = *self.native_probe.read().unwrap() {
                 probe.show(0, 0, 0, 0);
@@ -1495,6 +1651,8 @@ impl VelaCore {
             )
         };
 
+        #[cfg(feature = "tauri-ui")]
+        #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
                 if let Some(hwnd) = window_hwnd(&ov) {
@@ -1507,6 +1665,10 @@ impl VelaCore {
                 }
             }
         } else if inside != prev_click {
+            self.state.write().unwrap().last_overlay_clickable = inside;
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        if inside != prev_click {
             self.state.write().unwrap().last_overlay_clickable = inside;
         }
 
@@ -1524,77 +1686,100 @@ impl VelaCore {
     }
 
     pub fn toggle_popover(self: &Arc<Self>) {
-        let Some(app) = self.app_handle.read().unwrap().clone() else {
-            return;
-        };
-        if app.get_webview_window("popover").is_some() {
-            self.destroy_popover();
-        } else {
-            self.show_popover();
+        #[cfg(feature = "tauri-ui")]
+        {
+            let Some(app) = self.app_handle.read().unwrap().clone() else {
+                return;
+            };
+            if app.get_webview_window("popover").is_some() {
+                self.destroy_popover();
+            } else {
+                self.show_popover();
+            }
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        {
+            if self.ui_bridge.is_popover_open() {
+                self.destroy_popover();
+            } else {
+                self.show_popover();
+            }
         }
     }
 
     /// Lazily creates the Popover WebView2 window on tray click (ZERO idle RAM at startup!).
     pub fn show_popover(self: &Arc<Self>) {
-        let Some(app) = self.app_handle.read().unwrap().clone() else {
-            return;
-        };
-        self.cancel_idle_teardown();
-        if let Some(existing) = app.get_webview_window("popover") {
-            let _ = existing.show();
-            let _ = existing.set_focus();
-            self.broadcast_state();
-            return;
+        #[cfg(feature = "tauri-ui")]
+        {
+            let Some(app) = self.app_handle.read().unwrap().clone() else {
+                return;
+            };
+            self.cancel_idle_teardown();
+            if let Some(existing) = app.get_webview_window("popover") {
+                let _ = existing.show();
+                let _ = existing.set_focus();
+                self.broadcast_state();
+                return;
+            }
+
+            let wa = win32_native::primary_work_area();
+            let scale = (wa.scale_factor_x100.max(100) as f64) / 100.0;
+            let x = ((wa.x + wa.width) as f64 / scale - POPOVER_WIDTH - 14.0).max(8.0);
+            let y = ((wa.y + wa.height) as f64 / scale - POPOVER_HEIGHT - 12.0).max(8.0);
+
+            let builder = WebviewWindowBuilder::new(
+                &app,
+                "popover",
+                WebviewUrl::App("index.html#popover".into()),
+            )
+            .title("Vela")
+            .inner_size(POPOVER_WIDTH, POPOVER_HEIGHT)
+            .position(x, y)
+            .transparent(true)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .shadow(false)
+            .resizable(false)
+            .visible(true)
+            .focused(true);
+
+            if let Ok(win) = builder.build() {
+                let core_blur = self.clone();
+                let opened_at = std::time::Instant::now();
+                win.on_window_event(move |ev| {
+                    if let tauri::WindowEvent::Focused(false) = ev {
+                        #[cfg(target_os = "linux")]
+                        if opened_at.elapsed() < Duration::from_millis(280) {
+                            return;
+                        }
+                        let _ = &opened_at;
+                        if !core_blur.is_dialog_open() {
+                            core_blur.destroy_popover();
+                        }
+                    }
+                });
+                self.broadcast_state();
+            }
         }
-
-        let wa = win32_native::primary_work_area();
-        let scale = (wa.scale_factor_x100.max(100) as f64) / 100.0;
-        let x = ((wa.x + wa.width) as f64 / scale - POPOVER_WIDTH - 14.0).max(8.0);
-        let y = ((wa.y + wa.height) as f64 / scale - POPOVER_HEIGHT - 12.0).max(8.0);
-
-        let builder = WebviewWindowBuilder::new(
-            &app,
-            "popover",
-            WebviewUrl::App("index.html#popover".into()),
-        )
-        .title("Vela")
-        .inner_size(POPOVER_WIDTH, POPOVER_HEIGHT)
-        .position(x, y)
-        .transparent(true)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .shadow(false)
-        .resizable(false)
-        .visible(true)
-        .focused(true);
-
-        if let Ok(win) = builder.build() {
-            let core_blur = self.clone();
-            let opened_at = std::time::Instant::now();
-            win.on_window_event(move |ev| {
-                if let tauri::WindowEvent::Focused(false) = ev {
-                    #[cfg(target_os = "linux")]
-                    if opened_at.elapsed() < Duration::from_millis(280) {
-                        return;
-                    }
-                    let _ = &opened_at;
-                    if !core_blur.is_dialog_open() {
-                        core_blur.destroy_popover();
-                    }
-                }
-            });
-            self.broadcast_state();
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        {
+            self.cancel_idle_teardown();
+            self.ui_bridge.request_show_popover();
         }
     }
 
     /// Destroys the Popover WebView2 window completely so idle RAM stays <= 55 MB!
     pub fn destroy_popover(&self) {
+        #[cfg(feature = "tauri-ui")]
+        #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(win) = app.get_webview_window("popover") {
                 let _ = win.destroy();
             }
         }
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        self.ui_bridge.request_hide_popover();
         self.schedule_idle_trim();
     }
 
@@ -1640,11 +1825,14 @@ impl VelaCore {
             }
         }
         let state = self.state.clone();
+        #[cfg(feature = "tauri-ui")]
         let app_slot = self.app_handle.clone();
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        let app_slot = self.ui_bridge.clone();
         let dismiss_gen = self.dismiss_gen.clone();
         let idle_gen = self.idle_trim_gen.clone();
         let idle_armed = self.idle_teardown_armed.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             tokio::time::sleep(Duration::from_millis(dur)).await;
             if dismiss_gen.load(Ordering::SeqCst) != my_gen {
                 return;
@@ -1669,10 +1857,8 @@ impl VelaCore {
             if !should_close {
                 return;
             }
-            if let Some(app) = app_slot.read().unwrap().as_ref() {
-                let snap = state.read().unwrap().build_snapshot();
-                let _ = app.emit("vela:state", &snap);
-            }
+            let snap = state.read().unwrap().build_snapshot();
+            emit_state_slot(&app_slot, &snap);
             tokio::time::sleep(Duration::from_millis(560)).await;
             let hide = {
                 let mut g = state.write().unwrap();
@@ -1700,19 +1886,10 @@ impl VelaCore {
                 }
                 !g.has_visible_overlay_content()
             };
-            if let Some(app) = app_slot.read().unwrap().as_ref() {
-                let snap = state.read().unwrap().build_snapshot();
-                let _ = app.emit("vela:state", &snap);
-                if hide {
-                    if let Some(ov) = app.get_webview_window("overlay") {
-                        if let Some(hwnd) = window_hwnd(&ov) {
-                            win32_native::hide_overlay_click_through(hwnd);
-                        }
-                        let _ = ov.hide();
-                    }
-                }
-            }
+            let snap = state.read().unwrap().build_snapshot();
+            emit_state_slot(&app_slot, &snap);
             if hide {
+                hide_overlay_slot(&app_slot);
                 schedule_idle_teardown(idle_gen, idle_armed, state, app_slot);
             }
         });
@@ -1756,10 +1933,13 @@ impl VelaCore {
         if let Some(aid) = active_id {
             self.broadcast_state();
             let state = self.state.clone();
+            #[cfg(feature = "tauri-ui")]
             let app_slot = self.app_handle.clone();
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            let app_slot = self.ui_bridge.clone();
             let idle_gen = self.idle_trim_gen.clone();
             let idle_armed = self.idle_teardown_armed.clone();
-            tauri::async_runtime::spawn(async move {
+            spawn_bg(async move {
                 tokio::time::sleep(Duration::from_millis(560)).await;
                 let hide = {
                     let mut g = state.write().unwrap();
@@ -1786,19 +1966,10 @@ impl VelaCore {
                     }
                     !g.has_visible_overlay_content()
                 };
-                if let Some(app) = app_slot.read().unwrap().as_ref() {
-                    let snap = state.read().unwrap().build_snapshot();
-                    let _ = app.emit("vela:state", &snap);
-                    if hide {
-                        if let Some(ov) = app.get_webview_window("overlay") {
-                            if let Some(hwnd) = window_hwnd(&ov) {
-                                win32_native::hide_overlay_click_through(hwnd);
-                            }
-                            let _ = ov.hide();
-                        }
-                    }
-                }
+                let snap = state.read().unwrap().build_snapshot();
+                emit_state_slot(&app_slot, &snap);
                 if hide {
+                    hide_overlay_slot(&app_slot);
                     schedule_idle_teardown(idle_gen, idle_armed, state, app_slot);
                 }
             });
@@ -1886,7 +2057,7 @@ impl VelaCore {
                         transfer_id: Some(transfer_id.to_string()),
                         reason: Some("receiver_skipped".to_string()),
                     };
-                    tauri::async_runtime::spawn(async move {
+                    spawn_bg(async move {
                         let _ = sender.send_batch_cancel_to_peer(&target, &payload).await;
                     });
                 }
@@ -1928,7 +2099,7 @@ impl VelaCore {
                         transfer_id: None,
                         reason: Some("receiver_cancelled".to_string()),
                     };
-                    tauri::async_runtime::spawn(async move {
+                    spawn_bg(async move {
                         let _ = sender.send_batch_cancel_to_peer(&target, &payload).await;
                     });
                 }
@@ -1968,7 +2139,7 @@ impl VelaCore {
                         transfer_id: Some(transfer_id.to_string()),
                         reason: Some("receiver_cancelled".to_string()),
                     };
-                    tauri::async_runtime::spawn(async move {
+                    spawn_bg(async move {
                         let _ = sender.send_batch_cancel_to_peer(&target, &payload).await;
                     });
                 }
@@ -2439,7 +2610,7 @@ impl VelaCore {
         enabled
     }
 
-    pub fn set_ble_proximity_enabled(&self, enabled: bool) -> bool {
+    pub fn set_ble_proximity_enabled(self: &Arc<Self>, enabled: bool) -> bool {
         {
             let mut g = self.state.write().unwrap();
             g.ble_proximity_enabled = enabled;
@@ -2524,9 +2695,12 @@ impl VelaCore {
         }
         if enabled {
             let st = self.state.clone();
+            #[cfg(feature = "tauri-ui")]
             let app_slot = self.app_handle.clone();
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            let app_slot = self.ui_bridge.clone();
             let _ = gen;
-            tauri::async_runtime::spawn(async move {
+            spawn_bg(async move {
                 tokio::time::sleep(Duration::from_millis(GUEST_MODE_DURATION_MS)).await;
                 let changed = {
                     let mut g = st.write().unwrap();
@@ -2540,10 +2714,8 @@ impl VelaCore {
                     }
                 };
                 if changed {
-                    if let Some(app) = app_slot.read().unwrap().as_ref() {
-                        let snap = st.read().unwrap().build_snapshot();
-                        let _ = app.emit("vela:state", &snap);
-                    }
+                    let snap = st.read().unwrap().build_snapshot();
+                    emit_state_slot(&app_slot, &snap);
                 }
             });
         }
@@ -2605,7 +2777,7 @@ impl VelaCore {
         }
 
         let core = self.clone();
-        tauri::async_runtime::spawn(async move {
+        spawn_bg(async move {
             let Some(health) = fetch_health(&lan_ip, http_port, 2500).await else {
                 return;
             };
@@ -2673,12 +2845,16 @@ impl VelaCore {
         });
     }
 
-    fn start_ble_if_enabled(&self) {
+    fn start_ble_if_enabled(self: &Arc<Self>) {
         if !self.state.read().unwrap().ble_proximity_enabled {
             return;
         }
         let st = self.state.clone();
+        #[cfg(feature = "tauri-ui")]
         let app_slot = self.app_handle.clone();
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        let app_slot = self.ui_bridge.clone();
+        let core_ble = self.clone();
         let svc = BleService::new(self.config.device_id.clone(), move |ev| match ev {
             BleEvent::Status { status, detail } => {
                 {
@@ -2686,10 +2862,8 @@ impl VelaCore {
                     g.ble_status = status;
                     g.ble_status_detail = Some(detail);
                 }
-                if let Some(app) = app_slot.read().unwrap().as_ref() {
-                    let snap = st.read().unwrap().build_snapshot();
-                    let _ = app.emit("vela:state", &snap);
-                }
+                let snap = st.read().unwrap().build_snapshot();
+                emit_state_slot(&app_slot, &snap);
             }
             BleEvent::ProximityLocked {
                 device_id_hash,
@@ -2710,25 +2884,19 @@ impl VelaCore {
                     id
                 };
                 if matched_id.is_some() {
-                    if let Some(app) = app_slot.read().unwrap().as_ref() {
-                        let snap = st.read().unwrap().build_snapshot();
-                        let _ = app.emit("vela:state", &snap);
-                    }
+                    let snap = st.read().unwrap().build_snapshot();
+                    emit_state_slot(&app_slot, &snap);
                 } else if beacon.has_valid_lan_ipv4
                     && !beacon.lan_ip.is_empty()
                     && beacon.lan_ip != "0.0.0.0"
                     && beacon.http_port > 0
                 {
-                    if let Some(app) = app_slot.read().unwrap().as_ref() {
-                        if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
-                            core_arc.inner().probe_ble_beacon_peer(
-                                device_id_hash,
-                                beacon.lan_ip,
-                                beacon.http_port,
-                                true,
-                            );
-                        }
-                    }
+                    core_ble.probe_ble_beacon_peer(
+                        device_id_hash,
+                        beacon.lan_ip,
+                        beacon.http_port,
+                        true,
+                    );
                 }
             }
             BleEvent::Seen { beacon, .. } => {
@@ -2737,16 +2905,12 @@ impl VelaCore {
                     && beacon.lan_ip != "0.0.0.0"
                     && beacon.http_port > 0
                 {
-                    if let Some(app) = app_slot.read().unwrap().as_ref() {
-                        if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
-                            core_arc.inner().probe_ble_beacon_peer(
-                                beacon.device_id_hash,
-                                beacon.lan_ip,
-                                beacon.http_port,
-                                false,
-                            );
-                        }
-                    }
+                    core_ble.probe_ble_beacon_peer(
+                        beacon.device_id_hash,
+                        beacon.lan_ip,
+                        beacon.http_port,
+                        false,
+                    );
                 }
             }
         });
@@ -3304,10 +3468,13 @@ impl VelaCore {
                     self.sync_overlay_window();
                     self.broadcast_state();
                     let st = self.state.clone();
+                    #[cfg(feature = "tauri-ui")]
                     let app_slot = self.app_handle.clone();
+                    #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+                    let app_slot = self.ui_bridge.clone();
                     let idle_gen = self.idle_trim_gen.clone();
                     let idle_armed = self.idle_teardown_armed.clone();
-                    tauri::async_runtime::spawn(async move {
+                    spawn_bg(async move {
                         tokio::time::sleep(Duration::from_millis(2200)).await;
                         let hide = {
                             let mut g = st.write().unwrap();
@@ -3316,19 +3483,10 @@ impl VelaCore {
                             }
                             !g.has_visible_overlay_content()
                         };
-                        if let Some(app) = app_slot.read().unwrap().as_ref() {
-                            let snap = st.read().unwrap().build_snapshot();
-                            let _ = app.emit("vela:state", &snap);
-                            if hide {
-                                if let Some(ov) = app.get_webview_window("overlay") {
-                                    if let Some(hwnd) = window_hwnd(&ov) {
-                                        win32_native::hide_overlay_click_through(hwnd);
-                                    }
-                                    let _ = ov.hide();
-                                }
-                            }
-                        }
+                        let snap = st.read().unwrap().build_snapshot();
+                        emit_state_slot(&app_slot, &snap);
                         if hide {
+                            hide_overlay_slot(&app_slot);
                             schedule_idle_teardown(idle_gen, idle_armed, st, app_slot);
                         }
                     });
@@ -3420,45 +3578,62 @@ fn scaled_px(logical: i32, mon: win32_native::ScreenBounds) -> i32 {
     (logical as f64 * scale).round() as i32
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "tauri-ui", windows))]
 fn window_hwnd(win: &WebviewWindow) -> Option<isize> {
     win.hwnd().ok().map(|h| h.0 as isize)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(feature = "tauri-ui", not(windows)))]
 fn window_hwnd(_win: &WebviewWindow) -> Option<isize> {
     None
 }
 
-/// Cancellable 6-second idle teardown: destroys `overlay` WebView2 cleanly once idle
-/// so ALL `msedgewebview2.exe` child processes (`gpu-process`, `renderer`, `browser`, `utility`)
-/// terminate and total Private Commit drops straight back to ~12 MB!
+/// Cancellable 6-second idle teardown: destroys `overlay` WebView2 (or exits `veladrop-ui` on Linux)
+/// once idle so ALL WebKit/WebView child processes terminate and total RAM drops straight back to ~12-20 MB!
 fn schedule_idle_teardown(
     idle_gen: Arc<AtomicU64>,
     idle_armed: Arc<AtomicBool>,
     state: SharedState,
-    app_slot: Arc<RwLock<Option<tauri::AppHandle>>>,
+    app_slot: AppSlot,
 ) {
-    let has_overlay = app_slot
-        .read()
-        .unwrap()
-        .as_ref()
-        .map(|a| a.get_webview_window("overlay").is_some())
-        .unwrap_or(false);
-    if !has_overlay {
-        // No overlay WebView2 alive -> lightweight working-set trim only if popover also absent
-        let popover_gone = app_slot
+    #[cfg(feature = "tauri-ui")]
+    let has_ui = {
+        let has_overlay = app_slot
             .read()
             .unwrap()
             .as_ref()
-            .map(|a| a.get_webview_window("popover").is_none())
-            .unwrap_or(true);
-        if popover_gone {
-            tauri::async_runtime::spawn(async move {
+            .map(|a| a.get_webview_window("overlay").is_some())
+            .unwrap_or(false);
+        if !has_overlay {
+            let popover_gone = app_slot
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|a| a.get_webview_window("popover").is_none())
+                .unwrap_or(true);
+            if popover_gone {
+                spawn_bg(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    win32_native::trim_process_working_set();
+                });
+            }
+        }
+        has_overlay
+    };
+
+    #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+    let has_ui = {
+        let has_proc = app_slot.has_ui_process();
+        if !has_proc {
+            spawn_bg(async move {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 win32_native::trim_process_working_set();
             });
         }
+        has_proc
+    };
+
+    if !has_ui {
         return;
     }
 
@@ -3471,31 +3646,47 @@ fn schedule_idle_teardown(
     }
 
     let my_gen = idle_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    tauri::async_runtime::spawn(async move {
+    spawn_bg(async move {
         tokio::time::sleep(Duration::from_secs(6)).await;
         if idle_gen.load(Ordering::SeqCst) != my_gen {
             return;
         }
-        let still_idle = !state.read().unwrap().has_visible_overlay_content();
-        if !still_idle {
-            idle_armed.store(false, Ordering::SeqCst);
-            return;
-        }
-        if let Some(app) = app_slot.read().unwrap().as_ref() {
-            if let Some(ov) = app.get_webview_window("overlay") {
-                if let Some(hwnd) = window_hwnd(&ov) {
-                    win32_native::hide_overlay_click_through(hwnd);
-                    win32_native::remove_overlay_noactivate_subclass(hwnd);
+        #[cfg(feature = "tauri-ui")]
+        {
+            let still_idle = !state.read().unwrap().has_visible_overlay_content();
+            if !still_idle {
+                idle_armed.store(false, Ordering::SeqCst);
+                return;
+            }
+            if let Some(app) = app_slot.read().unwrap().as_ref() {
+                if let Some(ov) = app.get_webview_window("overlay") {
+                    if let Some(hwnd) = window_hwnd(&ov) {
+                        win32_native::hide_overlay_click_through(hwnd);
+                        win32_native::remove_overlay_noactivate_subclass(hwnd);
+                    }
+                    let _ = ov.destroy();
                 }
-                let _ = ov.destroy();
+            }
+            idle_armed.store(false, Ordering::SeqCst);
+
+            // Trim host working set 1s after WebView2 teardown settles
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if idle_gen.load(Ordering::SeqCst) == my_gen {
+                win32_native::trim_process_working_set();
             }
         }
-        idle_armed.store(false, Ordering::SeqCst);
-
-        // Trim host working set 1s after WebView2 teardown settles
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        if idle_gen.load(Ordering::SeqCst) == my_gen {
-            win32_native::trim_process_working_set();
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        {
+            let still_idle = !state.read().unwrap().has_visible_overlay_content()
+                && !app_slot.is_popover_open()
+                && !app_slot.is_overlay_visible()
+                && !app_slot.is_dialog_open();
+            if !still_idle {
+                idle_armed.store(false, Ordering::SeqCst);
+                return;
+            }
+            app_slot.shutdown_ui_now().await;
+            idle_armed.store(false, Ordering::SeqCst);
         }
     });
 }

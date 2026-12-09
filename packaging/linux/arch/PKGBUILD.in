@@ -10,7 +10,6 @@ depends=(
   'gtk3'
   'webkit2gtk-4.1'
   'gtk-layer-shell'
-  'libayatana-appindicator'
 )
 optdepends=(
   'wl-clipboard: Wayland clipboard sync'
@@ -33,6 +32,9 @@ sha256sums_aarch64=('__SHA256_AARCH64__')
 package() {
   local dir="${srcdir}/veladrop-${pkgver}-linux-${CARCH}"
   install -Dm755 "${dir}/veladrop" "${pkgdir}/usr/bin/veladrop"
+  if [[ -f "${dir}/veladrop-ui" ]]; then
+    install -Dm755 "${dir}/veladrop-ui" "${pkgdir}/usr/lib/veladrop/veladrop-ui"
+  fi
   install -Dm644 "${dir}/com.veladrop.desktop.desktop" "${pkgdir}/usr/share/applications/com.veladrop.desktop.desktop"
   install -Dm644 "${dir}/com.veladrop.desktop.metainfo.xml" "${pkgdir}/usr/share/metainfo/com.veladrop.desktop.metainfo.xml"
   install -Dm644 "${dir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"

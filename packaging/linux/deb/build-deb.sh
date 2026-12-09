@@ -3,10 +3,10 @@ set -euo pipefail
 
 # Build a Debian/Ubuntu .deb package for Pure Rust veladrop.
 # Uses dpkg-deb if present, otherwise builds a standard POSIX ar .deb archive.
-# Usage: build-deb.sh <version> <arch: amd64|arm64> <binary_path> <output_dir>
+# Usage: build-deb.sh <version> <arch: amd64|arm64> <binary_path> <output_dir> [ui_binary_path]
 
 if [[ $# -lt 4 ]]; then
-  echo "Usage: $0 <version> <amd64|arm64> <binary_path> <output_dir>" >&2
+  echo "Usage: $0 <version> <amd64|arm64> <binary_path> <output_dir> [ui_binary_path]" >&2
   exit 1
 fi
 
@@ -14,6 +14,7 @@ VERSION="$1"
 DEB_ARCH="$2"
 BIN_PATH="$3"
 OUT_DIR="$4"
+UI_BIN_PATH="${5:-$(dirname "$BIN_PATH")/veladrop-ui}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
@@ -29,6 +30,10 @@ mkdir -p "${PKG_ROOT}/DEBIAN" \
   "${PKG_ROOT}/usr/share/doc/veladrop"
 
 install -m755 "$BIN_PATH" "${PKG_ROOT}/usr/bin/veladrop"
+if [[ -f "$UI_BIN_PATH" ]]; then
+  mkdir -p "${PKG_ROOT}/usr/lib/veladrop"
+  install -m755 "$UI_BIN_PATH" "${PKG_ROOT}/usr/lib/veladrop/veladrop-ui"
+fi
 install -m644 "${REPO_ROOT}/packaging/linux/com.veladrop.desktop.desktop" \
   "${PKG_ROOT}/usr/share/applications/com.veladrop.desktop.desktop"
 install -m644 "${REPO_ROOT}/packaging/linux/com.veladrop.desktop.metainfo.xml" \
@@ -52,7 +57,7 @@ Section: net
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libgtk-4-1, libadwaita-1-0, libc6
+Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libgtk-layer-shell0, libc6
 Maintainer: Vela Contributors <vael01id@users.noreply.github.com>
 Homepage: https://github.com/vael01id/veladrop
 Description: Celestial P2P file and clipboard bridge for Linux and Android

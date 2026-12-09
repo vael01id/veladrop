@@ -1,0 +1,1284 @@
+//! Headless Linux daemon IPC bridge, on-demand `veladrop-ui` spawner/reaper,
+//! JSON-RPC dispatcher, and `ksni` D-Bus system tray.
+
+use crate::core::VelaCore;
+use crate::linux_ipc::{ipc_socket_path, ClientHello, CliReply, DaemonToUi, UiToDaemon};
+use crate::mime::{is_image_mime, render_tray_rgba};
+use crate::protocol::*;
+use crate::tls::sha256_hex;
+use crate::win32_native;
+use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
+use ksni::Tray;
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, Notify};
+
+pub struct LinuxUiBridge {
+    popover_open: AtomicBool,
+    overlay_visible: AtomicBool,
+    overlay_portal: AtomicBool,
+    overlay_full_interactive: AtomicBool,
+    overlay_rects: RwLock<Vec<InteractiveRect>>,
+    dialog_open: AtomicBool,
+    ui_spawning: AtomicBool,
+    ui_proc_gen: AtomicU64,
+    ui_tx: Mutex<Option<mpsc::UnboundedSender<DaemonToUi>>>,
+    child: Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>,
+    tray_handle: Mutex<Option<ksni::Handle<VelaDaemonTray>>>,
+    pub quit_notify: Arc<Notify>,
+}
+
+impl LinuxUiBridge {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            popover_open: AtomicBool::new(false),
+            overlay_visible: AtomicBool::new(false),
+            overlay_portal: AtomicBool::new(false),
+            overlay_full_interactive: AtomicBool::new(false),
+            overlay_rects: RwLock::new(Vec::new()),
+            dialog_open: AtomicBool::new(false),
+            ui_spawning: AtomicBool::new(false),
+            ui_proc_gen: AtomicU64::new(0),
+            ui_tx: Mutex::new(None),
+            child: Arc::new(tokio::sync::Mutex::new(None)),
+            tray_handle: Mutex::new(None),
+            quit_notify: Arc::new(Notify::new()),
+        })
+    }
+
+    pub fn is_popover_open(&self) -> bool {
+        self.popover_open.load(Ordering::SeqCst)
+    }
+
+    pub fn is_overlay_visible(&self) -> bool {
+        self.overlay_visible.load(Ordering::SeqCst)
+    }
+
+    pub fn is_dialog_open(&self) -> bool {
+        self.dialog_open.load(Ordering::SeqCst)
+    }
+
+    pub fn has_ui_process(&self) -> bool {
+        if self.ui_tx.lock().unwrap().is_some() || self.ui_spawning.load(Ordering::SeqCst) {
+            return true;
+        }
+        if let Ok(mut guard) = self.child.try_lock() {
+            if let Some(ch) = guard.as_mut() {
+                if let Ok(None) = ch.try_wait() {
+                    return true;
+                }
+                *guard = None;
+            }
+        }
+        false
+    }
+
+    pub fn resolve_ui_binary() -> PathBuf {
+        if let Ok(custom) = std::env::var("VELADROP_UI_BIN") {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let sibling = dir.join("veladrop-ui");
+                if sibling.is_file() {
+                    return sibling;
+                }
+            }
+        }
+        for candidate in [
+            "/usr/lib/veladrop/veladrop-ui",
+            "/usr/libexec/veladrop-ui",
+            "/usr/local/lib/veladrop/veladrop-ui",
+        ] {
+            let p = PathBuf::from(candidate);
+            if p.is_file() {
+                return p;
+            }
+        }
+        PathBuf::from("veladrop-ui")
+    }
+
+    pub fn ensure_ui_spawned(self: &Arc<Self>) {
+        if self.ui_tx.lock().unwrap().is_some() {
+            return;
+        }
+        if self
+            .ui_spawning
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+
+        let bridge = self.clone();
+        tokio::spawn(async move {
+            let mut guard = bridge.child.lock().await;
+            if let Some(ch) = guard.as_mut() {
+                if let Ok(None) = ch.try_wait() {
+                    return;
+                }
+                *guard = None;
+            }
+
+            let bin = Self::resolve_ui_binary();
+            let sock = ipc_socket_path();
+            let mut cmd = tokio::process::Command::new(&bin);
+            cmd.env("VELADROP_IPC_SOCK", &sock)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+
+            match cmd.spawn() {
+                Ok(ch) => {
+                    let my_gen = bridge.ui_proc_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    *guard = Some(ch);
+                    drop(guard);
+                    // Reap child process when it exits so zero zombies or stale flags remain.
+                    let bridge_reap = bridge.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                            if bridge_reap.ui_proc_gen.load(Ordering::SeqCst) != my_gen {
+                                break;
+                            }
+                            let mut g = bridge_reap.child.lock().await;
+                            let exited = match g.as_mut() {
+                                Some(c) => match c.try_wait() {
+                                    Ok(Some(_)) | Err(_) => true,
+                                    Ok(None) => false,
+                                },
+                                None => true,
+                            };
+                            if exited {
+                                *g = None;
+                                if bridge_reap.ui_proc_gen.load(Ordering::SeqCst) == my_gen {
+                                    bridge_reap.ui_spawning.store(false, Ordering::SeqCst);
+                                    *bridge_reap.ui_tx.lock().unwrap() = None;
+                                }
+                                break;
+                            }
+                        }
+                    });
+                }
+                Err(e) => {
+                    eprintln!("[Vela] Failed to spawn veladrop-ui ({}): {e}", bin.display());
+                    bridge.ui_spawning.store(false, Ordering::SeqCst);
+                }
+            }
+        });
+    }
+
+    fn send_if_connected(&self, msg: DaemonToUi) {
+        let mut drop_tx = false;
+        if let Some(tx) = self.ui_tx.lock().unwrap().as_ref() {
+            if tx.send(msg).is_err() {
+                drop_tx = true;
+            }
+        }
+        if drop_tx {
+            *self.ui_tx.lock().unwrap() = None;
+        }
+    }
+
+    fn send_or_spawn(self: &Arc<Self>, msg: DaemonToUi) {
+        let mut sent = false;
+        let mut drop_tx = false;
+        if let Some(tx) = self.ui_tx.lock().unwrap().as_ref() {
+            if tx.send(msg).is_ok() {
+                sent = true;
+            } else {
+                drop_tx = true;
+            }
+        }
+        if drop_tx {
+            *self.ui_tx.lock().unwrap() = None;
+        }
+        if !sent {
+            self.ensure_ui_spawned();
+        }
+    }
+
+    pub fn broadcast_state(&self, snap: &DesktopStateSnapshot) {
+        // Never spawn veladrop-ui for background discovery/probe ticks.
+        self.send_if_connected(DaemonToUi::State {
+            snapshot: snap.clone(),
+        });
+        if let Some(handle) = self.tray_handle.lock().unwrap().as_ref() {
+            handle.update(|_| {});
+        }
+    }
+
+    pub fn request_show_popover(self: &Arc<Self>) {
+        self.popover_open.store(true, Ordering::SeqCst);
+        self.send_or_spawn(DaemonToUi::ShowPopover);
+    }
+
+    pub fn request_hide_popover(&self) {
+        self.popover_open.store(false, Ordering::SeqCst);
+        self.send_if_connected(DaemonToUi::HidePopover);
+    }
+
+    pub fn request_sync_overlay(
+        self: &Arc<Self>,
+        visible: bool,
+        portal: bool,
+        full_interactive: bool,
+        rects: Vec<InteractiveRect>,
+    ) {
+        self.overlay_visible.store(visible, Ordering::SeqCst);
+        self.overlay_portal.store(portal, Ordering::SeqCst);
+        self.overlay_full_interactive
+            .store(full_interactive, Ordering::SeqCst);
+        *self.overlay_rects.write().unwrap() = rects.clone();
+
+        let msg = DaemonToUi::SyncOverlay {
+            visible,
+            portal,
+            full_interactive,
+            rects,
+        };
+        if visible {
+            self.send_or_spawn(msg);
+        } else {
+            self.send_if_connected(msg);
+        }
+    }
+
+    pub async fn shutdown_ui_now(&self) {
+        if self.popover_open.load(Ordering::SeqCst)
+            || self.overlay_visible.load(Ordering::SeqCst)
+            || self.dialog_open.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        self.ui_proc_gen.fetch_add(1, Ordering::SeqCst);
+        self.send_if_connected(DaemonToUi::Shutdown);
+        *self.ui_tx.lock().unwrap() = None;
+
+        let mut ch_opt = self.child.lock().await.take();
+        if let Some(mut ch) = ch_opt.take() {
+            let waited = tokio::time::timeout(Duration::from_millis(1500), ch.wait()).await;
+            if waited.is_err() {
+                let _ = ch.kill().await;
+                let _ = ch.wait().await;
+            }
+        }
+        self.ui_spawning.store(false, Ordering::SeqCst);
+        crate::linux_native::trim_process_working_set();
+    }
+
+    pub async fn force_shutdown_ui(&self) {
+        self.ui_proc_gen.fetch_add(1, Ordering::SeqCst);
+        self.popover_open.store(false, Ordering::SeqCst);
+        self.overlay_visible.store(false, Ordering::SeqCst);
+        self.send_if_connected(DaemonToUi::Shutdown);
+        *self.ui_tx.lock().unwrap() = None;
+
+        let mut ch_opt = self.child.lock().await.take();
+        if let Some(mut ch) = ch_opt.take() {
+            let waited = tokio::time::timeout(Duration::from_millis(1000), ch.wait()).await;
+            if waited.is_err() {
+                let _ = ch.kill().await;
+                let _ = ch.wait().await;
+            }
+        }
+        self.ui_spawning.store(false, Ordering::SeqCst);
+    }
+
+    pub fn spawn_tray(self: &Arc<Self>, core: Arc<VelaCore>) {
+        let rt = tokio::runtime::Handle::current();
+        let tray = VelaDaemonTray {
+            core,
+            bridge: self.clone(),
+            rt,
+            icon_argb: load_embedded_tray_icon(),
+        };
+        let service = ksni::TrayService::new(tray);
+        let handle = service.handle();
+        service.spawn();
+        *self.tray_handle.lock().unwrap() = Some(handle);
+    }
+
+    pub fn start_ipc_server(self: &Arc<Self>, core: Arc<VelaCore>) {
+        let bridge = self.clone();
+        tokio::spawn(async move {
+            let sock = ipc_socket_path();
+            if let Some(parent) = sock.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::remove_file(&sock);
+            let listener = match UnixListener::bind(&sock) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("[Vela] Failed to bind IPC socket {}: {e}", sock.display());
+                    return;
+                }
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+            }
+
+            loop {
+                match listener.accept().await {
+                    Ok((stream, _)) => {
+                        let b = bridge.clone();
+                        let c = core.clone();
+                        tokio::spawn(async move {
+                            handle_ipc_client(stream, b, c).await;
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("[Vela] IPC accept error: {e}");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
+        });
+    }
+}
+
+async fn handle_ipc_client(
+    stream: UnixStream,
+    bridge: Arc<LinuxUiBridge>,
+    core: Arc<VelaCore>,
+) {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    let mut line = String::new();
+    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+        return;
+    }
+    let Ok(hello) = serde_json::from_str::<ClientHello>(line.trim()) else {
+        return;
+    };
+
+    match hello {
+        ClientHello::Cli { action } => {
+            let reply = match action.as_str() {
+                "show_popover" | "show" => {
+                    core.show_popover();
+                    CliReply {
+                        ok: true,
+                        message: None,
+                    }
+                }
+                "toggle_popover" => {
+                    core.toggle_popover();
+                    CliReply {
+                        ok: true,
+                        message: None,
+                    }
+                }
+                "open_portal" => {
+                    core.open_portal(false);
+                    CliReply {
+                        ok: true,
+                        message: None,
+                    }
+                }
+                "toggle_portal" => {
+                    let is_portal = core.state.read().unwrap().overlay_mode == OverlayMode::Portal;
+                    if is_portal {
+                        core.close_portal();
+                    } else {
+                        core.open_portal(false);
+                    }
+                    CliReply {
+                        ok: true,
+                        message: None,
+                    }
+                }
+                "background" => CliReply {
+                    ok: true,
+                    message: None,
+                },
+                "quit" => {
+                    bridge.quit_notify.notify_waiters();
+                    CliReply {
+                        ok: true,
+                        message: Some("Quitting Vela".to_string()),
+                    }
+                }
+                other => CliReply {
+                    ok: false,
+                    message: Some(format!("Unknown CLI action: {other}")),
+                },
+            };
+            if let Ok(json) = serde_json::to_string(&reply) {
+                let _ = write_half.write_all(json.as_bytes()).await;
+                let _ = write_half.write_all(b"\n").await;
+                let _ = write_half.flush().await;
+            }
+        }
+        ClientHello::Ui => {
+            let (tx, mut rx) = mpsc::unbounded_channel::<DaemonToUi>();
+            {
+                let mut slot = bridge.ui_tx.lock().unwrap();
+                if let Some(old) = slot.take() {
+                    let _ = old.send(DaemonToUi::Shutdown);
+                }
+                *slot = Some(tx.clone());
+            }
+            bridge.ui_spawning.store(false, Ordering::SeqCst);
+
+            let writer_task = tokio::spawn(async move {
+                while let Some(msg) = rx.recv().await {
+                    let Ok(json) = serde_json::to_string(&msg) else {
+                        continue;
+                    };
+                    if write_half.write_all(json.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    if write_half.write_all(b"\n").await.is_err() {
+                        break;
+                    }
+                }
+                let _ = write_half.flush().await;
+            });
+
+            // Immediately sync current state and desired windows to newly connected UI.
+            let _ = tx.send(DaemonToUi::State {
+                snapshot: core.get_snapshot(),
+            });
+            if bridge.popover_open.load(Ordering::SeqCst) {
+                let _ = tx.send(DaemonToUi::ShowPopover);
+            }
+            if bridge.overlay_visible.load(Ordering::SeqCst) {
+                let rects = bridge.overlay_rects.read().unwrap().clone();
+                let _ = tx.send(DaemonToUi::SyncOverlay {
+                    visible: true,
+                    portal: bridge.overlay_portal.load(Ordering::SeqCst),
+                    full_interactive: bridge.overlay_full_interactive.load(Ordering::SeqCst),
+                    rects,
+                });
+            }
+
+            loop {
+                line.clear();
+                match reader.read_line(&mut line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let Ok(msg) = serde_json::from_str::<UiToDaemon>(trimmed) else {
+                            continue;
+                        };
+                        match msg {
+                            UiToDaemon::PopoverClosed => {
+                                bridge.popover_open.store(false, Ordering::SeqCst);
+                                core.schedule_idle_trim();
+                            }
+                            UiToDaemon::SetDialogOpen { open } => {
+                                bridge.dialog_open.store(open, Ordering::SeqCst);
+                                core.set_dialog_open(open);
+                                if !open {
+                                    core.schedule_idle_trim();
+                                }
+                            }
+                            UiToDaemon::OverlayDragEnter { paths } => {
+                                if !paths.is_empty() {
+                                    core.set_cached_drag_paths(paths);
+                                    core.hide_native_probe();
+                                    let already_portal = core.state.read().unwrap().overlay_mode
+                                        == OverlayMode::Portal;
+                                    if !already_portal {
+                                        core.open_portal(true);
+                                    }
+                                }
+                            }
+                            UiToDaemon::OverlayDragDrop { paths } => {
+                                core.set_cached_drag_paths(Vec::new());
+                                core.hide_native_probe();
+                                core.close_portal();
+                                if !paths.is_empty() {
+                                    core.send_dropped_files_direct(paths);
+                                }
+                            }
+                            UiToDaemon::OverlayDragLeave => {
+                                let opened_by_drag = {
+                                    let g = core.state.read().unwrap();
+                                    g.overlay_mode == OverlayMode::Portal
+                                        && g.portal_opened_by_drag
+                                };
+                                if opened_by_drag {
+                                    core.close_portal();
+                                }
+                            }
+                            UiToDaemon::Rpc { id, cmd, args } => {
+                                let core_c = core.clone();
+                                let tx_c = tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = match dispatch_rpc(&core_c, &cmd, args).await {
+                                        Ok(result) => DaemonToUi::RpcReply {
+                                            id,
+                                            ok: true,
+                                            result,
+                                            error: None,
+                                        },
+                                        Err(err) => DaemonToUi::RpcReply {
+                                            id,
+                                            ok: false,
+                                            result: serde_json::Value::Null,
+                                            error: Some(err),
+                                        },
+                                    };
+                                    let _ = tx_c.send(reply);
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            {
+                let mut slot = bridge.ui_tx.lock().unwrap();
+                if slot.as_ref().map(|s| s.same_channel(&tx)).unwrap_or(false) {
+                    *slot = None;
+                    bridge.popover_open.store(false, Ordering::SeqCst);
+                    bridge.overlay_visible.store(false, Ordering::SeqCst);
+                    bridge.dialog_open.store(false, Ordering::SeqCst);
+                }
+            }
+            writer_task.abort();
+        }
+    }
+}
+
+fn parse_args<T: for<'de> Deserialize<'de>>(args: serde_json::Value) -> Result<T, String> {
+    serde_json::from_value(args).map_err(|e| format!("Invalid RPC args: {e}"))
+}
+
+async fn dispatch_rpc(
+    core: &Arc<VelaCore>,
+    cmd: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    match cmd {
+        "vela_get_state" => Ok(serde_json::to_value(core.get_snapshot()).unwrap()),
+        "vela_overlay_ignore_mouse" => {
+            #[derive(Deserialize)]
+            struct A {
+                ignore: bool,
+            }
+            let a: A = parse_args(args)?;
+            core.set_overlay_ignore_mouse(a.ignore);
+            Ok(serde_json::Value::Null)
+        }
+        "vela_set_interactive_rects" => {
+            #[derive(Deserialize)]
+            struct A {
+                rects: Vec<InteractiveRect>,
+            }
+            let a: A = parse_args(args)?;
+            core.set_interactive_rects(a.rects);
+            Ok(serde_json::Value::Null)
+        }
+        "vela_confirm_file_drag" => {
+            core.confirm_file_drag();
+            Ok(serde_json::Value::Null)
+        }
+        "vela_close_portal" => {
+            core.close_portal();
+            Ok(serde_json::Value::Null)
+        }
+        "vela_open_portal" => {
+            core.open_portal(false);
+            Ok(serde_json::Value::Null)
+        }
+        "vela_begin_incoming_close" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                #[serde(default)]
+                transfer_id: Option<String>,
+            }
+            let a: A = parse_args(args)?;
+            core.begin_incoming_close(a.transfer_id.as_deref());
+            Ok(serde_json::Value::Null)
+        }
+        "vela_dismiss_capsule" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                #[serde(default)]
+                transfer_id: Option<String>,
+            }
+            let a: A = parse_args(args)?;
+            core.dismiss_capsule(a.transfer_id.as_deref());
+            Ok(serde_json::Value::Null)
+        }
+        "vela_get_cached_drag_paths" => {
+            Ok(serde_json::to_value(core.get_cached_drag_paths()).unwrap())
+        }
+        "vela_portal_drop" => {
+            core.notify_portal_drop();
+            Ok(serde_json::Value::Null)
+        }
+        "vela_send_files" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                target_id: String,
+                file_paths: Vec<String>,
+            }
+            let a: A = parse_args(args)?;
+            let Some(target) = core.find_device(&a.target_id) else {
+                return Ok(serde_json::to_value(OkResult {
+                    ok: false,
+                    error: Some("Pair with a nearby device first".to_string()),
+                })
+                .unwrap());
+            };
+            if !target.paired.unwrap_or(false) {
+                return Ok(serde_json::to_value(OkResult {
+                    ok: false,
+                    error: Some("Pair with a nearby device first".to_string()),
+                })
+                .unwrap());
+            }
+            let valid: Vec<String> = a
+                .file_paths
+                .into_iter()
+                .filter(|p| !p.is_empty() && Path::new(p).exists())
+                .collect();
+            if valid.is_empty() {
+                return Ok(serde_json::to_value(OkResult {
+                    ok: false,
+                    error: Some("No valid files provided".to_string()),
+                })
+                .unwrap());
+            }
+            if !core.claim_drop_send(&valid) {
+                return Ok(serde_json::to_value(OkResult {
+                    ok: true,
+                    error: None,
+                })
+                .unwrap());
+            }
+            Ok(serde_json::to_value(core.sender.send_batch(&target, &valid).await).unwrap())
+        }
+        "vela_skip_incoming_batch_item" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                batch_id: String,
+                transfer_id: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.skip_incoming_batch_item(
+                &a.batch_id,
+                &a.transfer_id,
+                true,
+            ))
+            .unwrap())
+        }
+        "vela_cancel_incoming_batch" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                batch_id: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.cancel_incoming_batch(&a.batch_id, true)).unwrap())
+        }
+        "vela_cancel_incoming_single" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                transfer_id: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.cancel_incoming_single(&a.transfer_id, true)).unwrap())
+        }
+        "vela_skip_outgoing_batch_item" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                #[serde(default)]
+                batch_id: Option<String>,
+                #[serde(default)]
+                transfer_id: Option<String>,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(
+                core.sender
+                    .cancel_active_batch_item(a.batch_id.as_deref(), a.transfer_id.as_deref())
+                    .await,
+            )
+            .unwrap())
+        }
+        "vela_cancel_outgoing_batch" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                #[serde(default)]
+                batch_id: Option<String>,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(
+                core.sender
+                    .cancel_active_outgoing_batch(a.batch_id.as_deref())
+                    .await,
+            )
+            .unwrap())
+        }
+        "vela_cancel_outgoing_single" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                #[serde(default)]
+                transfer_id: Option<String>,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(
+                core.sender
+                    .cancel_active_outgoing_single(a.transfer_id.as_deref())
+                    .await,
+            )
+            .unwrap())
+        }
+        "vela_send_clipboard" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                target_id: String,
+                #[serde(default)]
+                custom_text: Option<String>,
+            }
+            let a: A = parse_args(args)?;
+            let Some(target) = core.find_device(&a.target_id) else {
+                return Ok(serde_json::to_value(OkResult {
+                    ok: false,
+                    error: Some("Pair with a nearby device first".to_string()),
+                })
+                .unwrap());
+            };
+            if !target.paired.unwrap_or(false) {
+                return Ok(serde_json::to_value(OkResult {
+                    ok: false,
+                    error: Some("Pair with a nearby device first".to_string()),
+                })
+                .unwrap());
+            }
+            let text = a
+                .custom_text
+                .unwrap_or_else(|| win32_native::read_clipboard_text().unwrap_or_default());
+            Ok(serde_json::to_value(core.sender.send_clipboard(&target, &text, false).await).unwrap())
+        }
+        "vela_request_pair" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                device_id: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.request_pair(&a.device_id).await).unwrap())
+        }
+        "vela_pair_by_ip" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                raw_address: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.pair_by_ip(&a.raw_address).await).unwrap())
+        }
+        "vela_respond_pair" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                request_id: String,
+                accepted: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.respond_pair(&a.request_id, a.accepted).await).unwrap())
+        }
+        "vela_unpair_device" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                device_id: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.unpair_device(&a.device_id).await).unwrap())
+        }
+        "vela_set_active_target" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                device_id: String,
+            }
+            let a: A = parse_args(args)?;
+            core.set_active_target(&a.device_id);
+            Ok(serde_json::Value::Null)
+        }
+        "vela_refresh_discovery" => {
+            core.refresh_discovery();
+            Ok(serde_json::Value::Null)
+        }
+        "vela_set_auto_clipboard_sync" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_auto_clipboard_sync(a.enabled)).unwrap())
+        }
+        "vela_set_auto_open_received" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_auto_open_received(a.enabled)).unwrap())
+        }
+        "vela_set_sort_by_category" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_sort_by_category(a.enabled)).unwrap())
+        }
+        "vela_set_ble_proximity_enabled" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_ble_proximity_enabled(a.enabled)).unwrap())
+        }
+        "vela_set_start_on_login" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_start_on_login(a.enabled)).unwrap())
+        }
+        "vela_get_clipboard_preview" => {
+            let raw = win32_native::read_clipboard_text().unwrap_or_default();
+            let trimmed = raw.trim();
+            let out = if trimmed.chars().count() > 72 {
+                let prefix: String = trimmed.chars().take(72).collect();
+                format!("{prefix}…")
+            } else {
+                trimmed.to_string()
+            };
+            Ok(serde_json::Value::String(out))
+        }
+        "vela_copy_file" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                saved_path: String,
+            }
+            let a: A = parse_args(args)?;
+            if a.saved_path.is_empty() || !Path::new(&a.saved_path).exists() {
+                return Ok(serde_json::Value::Bool(false));
+            }
+            if is_image_mime("", &a.saved_path) && win32_native::write_clipboard_image_file(&a.saved_path) {
+                return Ok(serde_json::Value::Bool(true));
+            }
+            if win32_native::write_clipboard_files(&[a.saved_path.clone()]) {
+                return Ok(serde_json::Value::Bool(true));
+            }
+            Ok(serde_json::Value::Bool(win32_native::write_clipboard_text(&a.saved_path)))
+        }
+        "vela_copy_item" => {
+            #[derive(Deserialize)]
+            struct A {
+                payload: CopyItemPayload,
+            }
+            let a: A = parse_args(args)?;
+            let p = a.payload;
+            if p.kind == TransferKind::Clipboard {
+                if let Some(ref text) = p.text {
+                    let hash = sha256_hex(text.as_bytes());
+                    {
+                        let mut g = core.state.write().unwrap();
+                        g.last_incoming_clip_hash = hash.clone();
+                        g.last_observed_clip_hash = hash;
+                        g.last_incoming_clip_at = now_ms();
+                    }
+                    return Ok(serde_json::Value::Bool(win32_native::write_clipboard_text(text)));
+                }
+            }
+            if let Some(ref sp) = p.saved_path {
+                if !sp.is_empty() && Path::new(sp).exists() {
+                    if (p.kind == TransferKind::Image || is_image_mime("", sp))
+                        && win32_native::write_clipboard_image_file(sp)
+                    {
+                        return Ok(serde_json::Value::Bool(true));
+                    }
+                    if win32_native::write_clipboard_files(&[sp.clone()]) {
+                        return Ok(serde_json::Value::Bool(true));
+                    }
+                    return Ok(serde_json::Value::Bool(win32_native::write_clipboard_text(sp)));
+                }
+            }
+            if let Some(ref text) = p.text {
+                return Ok(serde_json::Value::Bool(win32_native::write_clipboard_text(text)));
+            }
+            Ok(serde_json::Value::Bool(false))
+        }
+        "vela_open_path" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                saved_path: String,
+            }
+            let a: A = parse_args(args)?;
+            if !a.saved_path.is_empty() && Path::new(&a.saved_path).exists() {
+                let _ = win32_native::open_path(&a.saved_path);
+            }
+            Ok(serde_json::Value::Null)
+        }
+        "vela_open_external_url" => {
+            #[derive(Deserialize)]
+            struct A {
+                url: String,
+            }
+            let a: A = parse_args(args)?;
+            let Some(safe) = extract_single_handoff_url(&a.url) else {
+                return Ok(serde_json::Value::Bool(false));
+            };
+            Ok(serde_json::Value::Bool(
+                win32_native::open_external_url(&safe).is_ok(),
+            ))
+        }
+        "vela_reveal_in_folder" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                saved_path: String,
+            }
+            let a: A = parse_args(args)?;
+            if !a.saved_path.is_empty() && Path::new(&a.saved_path).exists() {
+                let _ = win32_native::reveal_in_folder(&a.saved_path);
+            } else {
+                let _ = win32_native::open_path(&core.config.drop_dir.to_string_lossy());
+            }
+            Ok(serde_json::Value::Null)
+        }
+        "vela_open_drop_folder" => {
+            let _ = win32_native::open_path(&core.config.drop_dir.to_string_lossy());
+            Ok(serde_json::Value::Null)
+        }
+        "vela_start_web_drop" => {
+            Ok(serde_json::to_value(core.start_web_drop()).unwrap())
+        }
+        "vela_stop_web_drop" => {
+            Ok(serde_json::to_value(core.stop_web_drop()).unwrap())
+        }
+        "vela_add_web_drop_files" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                file_paths: Vec<String>,
+            }
+            let a: A = parse_args(args)?;
+            if !a.file_paths.is_empty() {
+                core.web_drop.add_shared_files(&a.file_paths);
+            }
+            Ok(serde_json::to_value(core.web_drop_snapshot()).unwrap())
+        }
+        "vela_remove_web_drop_file" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                file_id: String,
+            }
+            let a: A = parse_args(args)?;
+            core.web_drop.remove_shared_file(&a.file_id);
+            Ok(serde_json::to_value(core.web_drop_snapshot()).unwrap())
+        }
+        "vela_set_guest_mode" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_guest_mode(a.enabled)).unwrap())
+        }
+        "vela_respond_guest_request" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                request_id: String,
+                accepted: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(OkResult {
+                ok: core.resolve_pending_guest(a.accepted, Some(&a.request_id)),
+                error: None,
+            })
+            .unwrap())
+        }
+        "vela_send_guest_file" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                device_id: String,
+                file_path: String,
+            }
+            let a: A = parse_args(args)?;
+            let Some(target) = core.find_device(&a.device_id) else {
+                return Ok(serde_json::to_value(OkResult {
+                    ok: false,
+                    error: Some("Guest device unreachable".to_string()),
+                })
+                .unwrap());
+            };
+            if target.lan_ip.is_empty() && target.tailscale_ip.is_empty() {
+                return Ok(serde_json::to_value(OkResult {
+                    ok: false,
+                    error: Some("Guest device unreachable".to_string()),
+                })
+                .unwrap());
+            }
+            Ok(serde_json::to_value(core.sender.send_guest_file(&target, &a.file_path).await).unwrap())
+        }
+        "vela_start_drag" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                saved_path: String,
+            }
+            let a: A = parse_args(args)?;
+            if !a.saved_path.is_empty() && Path::new(&a.saved_path).exists() {
+                std::thread::spawn(move || {
+                    let _ = win32_native::start_file_drag(&a.saved_path);
+                });
+            }
+            Ok(serde_json::Value::Null)
+        }
+        "vela_hide_popover" => {
+            core.destroy_popover();
+            Ok(serde_json::Value::Null)
+        }
+        other => Err(format!("Unknown RPC command: {other}")),
+    }
+}
+
+pub struct VelaDaemonTray {
+    core: Arc<VelaCore>,
+    bridge: Arc<LinuxUiBridge>,
+    rt: tokio::runtime::Handle,
+    icon_argb: Vec<ksni::Icon>,
+}
+
+fn load_embedded_tray_icon() -> Vec<ksni::Icon> {
+    let png_bytes = include_bytes!("../icons/32x32.png");
+    let Ok(img) = image::load_from_memory(png_bytes) else {
+        let dark = win32_native::is_system_dark_mode();
+        let rgba = render_tray_rgba(32, true, dark);
+        let mut argb = Vec::with_capacity(rgba.len());
+        for px in rgba.chunks_exact(4) {
+            argb.push(px[3]);
+            argb.push(px[0]);
+            argb.push(px[1]);
+            argb.push(px[2]);
+        }
+        return vec![ksni::Icon {
+            width: 32,
+            height: 32,
+            data: argb,
+        }];
+    };
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut argb = Vec::with_capacity((w * h * 4) as usize);
+    for px in rgba.pixels() {
+        argb.push(px[3]);
+        argb.push(px[0]);
+        argb.push(px[1]);
+        argb.push(px[2]);
+    }
+    vec![ksni::Icon {
+        width: w as i32,
+        height: h as i32,
+        data: argb,
+    }]
+}
+
+impl Tray for VelaDaemonTray {
+    fn id(&self) -> String {
+        "com.veladrop.desktop".to_string()
+    }
+
+    fn title(&self) -> String {
+        "Vela".to_string()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icon_argb.clone()
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        let g = self.core.state.read().unwrap();
+        let online_count = g
+            .enriched_devices
+            .iter()
+            .filter(|d| d.device.paired.unwrap_or(false) && d.device.online)
+            .count();
+        let desc = if online_count > 0 {
+            format!("{online_count} paired online")
+        } else {
+            "LAN discovery active".to_string()
+        };
+        ksni::ToolTip {
+            title: "Vela".to_string(),
+            description: desc,
+            icon_name: String::new(),
+            icon_pixmap: Vec::new(),
+        }
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.core.toggle_popover();
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        let (status_label, auto_clip, auto_open, sort_cat, ble_en, start_login) = {
+            let g = self.core.state.read().unwrap();
+            let online_count = g
+                .enriched_devices
+                .iter()
+                .filter(|d| d.device.paired.unwrap_or(false) && d.device.online)
+                .count();
+            let status = if online_count > 0 {
+                format!("LAN Ready ({online_count} paired online)")
+            } else {
+                "LAN Discovery Active".to_string()
+            };
+            (
+                status,
+                g.auto_clipboard_sync,
+                g.auto_open_received,
+                g.sort_by_category,
+                g.ble_proximity_enabled,
+                g.start_on_login,
+            )
+        };
+
+        vec![
+            StandardItem {
+                label: status_label,
+                enabled: false,
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Open Top Portal".to_string(),
+                activate: Box::new(|this: &mut Self| {
+                    this.core.open_portal(false);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Open Vela Panel".to_string(),
+                activate: Box::new(|this: &mut Self| {
+                    this.core.show_popover();
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Scan Nearby Devices".to_string(),
+                activate: Box::new(|this: &mut Self| {
+                    this.core.refresh_discovery();
+                }),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            CheckmarkItem {
+                label: "Auto Clipboard Sync".to_string(),
+                checked: auto_clip,
+                activate: Box::new(|this: &mut Self| {
+                    let cur = this.core.state.read().unwrap().auto_clipboard_sync;
+                    this.core.set_auto_clipboard_sync(!cur);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "Auto-Open Saved Folder".to_string(),
+                checked: auto_open,
+                activate: Box::new(|this: &mut Self| {
+                    let cur = this.core.state.read().unwrap().auto_open_received;
+                    this.core.set_auto_open_received(!cur);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "Auto-Sort by Category".to_string(),
+                checked: sort_cat,
+                activate: Box::new(|this: &mut Self| {
+                    let cur = this.core.state.read().unwrap().sort_by_category;
+                    this.core.set_sort_by_category(!cur);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "BLE Proximity".to_string(),
+                checked: ble_en,
+                activate: Box::new(|this: &mut Self| {
+                    let cur = this.core.state.read().unwrap().ble_proximity_enabled;
+                    this.core.set_ble_proximity_enabled(!cur);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "Start on Login".to_string(),
+                checked: start_login,
+                activate: Box::new(|this: &mut Self| {
+                    let cur = this.core.state.read().unwrap().start_on_login;
+                    this.core.set_start_on_login(!cur);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Open Downloads Folder".to_string(),
+                activate: Box::new(|this: &mut Self| {
+                    let _ = win32_native::open_path(&this.core.config.drop_dir.to_string_lossy());
+                }),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Quit Vela".to_string(),
+                activate: Box::new(|this: &mut Self| {
+                    let b = this.bridge.clone();
+                    this.rt.spawn(async move {
+                        b.quit_notify.notify_waiters();
+                    });
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+}

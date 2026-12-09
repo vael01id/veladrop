@@ -9,7 +9,6 @@ pkgbase = veladrop-bin
 	depends = gtk3
 	depends = webkit2gtk-4.1
 	depends = gtk-layer-shell
-	depends = libayatana-appindicator
 	optdepends = wl-clipboard: Wayland clipboard sync
 	optdepends = xclip: X11 clipboard sync
 	optdepends = tailscale: zero-config P2P fallback outside local LAN

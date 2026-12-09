@@ -10,14 +10,43 @@ edition = "2021"
 name = "vela_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = ["tauri-ui"]
+tauri-ui = [
+  "dep:tauri",
+  "dep:tauri-build",
+  "dep:tauri-plugin-dialog",
+  "dep:tauri-plugin-global-shortcut",
+  "dep:tauri-plugin-single-instance",
+  "dep:gtk",
+  "dep:gdk",
+  "dep:cairo-rs",
+]
+linux-daemon = ["dep:ksni"]
+
+[[bin]]
+name = "vela-desktop"
+path = "src/main.rs"
+required-features = ["tauri-ui"]
+
+[[bin]]
+name = "veladrop"
+path = "src/bin/veladrop.rs"
+required-features = ["linux-daemon"]
+
+[[bin]]
+name = "veladrop-ui"
+path = "src/bin/veladrop_ui.rs"
+required-features = ["tauri-ui"]
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-global-shortcut = "2"
-tauri-plugin-single-instance = "2"
+tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-global-shortcut = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
 
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -57,9 +86,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-gtk = "0.19"
-gdk = "0.19"
-cairo-rs = "0.22"
+gtk = { version = "0.19", optional = true }
+gdk = { version = "0.19", optional = true }
+cairo-rs = { version = "0.22", optional = true }
+ksni = { version = "0.2", optional = true }
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
