@@ -96,7 +96,6 @@ For APT, DNF, AUR, Flatpak, and Wayland/X11 flags (`--x11`, `--wayland`, `--back
 | `linux/` | Native Linux app (Rust, GTK4 / libadwaita, Wayland + X11) |
 | `packaging/` | Linux `.deb`, `.rpm`, Arch `PKGBUILD`, Flatpak manifests, and publishing docs |
 | `shared/` | Shared protocol types and specs |
-| `ROADMAP.md` | Completed milestones and planned features |
 
 ---
 
@@ -126,14 +125,6 @@ Requires Rust (`stable`), GTK4 (`>= 4.12`), and libadwaita (`>= 1.5`) developmen
 cd linux
 cargo build --release
 ```
-
----
-
-## Roadmap
-
-See [ROADMAP.md](ROADMAP.md) for upcoming milestones, including:
-- **Milestone 4** — Motion graphics launch trailer (Remotion) and visual WebP/MP4 demos for this README.
-- **Milestone 5** — Zero-router public offline guest auto-connect (`LocalOnlyHotspot` / `WiFiDirectAdvertisementPublisher` via NFC HCE & Wi-Fi QR).
 
 ---
 
