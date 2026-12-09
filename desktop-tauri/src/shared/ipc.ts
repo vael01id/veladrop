@@ -184,6 +184,7 @@ export interface DesktopStateSnapshot {
   passiveNotice: PassiveNotice | null;
   history: TransferHistoryItem[];
   dropDir: string;
+  defaultDropDir?: string;
   autoClipboardSync: boolean;
   autoOpenReceived: boolean;
   sortByCategory: boolean;
@@ -251,6 +252,8 @@ export interface VelaApi {
   openExternalUrl: (url: string) => Promise<boolean>;
   revealInFolder: (savedPath: string) => Promise<void>;
   openDropFolder: () => Promise<void>;
+  pickDropDir: () => Promise<{ ok: boolean; dropDir?: string; cancelled?: boolean; error?: string }>;
+  resetDropDir: () => Promise<{ ok: boolean; dropDir?: string; error?: string }>;
   startWebDrop: () => Promise<WebDropSessionSnapshot>;
   stopWebDrop: () => Promise<WebDropSessionSnapshot>;
   pickWebDropFiles: () => Promise<WebDropSessionSnapshot>;

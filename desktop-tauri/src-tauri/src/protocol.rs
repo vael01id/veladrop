@@ -706,6 +706,7 @@ pub struct DesktopStateSnapshot {
     pub passive_notice: Option<PassiveNotice>,
     pub history: Vec<TransferHistoryItem>,
     pub drop_dir: String,
+    pub default_drop_dir: String,
     pub auto_clipboard_sync: bool,
     pub auto_open_received: bool,
     pub sort_by_category: bool,
@@ -743,6 +744,18 @@ pub struct CopyItemPayload {
 #[serde(rename_all = "camelCase")]
 pub struct OkResult {
     pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropDirResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

@@ -7,6 +7,10 @@ compile_error!(
     "Release builds of veladrop-ui must enable --features custom-protocol so desktop-tauri/dist assets are embedded"
 );
 
+#[cfg(not(target_os = "linux"))]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -684,9 +688,71 @@ fn vela_reveal_in_folder(client: State<'_, Arc<UiBridgeClient>>, saved_path: Str
     );
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 fn vela_open_drop_folder(client: State<'_, Arc<UiBridgeClient>>) {
     client.fire_and_forget("vela_open_drop_folder", serde_json::json!({}));
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn vela_pick_drop_dir(
+    app: tauri::AppHandle,
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    let current_dir = client
+        .latest_snapshot
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.drop_dir.clone())
+        .unwrap_or_default();
+    client.set_dialog_open(true);
+    let picked = tokio::task::spawn_blocking(move || {
+        let mut builder = app.dialog().file().set_title("Choose Vela Save Folder");
+        let p = std::path::PathBuf::from(&current_dir);
+        if p.is_dir() {
+            builder = builder.set_directory(p);
+        }
+        builder.blocking_pick_folder()
+    })
+    .await
+    .ok()
+    .flatten();
+    client.set_dialog_open(false);
+
+    let Some(fp) = picked else {
+        return Ok(serde_json::json!({
+            "ok": false,
+            "dropDir": null,
+            "cancelled": true,
+            "error": null
+        }));
+    };
+    let Ok(path) = fp.into_path() else {
+        return Ok(serde_json::json!({
+            "ok": false,
+            "dropDir": null,
+            "cancelled": null,
+            "error": "Selected folder path is not supported"
+        }));
+    };
+    client
+        .rpc_raw(
+            "vela_set_drop_dir",
+            serde_json::json!({ "path": path.to_string_lossy().into_owned() }),
+        )
+        .await
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn vela_reset_drop_dir(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_reset_drop_dir", serde_json::json!({}))
+        .await
 }
 
 #[tauri::command]
@@ -818,6 +884,7 @@ fn vela_hide_popover(app: tauri::AppHandle, client: State<'_, Arc<UiBridgeClient
     hide_popover_window(&app, &client);
 }
 
+#[cfg(target_os = "linux")]
 fn main() {
     let (client, read_stream) = match UiBridgeClient::connect() {
         Ok(v) => v,
@@ -893,6 +960,8 @@ fn main() {
             vela_open_external_url,
             vela_reveal_in_folder,
             vela_open_drop_folder,
+            vela_pick_drop_dir,
+            vela_reset_drop_dir,
             vela_start_web_drop,
             vela_stop_web_drop,
             vela_pick_web_drop_files,

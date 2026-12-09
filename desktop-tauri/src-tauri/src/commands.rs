@@ -418,13 +418,86 @@ pub fn vela_reveal_in_folder(core: State<'_, Arc<VelaCore>>, saved_path: String)
     if !saved_path.is_empty() && Path::new(&saved_path).exists() {
         let _ = win32_native::reveal_in_folder(&saved_path);
     } else {
-        let _ = win32_native::open_path(&core.config.drop_dir.to_string_lossy());
+        let dir = core.current_drop_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = win32_native::open_path(&dir.to_string_lossy());
     }
 }
 
 #[tauri::command]
 pub fn vela_open_drop_folder(core: State<'_, Arc<VelaCore>>) {
-    let _ = win32_native::open_path(&core.config.drop_dir.to_string_lossy());
+    let dir = core.current_drop_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = win32_native::open_path(&dir.to_string_lossy());
+}
+
+#[tauri::command]
+pub async fn vela_pick_drop_dir(
+    app: tauri::AppHandle,
+    core: State<'_, Arc<VelaCore>>,
+) -> Result<DropDirResult, String> {
+    let current_dir = core.current_drop_dir();
+    core.set_dialog_open(true);
+    let picked = tokio::task::spawn_blocking(move || {
+        let mut builder = app.dialog().file().set_title("Choose Vela Save Folder");
+        if current_dir.is_dir() {
+            builder = builder.set_directory(current_dir);
+        }
+        builder.blocking_pick_folder()
+    })
+    .await
+    .ok()
+    .flatten();
+    core.set_dialog_open(false);
+
+    let Some(fp) = picked else {
+        return Ok(DropDirResult {
+            ok: false,
+            drop_dir: None,
+            cancelled: Some(true),
+            error: None,
+        });
+    };
+    let Ok(path) = fp.into_path() else {
+        return Ok(DropDirResult {
+            ok: false,
+            drop_dir: None,
+            cancelled: None,
+            error: Some("Selected folder path is not supported".to_string()),
+        });
+    };
+    match core.set_drop_dir(path) {
+        Ok(dir) => Ok(DropDirResult {
+            ok: true,
+            drop_dir: Some(dir),
+            cancelled: None,
+            error: None,
+        }),
+        Err(err) => Ok(DropDirResult {
+            ok: false,
+            drop_dir: None,
+            cancelled: None,
+            error: Some(err),
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn vela_reset_drop_dir(core: State<'_, Arc<VelaCore>>) -> DropDirResult {
+    match core.reset_drop_dir() {
+        Ok(dir) => DropDirResult {
+            ok: true,
+            drop_dir: Some(dir),
+            cancelled: None,
+            error: None,
+        },
+        Err(err) => DropDirResult {
+            ok: false,
+            drop_dir: None,
+            cancelled: None,
+            error: Some(err),
+        },
+    }
 }
 
 #[tauri::command]

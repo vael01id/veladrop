@@ -43,13 +43,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.CircularProgressIndicator
@@ -153,6 +153,7 @@ fun SharePortalOverlayScreen(
     haptics: VelaHaptics,
     onSelectTarget: (DeviceRecord) -> Unit,
     onDismiss: () -> Unit,
+    initialSelectedTargetId: String? = null,
     nfcTriggeredTarget: DeviceRecord? = null,
 ) {
     val palette = HmosTheme.colors
@@ -161,9 +162,10 @@ fun SharePortalOverlayScreen(
     var rootSize by remember { mutableStateOf(IntSize(1080, 2400)) }
     val bubbleCenters = remember { mutableStateMapOf<String, Offset>() }
     var hoveredId by remember { mutableStateOf<String?>(null) }
-    var selectedTargetId by remember(devices) {
+    var selectedTargetId by remember(devices, initialSelectedTargetId) {
         mutableStateOf(
-            (devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull())?.deviceId,
+            initialSelectedTargetId?.takeIf { id -> devices.any { it.deviceId == id } }
+                ?: (devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull())?.deviceId,
         )
     }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
@@ -417,8 +419,8 @@ fun SharePortalOverlayScreen(
                                         (1.0f + 1.1f * rimGlow).dp,
                                         Brush.verticalGradient(
                                             listOf(
-                                                Color(0xFFF2FAFF).copy(alpha = (0.78f + 0.22f * rimGlow).coerceIn(0f, 1f)),
-                                                Color(0xFF7DD3FC).copy(alpha = (0.48f + 0.52f * rimGlow).coerceIn(0f, 1f)),
+                                                Color(0xFFF5F7FA).copy(alpha = (0.78f + 0.22f * rimGlow).coerceIn(0f, 1f)),
+                                                Color(0xFFCBD5E1).copy(alpha = (0.48f + 0.52f * rimGlow).coerceIn(0f, 1f)),
                                             ),
                                         ),
                                         cardShape,
@@ -536,10 +538,10 @@ fun SharePortalOverlayScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(rowShape)
-                                                .background(if (isSelected) Color(0xFF131D30) else Color(0xFF0A101D))
+                                                .background(if (isSelected) palette.pillSurface else Color(0xFF1A1E28))
                                                 .border(
                                                     0.8.dp,
-                                                    if (isSelected) Color(0x60BAE6FD) else palette.hairline,
+                                                    if (isSelected) Color(0x33FFFFFF) else palette.hairline,
                                                     rowShape,
                                                 )
                                                 .clickable(enabled = launchingTarget == null && !isClosing) {
@@ -570,7 +572,7 @@ fun SharePortalOverlayScreen(
                                                         modifier = Modifier
                                                             .size(5.5.dp)
                                                             .clip(CircleShape)
-                                                            .background(if (dev.online) palette.onlineDot else palette.queueText),
+                                                            .background(if (dev.online) palette.onlineDot else Color(0x38FFFFFF)),
                                                     )
                                                     Spacer(Modifier.width(5.dp))
                                                     Text(
@@ -625,8 +627,8 @@ fun SharePortalOverlayScreen(
                                     .background(
                                         Brush.verticalGradient(
                                             listOf(
-                                                Color(0xFFF2FAFF).copy(alpha = ingestionPose.glowAlpha),
-                                                Color(0xFF7DD3FC).copy(alpha = ingestionPose.glowAlpha * 0.65f),
+                                                Color(0xFFF5F7FA).copy(alpha = ingestionPose.glowAlpha),
+                                                Color(0xFFCBD5E1).copy(alpha = ingestionPose.glowAlpha * 0.65f),
                                             ),
                                         ),
                                     ),
@@ -667,15 +669,17 @@ fun SharePortalOverlayScreen(
 }
 
 /**
- * Celestial Smoked Obsidian Full Mini-Gallery Quick-Beam Sheet launched by Edge-Beam Handle,
- * Quick Settings Tile, or Home shortcut. Supports album filtering, 60-item paginated older media
- * browsing, multi-select stacked drag-to-portal, and an "All Files" document picker pill.
+ * Cool Slate-Obsidian Full Mini-Gallery Quick-Beam Sheet launched by Edge-Beam Handle,
+ * Quick Settings Tile, or Home shortcut. Online devices always sort first; tapping any tile
+ * immediately selects/deselects (zero mode switch); long-press & drag beams single or stack
+ * into the top Celestial Portal; clipboard sits in its own sleek 1-line strip above the 4-col grid.
  */
 @Composable
 fun QuickBeamSheetOverlayScreen(
     devices: List<DeviceRecord>,
     items: List<QuickBeamItem>,
     albums: List<MediaAlbumBucket> = emptyList(),
+    clipboardText: String? = null,
     activeFilter: MediaFilterKind = MediaFilterKind.ALL,
     activeBucket: String? = null,
     hasMore: Boolean = false,
@@ -684,6 +688,8 @@ fun QuickBeamSheetOverlayScreen(
     onSelectFilter: (MediaFilterKind, String?) -> Unit = { _, _ -> },
     onLoadMore: () -> Unit = {},
     onPickAllFiles: (DeviceRecord?) -> Unit = {},
+    onPickFolder: (DeviceRecord?) -> Unit = {},
+    onSendClipboard: (String, DeviceRecord) -> Unit = { _, _ -> },
     onBeamItem: (QuickBeamItem, DeviceRecord) -> Unit,
     onBeamItems: (List<QuickBeamItem>, DeviceRecord) -> Unit = { list, target ->
         list.firstOrNull()?.let { onBeamItem(it, target) }
@@ -693,29 +699,26 @@ fun QuickBeamSheetOverlayScreen(
 ) {
     val palette = HmosTheme.colors
     val scope = rememberCoroutineScope()
-    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     var isClosing by remember { mutableStateOf(false) }
     val closeAnim = remember { Animatable(0f) }
 
-    var selectedTargetId by remember(devices) {
+    val sortedDevices = remember(devices) {
+        VelaRepository.sortQuickTargetDevices(devices)
+    }
+
+    var selectedTargetId by remember(sortedDevices) {
         mutableStateOf(
-            (devices.firstOrNull { it.online && !it.isAlwaysOn } ?: devices.firstOrNull())?.deviceId,
+            (sortedDevices.firstOrNull { it.online && !it.isAlwaysOn } ?: sortedDevices.firstOrNull())?.deviceId,
         )
     }
-    var selectedItemId by remember(items.firstOrNull()?.id) {
-        mutableStateOf(items.firstOrNull()?.id)
-    }
-    var multiSelectMode by remember { mutableStateOf(false) }
     var selectedOrder by remember { mutableStateOf<List<String>>(emptyList()) }
     val selectedCache = remember { mutableStateMapOf<String, QuickBeamItem>() }
 
-    val selectedTarget = remember(devices, selectedTargetId) {
-        devices.firstOrNull { it.deviceId == selectedTargetId }
-            ?: devices.firstOrNull { it.online && !it.isAlwaysOn }
-            ?: devices.firstOrNull()
-    }
-    val selectedItem = remember(items, selectedItemId) {
-        items.firstOrNull { it.id == selectedItemId } ?: items.firstOrNull()
+    val selectedTarget = remember(sortedDevices, selectedTargetId) {
+        sortedDevices.firstOrNull { it.deviceId == selectedTargetId }
+            ?: sortedDevices.firstOrNull { it.online && !it.isAlwaysOn }
+            ?: sortedDevices.firstOrNull()
     }
     val selectedBatchItems = remember(selectedOrder, items) {
         val byId = items.associateBy { it.id }
@@ -728,7 +731,7 @@ fun QuickBeamSheetOverlayScreen(
             if (!hasMore || isLoadingMore || items.isEmpty()) false
             else {
                 val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= (items.size - 12).coerceAtLeast(0)
+                lastVisible >= (items.size - 16).coerceAtLeast(0)
             }
         }
     }
@@ -743,7 +746,7 @@ fun QuickBeamSheetOverlayScreen(
         if (isClosing) return
         isClosing = true
         scope.launch {
-            val durMs = if (afterPortalCollapse) SEND_PORTAL_COLLAPSE_MS + 40 else 400
+            val durMs = if (afterPortalCollapse) SEND_PORTAL_COLLAPSE_MS + 40 else 360
             closeAnim.animateTo(1f, tween(durMs, easing = SEND_PORTAL_COLLAPSE_EASING))
             onDismiss()
         }
@@ -752,10 +755,10 @@ fun QuickBeamSheetOverlayScreen(
     val c = closeAnim.value.coerceIn(0f, 1f)
 
     QuickDragBeamHost(
-        devices = devices,
+        devices = sortedDevices,
         haptics = haptics,
         onBeamItem = onBeamItem,
-        modifier = Modifier.background(Color(0xFF05070D).copy(alpha = 0.62f * (1f - c))),
+        modifier = Modifier.background(Color(0xFF0B0D12).copy(alpha = 0.66f * (1f - c))),
     ) { portalState ->
         fun launchBeamBatch(
             batch: List<QuickBeamItem>,
@@ -797,7 +800,7 @@ fun QuickBeamSheetOverlayScreen(
             val batch = if (selectedBatchItems.isNotEmpty()) {
                 selectedBatchItems
             } else {
-                listOfNotNull(selectedItem ?: items.firstOrNull())
+                listOfNotNull(items.firstOrNull())
             }
             if (batch.isNotEmpty()) launchBeamBatch(batch, target)
         }
@@ -827,33 +830,17 @@ fun QuickBeamSheetOverlayScreen(
                     .shadow(24.dp, sheetShape, ambientColor = Color.Black.copy(alpha = 0.65f))
                     .clip(sheetShape)
                     .drawWithContent {
-                        val cr = 28.dp.toPx()
+                        val cr = 24.dp.toPx()
                         val rRect = CornerRadius(cr, cr)
                         drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                listOf(Color(0xF511192B), Color(0xFC080C15)),
-                            ),
-                            cornerRadius = rRect,
-                        )
-                        drawRoundRect(
-                            brush = Brush.radialGradient(
-                                0.0f to Color(0x1EBAE6FD),
-                                0.52f to Color(0x05E2F0FF),
-                                1.0f to Color.Transparent,
-                                center = Offset(size.width * 0.5f, 0f),
-                                radius = maxOf(size.width * 0.62f, size.height * 0.7f).coerceAtLeast(1f),
-                            ),
+                            color = Color(0xFF14171E),
                             cornerRadius = rRect,
                         )
                         drawContent()
                         val strokePx = 1.dp.toPx()
                         val half = strokePx * 0.5f
                         drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                0.0f to Color(0x52E2F0FF),
-                                0.35f to Color(0x1CE2F0FF),
-                                1.0f to Color(0x08E2F0FF),
-                            ),
+                            color = Color(0x18FFFFFF),
                             topLeft = Offset(half, half),
                             size = Size((size.width - strokePx).coerceAtLeast(0f), (size.height + cr).coerceAtLeast(0f)),
                             cornerRadius = CornerRadius((cr - half).coerceAtLeast(0f), (cr - half).coerceAtLeast(0f)),
@@ -868,114 +855,79 @@ fun QuickBeamSheetOverlayScreen(
                     .navigationBarsPadding()
                     .padding(top = 10.dp, bottom = 14.dp),
             ) {
-                // Subtle ice-pearl grab handle
+                // Quiet monochrome grab handle
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
-                        .size(width = 36.dp, height = 4.dp)
+                        .size(width = 34.dp, height = 3.5.dp)
                         .clip(CircleShape)
-                        .background(Color(0x38E2F0FF)),
+                        .background(Color(0xFF2B3140)),
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(11.dp))
 
-                // Header: Vela emblem + Select toggle + All Files button + Close
+                // Decluttered header: Vela mark + Quick Beam on left; Clear (when selecting) or Folder + Files + Close on right
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp),
+                        .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_launcher_vela),
                             contentDescription = "Vela",
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(25.dp),
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Quick Beam",
-                                color = palette.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = when {
-                                    selectedOrder.isNotEmpty() -> "${selectedOrder.size} selected · Drag up or tap Send"
-                                    multiSelectMode -> "Tap items to select multiple"
-                                    else -> "Hold & drag up to portal"
-                                },
-                                color = palette.textSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text(
+                            text = "Quick Beam",
+                            color = palette.textPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        // Subtle Select toggle chip
-                        Row(
-                            modifier = Modifier
-                                .height(30.dp)
-                                .celestialGlassSurface(
-                                    cornerRadius = 99.dp,
-                                    elevated = multiSelectMode,
-                                    accentRim = multiSelectMode,
-                                )
-                                .clickable {
+                        if (selectedOrder.isNotEmpty()) {
+                            QuietGlassButton(
+                                text = "Clear",
+                                textColor = palette.textSecondary,
+                                height = 30.dp,
+                                horizontalPadding = 10.dp,
+                                onClick = {
                                     haptics.hoverTick()
-                                    if (multiSelectMode) {
-                                        multiSelectMode = false
-                                        selectedOrder = emptyList()
-                                        selectedCache.clear()
-                                    } else {
-                                        multiSelectMode = true
-                                    }
-                                }
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Select",
-                                tint = if (multiSelectMode) CelestialPalette.IceCyanLight else palette.textSecondary,
-                                modifier = Modifier.size(13.dp),
+                                    selectedOrder = emptyList()
+                                    selectedCache.clear()
+                                },
                             )
-                            Text(
-                                text = if (multiSelectMode) "Cancel" else "Select",
-                                color = if (multiSelectMode) palette.textPrimary else palette.textSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
+                        } else {
+                            QuickHeaderActionPill(
+                                label = "Folder",
+                                icon = Icons.Rounded.FolderOpen,
+                                onClick = { onPickFolder(selectedTarget) },
+                            )
+                            QuickHeaderActionPill(
+                                label = "Files",
+                                icon = Icons.Rounded.AttachFile,
+                                onClick = { onPickAllFiles(selectedTarget) },
                             )
                         }
-
-                        // Quiet Glass "Files" Document Picker pill (*/*)
-                        QuietGlassButton(
-                            text = "Files",
-                            icon = Icons.Rounded.AttachFile,
-                            iconTint = CelestialPalette.IceCyanLight,
-                            height = 30.dp,
-                            horizontalPadding = 10.dp,
-                            onClick = { onPickAllFiles(selectedTarget) },
-                        )
-
                         Box(
                             modifier = Modifier
                                 .size(30.dp)
                                 .clip(CircleShape)
-                                .background(palette.quietGlass)
-                                .border(0.75.dp, palette.quietGlassBorder, CircleShape)
+                                .background(palette.pillSurface)
+                                .border(0.75.dp, Color(0x1CFFFFFF), CircleShape)
                                 .clickable(onClick = { smoothDismiss() }),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -989,35 +941,40 @@ fun QuickBeamSheetOverlayScreen(
                     }
                 }
 
-                // Target device selector chips
-                if (devices.isNotEmpty()) {
+                // Target device selector chips (Online devices strictly FIRST!)
+                if (sortedDevices.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        items(devices, key = { it.deviceId }) { dev ->
+                        items(sortedDevices, key = { it.deviceId }) { dev ->
                             val isSelected = selectedTarget?.deviceId == dev.deviceId
+                            val chipShape = RoundedCornerShape(10.dp)
+                            val rowAlpha = if (dev.online || isSelected) 1f else 0.55f
                             Row(
                                 modifier = Modifier
-                                    .celestialGlassSurface(
-                                        cornerRadius = 14.dp,
-                                        elevated = isSelected,
-                                        accentRim = isSelected,
+                                    .graphicsLayer { alpha = rowAlpha }
+                                    .clip(chipShape)
+                                    .background(if (isSelected) palette.pillSurface else Color(0xFF1A1E28))
+                                    .border(
+                                        0.85.dp,
+                                        if (isSelected) Color(0x33FFFFFF) else palette.hairline,
+                                        chipShape,
                                     )
                                     .clickable {
                                         selectedTargetId = dev.deviceId
                                         haptics.hoverTick()
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 6.5.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
                                     imageVector = deviceIconFor(dev.kind),
                                     contentDescription = dev.name,
-                                    tint = if (isSelected) CelestialPalette.IceCyanLight else palette.textSecondary,
+                                    tint = if (isSelected) palette.textPrimary else palette.textSecondary,
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
@@ -1032,19 +989,67 @@ fun QuickBeamSheetOverlayScreen(
                                     modifier = Modifier
                                         .size(5.5.dp)
                                         .clip(CircleShape)
-                                        .background(if (dev.online) palette.onlineDot else palette.queueText),
+                                        .background(if (dev.online) palette.onlineDot else Color(0x38FFFFFF)),
                                 )
                             }
                         }
                     }
                 }
 
+                // Sleek 1-line Clipboard strip ABOVE the photo grid (never hijacks a gallery slot!)
+                val cleanClip = remember(clipboardText) {
+                    clipboardText?.trim()?.replace(Regex("""\s+"""), " ")?.takeIf { it.isNotEmpty() }
+                }
+                if (cleanClip != null && !clipboardText.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    val clipShape = RoundedCornerShape(11.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(clipShape)
+                            .background(Color(0xFF1A1E28))
+                            .border(0.8.dp, palette.hairline, clipShape)
+                            .padding(start = 11.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentPaste,
+                            contentDescription = "Clipboard",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = cleanClip,
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val clipTarget = selectedTarget
+                        QuietGlassButton(
+                            text = "Send",
+                            height = 26.dp,
+                            horizontalPadding = 10.dp,
+                            enabled = clipTarget != null && !isClosing,
+                            onClick = {
+                                if (clipTarget != null) {
+                                    onSendClipboard(clipboardText, clipTarget)
+                                    smoothDismiss()
+                                }
+                            },
+                        )
+                    }
+                }
+
                 // Compact Album Filter Chips: All, Photos, Videos + dynamic device buckets
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(9.dp))
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     item(key = "filter_all") {
                         QuickAlbumChip(
@@ -1090,9 +1095,9 @@ fun QuickBeamSheetOverlayScreen(
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(9.dp))
 
-                // Paginated 3-column Mini-Gallery Grid (weight 1f so months-old media scrolls effortlessly)
+                // Modern dense 4-column Paginated Gallery Grid (starts immediately at slot 1 with newest media)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1102,11 +1107,11 @@ fun QuickBeamSheetOverlayScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 12.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xFF070B14))
-                                .border(0.75.dp, palette.hairline, RoundedCornerShape(18.dp))
-                                .padding(18.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF1A1E28))
+                                .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                                .padding(16.dp),
                         ) {
                             Text(
                                 text = "No media in this album yet. Tap Files above to send any document or archive.",
@@ -1117,23 +1122,21 @@ fun QuickBeamSheetOverlayScreen(
                         }
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
+                            columns = GridCells.Fixed(4),
                             state = gridState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             items(items, key = { it.id }) { item ->
                                 val selIdx = selectedOrder.indexOf(item.id) + 1
                                 QuickDragGalleryTile(
                                     item = item,
-                                    devices = devices,
+                                    devices = sortedDevices,
                                     portalState = portalState,
                                     haptics = haptics,
-                                    multiSelectActive = multiSelectMode,
                                     selectionIndex = selIdx,
-                                    isSingleFocused = !multiSelectMode && selectedItem?.id == item.id,
                                     stackCountForDrag = if (selIdx > 0) selectedOrder.size else 1,
                                     stackThumbsProvider = {
                                         selectedBatchItems
@@ -1141,20 +1144,13 @@ fun QuickBeamSheetOverlayScreen(
                                             .mapNotNull { it.uri?.toString()?.let { k -> ThumbMemoryCache.get(k) } }
                                     },
                                     onTap = {
-                                        if (multiSelectMode) {
-                                            haptics.hoverTick()
-                                            val next = VelaRepository.toggleMultiSelectOrder(selectedOrder, item.id)
-                                            selectedOrder = next
-                                            if (item.id in next) {
-                                                selectedCache[item.id] = item
-                                            } else {
-                                                selectedCache.remove(item.id)
-                                            }
-                                        } else if (selectedItemId == item.id && selectedTarget != null) {
-                                            launchBeamBatch(listOf(item), selectedTarget)
+                                        haptics.hoverTick()
+                                        val next = VelaRepository.toggleMultiSelectOrder(selectedOrder, item.id)
+                                        selectedOrder = next
+                                        if (item.id in next) {
+                                            selectedCache[item.id] = item
                                         } else {
-                                            selectedItemId = item.id
-                                            haptics.hoverTick()
+                                            selectedCache.remove(item.id)
                                         }
                                     },
                                     onDropToTarget = { droppedItem, target, releasePos, thumb ->
@@ -1165,7 +1161,7 @@ fun QuickBeamSheetOverlayScreen(
                                 )
                             }
                             if (isLoadingMore && hasMore) {
-                                item(span = { GridItemSpan(3) }, key = "loading_more_footer") {
+                                item(span = { GridItemSpan(4) }, key = "loading_more_footer") {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1175,7 +1171,7 @@ fun QuickBeamSheetOverlayScreen(
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
-                                            color = CelestialPalette.IceCyanLight,
+                                            color = palette.textPrimary,
                                         )
                                     }
                                 }
@@ -1184,18 +1180,13 @@ fun QuickBeamSheetOverlayScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
-                // Pearl-Glass primary CTA (supports both multi-select "Send N" and single-item beam)
-                Box(modifier = Modifier.padding(horizontal = 18.dp)) {
-                    val activeBatch = when {
-                        selectedBatchItems.isNotEmpty() -> selectedBatchItems
-                        selectedItem != null -> listOf(selectedItem)
-                        else -> emptyList()
-                    }
-                    if (selectedTarget != null && activeBatch.isNotEmpty()) {
-                        val ctaText = if (activeBatch.size > 1) {
-                            "Send ${activeBatch.size} to ${selectedTarget.name}"
+                // Bottom Pearl-Glass CTA (active whenever 1+ items selected, calm hint otherwise)
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    if (selectedTarget != null && selectedBatchItems.isNotEmpty()) {
+                        val ctaText = if (selectedBatchItems.size > 1) {
+                            "Send ${selectedBatchItems.size} to ${selectedTarget.name}"
                         } else {
                             "Send to ${selectedTarget.name}"
                         }
@@ -1205,9 +1196,9 @@ fun QuickBeamSheetOverlayScreen(
                             height = 42.dp,
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !isClosing && portalState.suctionAnim == null,
-                            onClick = { launchBeamBatch(activeBatch, selectedTarget) },
+                            onClick = { launchBeamBatch(selectedBatchItems, selectedTarget) },
                         )
-                    } else if (devices.isEmpty()) {
+                    } else if (sortedDevices.isEmpty()) {
                         QuietGlassButton(
                             text = "Pair a device in Vela to beam",
                             height = 40.dp,
@@ -1217,10 +1208,12 @@ fun QuickBeamSheetOverlayScreen(
                         )
                     } else {
                         QuietGlassButton(
-                            text = "Close",
+                            text = "Tap photos to select or hold & drag up",
                             height = 40.dp,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { smoothDismiss() },
+                            textColor = palette.textMuted,
+                            enabled = false,
+                            onClick = {},
                         )
                     }
                 }
@@ -1237,16 +1230,19 @@ private fun QuickAlbumChip(
     onClick: () -> Unit,
 ) {
     val palette = HmosTheme.colors
+    val shape = RoundedCornerShape(9.dp)
     Row(
         modifier = Modifier
-            .height(29.dp)
-            .celestialGlassSurface(
-                cornerRadius = 99.dp,
-                elevated = selected,
-                accentRim = selected,
+            .height(28.dp)
+            .clip(shape)
+            .background(if (selected) palette.quietGlass else Color(0xFF1A1E28))
+            .border(
+                0.8.dp,
+                if (selected) Color(0x2EFFFFFF) else Color.Transparent,
+                shape,
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -1261,11 +1257,47 @@ private fun QuickAlbumChip(
         if (count != null && count > 0) {
             Text(
                 text = "$count",
-                color = if (selected) CelestialPalette.IceCyanLight else palette.textMuted,
+                color = if (selected) palette.textSecondary else palette.textMuted,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun QuickHeaderActionPill(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val palette = HmosTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(shape)
+            .background(palette.pillSurface)
+            .border(0.8.dp, Color(0x1CFFFFFF), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = palette.textPrimary,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

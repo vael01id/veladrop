@@ -970,13 +970,56 @@ async fn dispatch_rpc(
             if !a.saved_path.is_empty() && Path::new(&a.saved_path).exists() {
                 let _ = win32_native::reveal_in_folder(&a.saved_path);
             } else {
-                let _ = win32_native::open_path(&core.config.drop_dir.to_string_lossy());
+                let dir = core.current_drop_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = win32_native::open_path(&dir.to_string_lossy());
             }
             Ok(serde_json::Value::Null)
         }
         "vela_open_drop_folder" => {
-            let _ = win32_native::open_path(&core.config.drop_dir.to_string_lossy());
+            let dir = core.current_drop_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = win32_native::open_path(&dir.to_string_lossy());
             Ok(serde_json::Value::Null)
+        }
+        "vela_set_drop_dir" => {
+            #[derive(Deserialize)]
+            struct A {
+                path: String,
+            }
+            let a: A = parse_args(args)?;
+            let res = match core.set_drop_dir(PathBuf::from(a.path)) {
+                Ok(dir) => DropDirResult {
+                    ok: true,
+                    drop_dir: Some(dir),
+                    cancelled: None,
+                    error: None,
+                },
+                Err(err) => DropDirResult {
+                    ok: false,
+                    drop_dir: None,
+                    cancelled: None,
+                    error: Some(err),
+                },
+            };
+            Ok(serde_json::to_value(res).unwrap())
+        }
+        "vela_reset_drop_dir" => {
+            let res = match core.reset_drop_dir() {
+                Ok(dir) => DropDirResult {
+                    ok: true,
+                    drop_dir: Some(dir),
+                    cancelled: None,
+                    error: None,
+                },
+                Err(err) => DropDirResult {
+                    ok: false,
+                    drop_dir: None,
+                    cancelled: None,
+                    error: Some(err),
+                },
+            };
+            Ok(serde_json::to_value(res).unwrap())
         }
         "vela_start_web_drop" => {
             Ok(serde_json::to_value(core.start_web_drop()).unwrap())
@@ -1262,7 +1305,9 @@ impl Tray for VelaDaemonTray {
             StandardItem {
                 label: "Open Downloads Folder".to_string(),
                 activate: Box::new(|this: &mut Self| {
-                    let _ = win32_native::open_path(&this.core.config.drop_dir.to_string_lossy());
+                    let dir = this.core.current_drop_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = win32_native::open_path(&dir.to_string_lossy());
                 }),
                 ..Default::default()
             }

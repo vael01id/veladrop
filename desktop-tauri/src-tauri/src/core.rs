@@ -1,7 +1,8 @@
 use crate::ble::{compute_device_id_hash_hex, BleEvent, BleService, EncodeBleBeaconOptions};
 use crate::config::{
-    detect_local_ips, is_tailscale_ip, load_config, load_paired_devices, save_paired_devices,
-    save_user_preference, DesktopConfig, StoredConfig,
+    detect_local_ips, is_tailscale_ip, load_config, load_paired_devices,
+    remove_user_preference_key, save_paired_devices, save_user_preference, validate_writable_dir,
+    DesktopConfig, StoredConfig,
 };
 use crate::discovery::{start_lan_discovery, LanDiscoveryHandle};
 #[cfg(feature = "tauri-ui")]
@@ -22,7 +23,7 @@ use bytes::Bytes;
 use hyper::Method;
 use rand::{Rng, RngCore};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -98,11 +99,15 @@ fn hide_overlay_slot(slot: &AppSlot) {
 
 pub const OVERLAY_HEIGHT: i32 = 520;
 pub const PROBE_HEIGHT: i32 = 72;
+pub const PORTAL_PROBE_WIDTH: i32 = 720;
+pub const PORTAL_PROBE_HEIGHT: i32 = 240;
+pub const DRAG_END_GRACE_MS: u64 = 220;
 pub const POPOVER_WIDTH: f64 = 396.0;
 pub const POPOVER_HEIGHT: f64 = 560.0;
 
 pub struct VelaCore {
     pub config: DesktopConfig,
+    pub drop_dir: Arc<RwLock<PathBuf>>,
     pub tls_identity: TlsIdentity,
     pub state: SharedState,
     pub web_drop: Arc<WebDropManager>,
@@ -125,6 +130,7 @@ pub struct VelaCore {
     overlay_sync_wake: Arc<Notify>,
     escape_registered: AtomicBool,
     arm_gen: Arc<AtomicU64>,
+    drop_gen: Arc<AtomicU64>,
     dismiss_gen: Arc<AtomicU64>,
     idle_trim_gen: Arc<AtomicU64>,
     idle_teardown_armed: Arc<AtomicBool>,
@@ -188,6 +194,7 @@ impl VelaCore {
             passive_notice: None,
             history: Vec::new(),
             drop_dir: config.drop_dir.to_string_lossy().into_owned(),
+            default_drop_dir: config.default_drop_dir.to_string_lossy().into_owned(),
             auto_clipboard_sync: config.auto_clipboard_sync,
             auto_open_received: config.auto_open_received,
             sort_by_category: config.sort_by_category,
@@ -257,12 +264,15 @@ impl VelaCore {
         }));
         *web_drop_holder.write().unwrap() = Some(web_drop.clone());
 
+        let drop_dir = Arc::new(RwLock::new(config.drop_dir.clone()));
+
         let st_by_id = state.clone();
         let st_by_tok = state.clone();
         let st_sort = state.clone();
         let st_guest = state.clone();
         let receiver = ReceiverShared::new(
             config.clone(),
+            drop_dir.clone(),
             tls_identity.clone(),
             web_drop.clone(),
             event_tx,
@@ -357,6 +367,7 @@ impl VelaCore {
 
         let core = Arc::new(Self {
             config,
+            drop_dir,
             tls_identity,
             state,
             web_drop,
@@ -379,6 +390,7 @@ impl VelaCore {
             overlay_sync_wake,
             escape_registered: AtomicBool::new(false),
             arm_gen: Arc::new(AtomicU64::new(0)),
+            drop_gen: Arc::new(AtomicU64::new(0)),
             dismiss_gen: Arc::new(AtomicU64::new(0)),
             idle_trim_gen: Arc::new(AtomicU64::new(0)),
             idle_teardown_armed: Arc::new(AtomicBool::new(false)),
@@ -550,36 +562,95 @@ impl VelaCore {
             }
         });
 
-        // Native 0ms IDropTarget / Wayland drag probe (zero UI process spawned on non-file drags!)
+        // Native 0ms Win32 IDropTarget / Wayland drag probe (zero UI process spawned on non-file drags!)
         let core_probe = self.clone();
         let probe_handle = win32_native::start_native_drag_probe(move |ev| match ev {
             NativeProbeEvent::FileEnter(paths) => {
-                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                let my_arm_gen = core_probe.arm_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                core_probe.bump_drop_gen();
                 if !paths.is_empty() {
                     core_probe.set_cached_drag_paths(paths);
                 }
-                core_probe.open_portal(true);
-                let handoff = core_probe.clone();
-                spawn_bg(async move {
-                    tokio::time::sleep(Duration::from_millis(140)).await;
-                    handoff.hide_native_probe();
-                });
-            }
-            NativeProbeEvent::FileDrop(paths) => {
-                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
-                core_probe.hide_native_probe();
-                core_probe.set_cached_drag_paths(Vec::new());
-                core_probe.close_portal();
-                if !paths.is_empty() {
-                    core_probe.send_dropped_files_direct(paths);
+                #[cfg(windows)]
+                {
+                    // Immediately expand probe HWND over the Celestial Portal drop zone before
+                    // spawning/showing WebView2 (do NOT hide probe at 140ms!).
+                    core_probe.expand_and_raise_portal_probe();
+                    let core_open = core_probe.clone();
+                    spawn_bg(async move {
+                        if core_open.arm_gen.load(Ordering::SeqCst) == my_arm_gen {
+                            core_open.open_portal(true);
+                        }
+                    });
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = my_arm_gen;
+                    core_probe.open_portal(true);
+                    let handoff = core_probe.clone();
+                    spawn_bg(async move {
+                        tokio::time::sleep(Duration::from_millis(140)).await;
+                        handoff.hide_native_probe();
+                    });
                 }
             }
-            NativeProbeEvent::NotFiles | NativeProbeEvent::Leave => {
+            NativeProbeEvent::DragOver(screen_x, screen_y) => {
+                let mon = win32_native::primary_monitor_bounds();
+                let scale = (mon.scale_factor_x100.max(100) as f64) / 100.0;
+                let client_x = ((screen_x - mon.x) as f64 / scale).round();
+                let client_y = ((screen_y - mon.y) as f64 / scale).round();
+                #[cfg(feature = "tauri-ui")]
+                if let Some(app) = core_probe.app_handle.read().unwrap().as_ref() {
+                    let _ = app.emit_to(
+                        "overlay",
+                        "vela:portal-drag-over",
+                        serde_json::json!({ "clientX": client_x, "clientY": client_y }),
+                    );
+                }
+                #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+                let _ = (client_x, client_y, &core_probe);
+            }
+            NativeProbeEvent::FileDrop(paths) => {
+                core_probe.bump_drop_gen();
+                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                let resolved = if paths.is_empty() {
+                    core_probe.get_cached_drag_paths()
+                } else {
+                    paths
+                };
+                core_probe.hide_native_probe();
+                core_probe.set_cached_drag_paths(Vec::new());
+                if !resolved.is_empty() {
+                    core_probe.send_dropped_files_direct(resolved);
+                }
+                core_probe.close_portal();
+            }
+            NativeProbeEvent::NotFiles => {
+                core_probe.bump_drop_gen();
                 core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
                 core_probe.hide_native_probe();
                 let mut g = core_probe.state.write().unwrap();
                 g.drag_armed = false;
                 g.last_overlay_clickable = false;
+            }
+            NativeProbeEvent::Leave => {
+                let leave_gen = core_probe.bump_drop_gen();
+                core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
+                core_probe.hide_native_probe();
+                let portal_by_drag = {
+                    let mut g = core_probe.state.write().unwrap();
+                    g.drag_armed = false;
+                    if g.overlay_mode != OverlayMode::Portal {
+                        g.last_overlay_clickable = false;
+                    }
+                    g.overlay_mode == OverlayMode::Portal && g.portal_opened_by_drag
+                };
+                if portal_by_drag {
+                    let core_leave = core_probe.clone();
+                    spawn_bg(async move {
+                        run_drag_end_grace_after(core_leave, leave_gen, 120).await;
+                    });
+                }
             }
         });
         *self.native_probe.write().unwrap() = Some(probe_handle);
@@ -587,10 +658,12 @@ impl VelaCore {
         // Drag-edge background watcher
         let core_drag = self.clone();
         let drag_handle = win32_native::start_drag_edge_watcher(move |ev| match ev {
-            DragEdgeEvent::Arm => core_drag.arm_drag_probe(),
-            DragEdgeEvent::Leave => core_drag.disarm_drag_probe(),
-            DragEdgeEvent::End => {
-                core_drag.hide_native_probe();
+            DragEdgeEvent::Arm => {
+                core_drag.bump_drop_gen();
+                core_drag.arm_drag_probe();
+            }
+            DragEdgeEvent::Leave => {
+                core_drag.bump_drop_gen();
                 core_drag.disarm_drag_probe();
                 let should_close = {
                     let g = core_drag.state.read().unwrap();
@@ -599,6 +672,15 @@ impl VelaCore {
                 if should_close {
                     core_drag.close_portal();
                 }
+            }
+            DragEdgeEvent::End => {
+                // 220ms grace window so Windows OLE IDropTarget::Drop / WebView2 DragDrop(Drop)
+                // can deliver file paths cleanly after VK_LBUTTON release.
+                let end_gen = core_drag.bump_drop_gen();
+                let core_end = core_drag.clone();
+                spawn_bg(async move {
+                    run_drag_end_grace_after(core_end, end_gen, DRAG_END_GRACE_MS).await;
+                });
             }
         });
         *self.drag_watcher.write().unwrap() = Some(drag_handle);
@@ -638,7 +720,6 @@ impl VelaCore {
         if let Some(b) = self.ble_service.write().unwrap().take() {
             b.stop();
         }
-        #[cfg(feature = "tauri-ui")]
         #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
@@ -699,7 +780,9 @@ impl VelaCore {
                         core_menu.set_start_on_login(!cur);
                     }
                     "open_drop" => {
-                        let _ = win32_native::open_path(&core_menu.config.drop_dir.to_string_lossy());
+                        let dir = core_menu.current_drop_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = win32_native::open_path(&dir.to_string_lossy());
                     }
                     "quit" => {
                         core_menu.shutdown();
@@ -1069,6 +1152,54 @@ impl VelaCore {
         }
     }
 
+    pub(crate) fn bump_drop_gen(&self) -> u64 {
+        self.drop_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn native_probe_hwnd(&self) -> isize {
+        self.native_probe
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.hwnd_raw())
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn portal_probe_rect(mon: win32_native::ScreenBounds) -> (i32, i32, i32, i32) {
+        let min_w = scaled_px(PORTAL_PROBE_WIDTH, mon);
+        let band_w = (mon.width as f64 * 0.70).round() as i32;
+        let probe_w = min_w.max(band_w).min(mon.width.max(1));
+        let probe_x = mon.x + ((mon.width - probe_w) / 2).max(0);
+        let probe_h = scaled_px(PORTAL_PROBE_HEIGHT, mon).min(mon.height.max(1));
+        (probe_x, mon.y, probe_w, probe_h)
+    }
+
+    pub fn expand_and_raise_portal_probe(&self) {
+        let mon = win32_native::primary_monitor_bounds();
+        let (probe_x, probe_y, probe_w, probe_h) = Self::portal_probe_rect(mon);
+        if let Some(ref probe) = *self.native_probe.read().unwrap() {
+            probe.show(probe_x, probe_y, probe_w, probe_h);
+        }
+    }
+
+    /// Completes drag cleanup ONLY if no drop or new drag bumped `drop_gen` during the grace window.
+    pub(crate) fn finish_drag_end_if_unclaimed(&self, expected_gen: u64) -> bool {
+        if self.drop_gen.load(Ordering::SeqCst) != expected_gen {
+            return false;
+        }
+        self.hide_native_probe();
+        self.disarm_drag_probe();
+        let should_close = {
+            let mut g = self.state.write().unwrap();
+            g.cached_drag_paths.clear();
+            g.overlay_mode == OverlayMode::Portal && g.portal_opened_by_drag
+        };
+        if should_close {
+            self.close_portal();
+        }
+        true
+    }
+
     /// 800ms dedupe guard preventing double-sends across native probe Drop, WebView2 Drop, and JS `vela_send_files`.
     pub fn claim_drop_send(&self, paths: &[String]) -> bool {
         let now = now_ms();
@@ -1184,16 +1315,22 @@ impl VelaCore {
                                 .filter(|s| !s.is_empty())
                                 .collect();
                             if !str_paths.is_empty() {
+                                core_arc.bump_drop_gen();
                                 core_arc.set_cached_drag_paths(str_paths);
-                                core_arc.hide_native_probe();
-                                let already_portal = core_arc.state.read().unwrap().overlay_mode
-                                    == OverlayMode::Portal;
+                                let (already_portal, by_drag) = {
+                                    let g = core_arc.state.read().unwrap();
+                                    (g.overlay_mode == OverlayMode::Portal, g.portal_opened_by_drag)
+                                };
+                                if !by_drag {
+                                    core_arc.hide_native_probe();
+                                }
                                 if !already_portal {
                                     core_arc.open_portal(true);
                                 }
                             }
                         }
                         tauri::DragDropEvent::Drop { paths, .. } => {
+                            core_arc.bump_drop_gen();
                             core_arc.hide_native_probe();
                             let mut str_paths: Vec<String> = paths
                                 .iter()
@@ -1247,7 +1384,8 @@ impl VelaCore {
     }
 
     pub fn open_portal(&self, from_drag: bool) {
-        self.arm_gen.fetch_add(1, Ordering::SeqCst);
+        let my_arm_gen = self.arm_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.bump_drop_gen();
         self.cancel_idle_teardown();
         {
             let mut g = self.state.write().unwrap();
@@ -1258,26 +1396,67 @@ impl VelaCore {
         }
         #[cfg(feature = "tauri-ui")]
         {
-            if let Some((ov, _)) = self.ensure_overlay_window() {
+            if from_drag {
+                self.expand_and_raise_portal_probe();
+            } else {
+                self.hide_native_probe();
+            }
+            if let Some((ov, was_cold)) = self.ensure_overlay_window() {
                 let mon = win32_native::primary_monitor_bounds();
                 let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
                 let _ = ov.set_ignore_cursor_events(false);
                 if let Some(hwnd) = window_hwnd(&ov) {
-                    win32_native::show_overlay_noactivate(
-                        hwnd,
-                        mon.x,
-                        mon.y,
-                        mon.width,
-                        scaled_h,
-                        false,
-                        false,
-                    );
+                    if from_drag {
+                        win32_native::show_overlay_noactivate_below(
+                            hwnd,
+                            self.native_probe_hwnd(),
+                            mon.x,
+                            mon.y,
+                            mon.width,
+                            scaled_h,
+                            true,
+                            false,
+                        );
+                        self.expand_and_raise_portal_probe();
+                    } else {
+                        win32_native::show_overlay_noactivate(
+                            hwnd,
+                            mon.x,
+                            mon.y,
+                            mon.width,
+                            scaled_h,
+                            true,
+                            false,
+                        );
+                    }
                 }
                 #[cfg(target_os = "linux")]
                 crate::linux_native::show_linux_overlay(&ov, &[], true);
+                if from_drag && was_cold {
+                    // Re-assert probe HWND_TOPMOST once WebView2 child surface finishes cold attach
+                    let app_slot = self.app_handle.clone();
+                    let arm_gen = self.arm_gen.clone();
+                    let state = self.state.clone();
+                    spawn_bg(async move {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        if arm_gen.load(Ordering::SeqCst) != my_arm_gen {
+                            return;
+                        }
+                        let still_drag_portal = {
+                            let g = state.read().unwrap();
+                            g.overlay_mode == OverlayMode::Portal && g.portal_opened_by_drag
+                        };
+                        if still_drag_portal {
+                            if let Some(app) = app_slot.read().unwrap().as_ref() {
+                                if let Some(core_arc) = app.try_state::<Arc<VelaCore>>() {
+                                    core_arc.expand_and_raise_portal_probe();
+                                }
+                            }
+                        }
+                    });
+                }
             }
-            #[cfg(feature = "tauri-ui")]
-        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 if !self.escape_registered.swap(true, Ordering::SeqCst) {
                     let _ = app.global_shortcut().register("Escape");
                 }
@@ -1285,6 +1464,7 @@ impl VelaCore {
         }
         #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
         {
+            let _ = my_arm_gen;
             self.ui_bridge.request_sync_overlay(true, true, true, Vec::new());
         }
         self.broadcast_state();
@@ -1292,11 +1472,11 @@ impl VelaCore {
 
     pub fn close_portal(&self) {
         self.arm_gen.fetch_add(1, Ordering::SeqCst);
+        self.bump_drop_gen();
         self.hide_native_probe();
         #[cfg(feature = "tauri-ui")]
         if self.escape_registered.swap(false, Ordering::SeqCst) {
-            #[cfg(feature = "tauri-ui")]
-        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 let _ = app.global_shortcut().unregister("Escape");
             }
         }
@@ -1420,7 +1600,6 @@ impl VelaCore {
         }
         self.state.write().unwrap().last_overlay_clickable = !ignore;
         #[cfg(feature = "tauri-ui")]
-        #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
                 if let Some(hwnd) = window_hwnd(&ov) {
@@ -1475,11 +1654,12 @@ impl VelaCore {
     }
 
     pub fn sync_overlay_window(&self) {
-        let (mode, drag_armed, has_content, needs_hit, last_clickable) = {
+        let (mode, drag_armed, portal_by_drag, has_content, needs_hit, last_clickable) = {
             let g = self.state.read().unwrap();
             (
                 g.overlay_mode,
                 g.drag_armed,
+                g.portal_opened_by_drag,
                 g.has_visible_overlay_content(),
                 g.needs_interactive_hit_test(),
                 g.last_overlay_clickable,
@@ -1491,17 +1671,30 @@ impl VelaCore {
             if let Some((ov, _)) = self.ensure_overlay_window() {
                 let mon = win32_native::primary_monitor_bounds();
                 let scaled_h = scaled_px(OVERLAY_HEIGHT, mon);
-                let _ = ov.set_ignore_cursor_events(false);
                 if let Some(hwnd) = window_hwnd(&ov) {
-                    win32_native::show_overlay_noactivate(
-                        hwnd,
-                        mon.x,
-                        mon.y,
-                        mon.width,
-                        scaled_h,
-                        false,
-                        false,
-                    );
+                    if portal_by_drag {
+                        win32_native::show_overlay_noactivate_below(
+                            hwnd,
+                            self.native_probe_hwnd(),
+                            mon.x,
+                            mon.y,
+                            mon.width,
+                            scaled_h,
+                            true,
+                            false,
+                        );
+                        self.expand_and_raise_portal_probe();
+                    } else {
+                        win32_native::show_overlay_noactivate(
+                            hwnd,
+                            mon.x,
+                            mon.y,
+                            mon.width,
+                            scaled_h,
+                            true,
+                            false,
+                        );
+                    }
                 }
                 #[cfg(target_os = "linux")]
                 crate::linux_native::show_linux_overlay(&ov, &[], true);
@@ -1555,7 +1748,6 @@ impl VelaCore {
             #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
                 if let Some(ov) = app.get_webview_window("overlay") {
-                    let _ = ov.set_ignore_cursor_events(true);
                     if let Some(hwnd) = window_hwnd(&ov) {
                         win32_native::hide_overlay_click_through(hwnd);
                     }
@@ -1652,14 +1844,16 @@ impl VelaCore {
         };
 
         #[cfg(feature = "tauri-ui")]
-        #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
                 if let Some(hwnd) = window_hwnd(&ov) {
                     let live_ct = win32_native::is_overlay_click_through(hwnd);
                     if inside != prev_click || live_ct != !inside {
                         self.state.write().unwrap().last_overlay_clickable = inside;
-                        let _ = ov.set_ignore_cursor_events(!inside);
+                        // Note: Do NOT call ov.set_ignore_cursor_events() on Windows!
+                        // Overlay is shown via Win32 SW_SHOWNOACTIVATE while tao's cached
+                        // WindowFlags::VISIBLE stays false, so tao's apply_diff strips
+                        // WS_VISIBLE and hides the entire overlay window on first hover.
                         win32_native::set_overlay_interactive_hover(hwnd, inside);
                     }
                 }
@@ -1771,7 +1965,6 @@ impl VelaCore {
 
     /// Destroys the Popover WebView2 window completely so idle RAM stays <= 55 MB!
     pub fn destroy_popover(&self) {
-        #[cfg(feature = "tauri-ui")]
         #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(win) = app.get_webview_window("popover") {
@@ -2654,6 +2847,36 @@ impl VelaCore {
         enabled
     }
 
+    pub fn current_drop_dir(&self) -> PathBuf {
+        self.drop_dir.read().unwrap().clone()
+    }
+
+    pub fn set_drop_dir(&self, new_dir: PathBuf) -> Result<String, String> {
+        let validated = validate_writable_dir(&new_dir)?;
+        let display = validated.to_string_lossy().into_owned();
+        *self.drop_dir.write().unwrap() = validated;
+        self.state.write().unwrap().drop_dir = display.clone();
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                drop_dir: Some(display.clone()),
+                ..Default::default()
+            },
+        );
+        self.broadcast_state();
+        Ok(display)
+    }
+
+    pub fn reset_drop_dir(&self) -> Result<String, String> {
+        let validated = validate_writable_dir(&self.config.default_drop_dir)?;
+        let display = validated.to_string_lossy().into_owned();
+        *self.drop_dir.write().unwrap() = validated;
+        self.state.write().unwrap().drop_dir = display.clone();
+        remove_user_preference_key(&self.config.config_path, "dropDir");
+        self.broadcast_state();
+        Ok(display)
+    }
+
     pub fn web_drop_snapshot(&self) -> WebDropSessionSnapshot {
         let (live_lan, _) = detect_local_ips();
         let host = if !live_lan.is_empty() {
@@ -3308,7 +3531,7 @@ impl VelaCore {
                         completed_count: 0,
                         skipped_count: Some(0),
                         failed_count: 0,
-                        save_dir: self.config.drop_dir.to_string_lossy().into_owned(),
+                        save_dir: self.current_drop_dir().to_string_lossy().into_owned(),
                         status: "receiving".to_string(),
                         items,
                         started_at: now_ms(),
@@ -3689,4 +3912,13 @@ fn schedule_idle_teardown(
             idle_armed.store(false, Ordering::SeqCst);
         }
     });
+}
+
+pub(crate) async fn run_drag_end_grace_after(
+    core: Arc<VelaCore>,
+    expected_gen: u64,
+    grace_ms: u64,
+) -> bool {
+    tokio::time::sleep(Duration::from_millis(grace_ms)).await;
+    core.finish_drag_end_if_unclaimed(expected_gen)
 }

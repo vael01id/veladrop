@@ -286,7 +286,7 @@ fun VelaHomeScreen(
     val statusDot = when {
         pairedPeers.any { it.online } -> palette.onlineDot
         localServerRunning -> palette.accentSoft
-        else -> palette.queueText
+        else -> Color(0x38FFFFFF)
     }
 
     QuickDragBeamHost(
@@ -1183,7 +1183,7 @@ fun VelaHomeScreen(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (dev.online) palette.onlineDot else palette.queueText),
+                                    .background(if (dev.online) palette.onlineDot else Color(0x38FFFFFF)),
                             )
                             Text(
                                 text = dev.name,
@@ -1415,8 +1415,8 @@ fun VelaHomeScreen(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(Color(0x18BAE6FD))
-                                .border(0.7.dp, Color(0x45BAE6FD), RoundedCornerShape(99.dp))
+                                .background(Color(0xFF232936))
+                                .border(0.8.dp, Color(0x24FFFFFF), RoundedCornerShape(99.dp))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
@@ -1610,10 +1610,12 @@ fun VelaHomeScreen(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (nfcWriteSuccess) Color(0x287DD3FC) else CelestialPalette.QuietButtonBg,
-                        )
-                        .border(1.dp, CelestialPalette.RimShoulder, CircleShape),
+                        .background(CelestialPalette.QuietButtonBg)
+                        .border(
+                            1.dp,
+                            if (nfcWriteSuccess) Color(0x38FFFFFF) else CelestialPalette.RimShoulder,
+                            CircleShape,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1689,20 +1691,20 @@ private fun CelestialTransportStatusStrip(
         StatusPillChip(
             label = "LAN",
             active = localServerRunning,
-            dotColor = if (localServerRunning) palette.onlineDot else palette.textMuted,
+            dotColor = if (localServerRunning) palette.onlineDot else Color(0x38FFFFFF),
         )
         StripDivider()
         StatusPillChip(
             label = if (tailscaleIp.isNotBlank()) "Tailscale" else "Tailscale Off",
             active = tailscaleIp.isNotBlank(),
-            dotColor = if (tailscaleIp.isNotBlank()) palette.accentSoft else palette.textMuted,
+            dotColor = if (tailscaleIp.isNotBlank()) palette.onlineDot else Color(0x38FFFFFF),
             modifier = if (tailscaleIp.isNotBlank()) Modifier.clickable(onClick = onCopyTailscaleIp) else Modifier,
         )
         StripDivider()
         StatusPillChip(
             label = if (bleEnabled) "BLE ${bleStatus.label}" else "BLE Off",
             active = bleEnabled,
-            dotColor = if (bleEnabled) palette.accent else palette.textMuted,
+            dotColor = if (bleEnabled) palette.onlineDot else Color(0x38FFFFFF),
         )
         if (nfcStatus != NfcStatus.UNAVAILABLE) {
             StripDivider()
@@ -1710,7 +1712,7 @@ private fun CelestialTransportStatusStrip(
             StatusPillChip(
                 label = if (nfcReady) "NFC" else "NFC Off",
                 active = nfcReady,
-                dotColor = if (nfcReady) palette.accentSoft else palette.queueText,
+                dotColor = if (nfcReady) palette.onlineDot else Color(0x38FFFFFF),
             )
         }
     }
@@ -1783,14 +1785,14 @@ private fun CompactSetupBanner(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color(0x1AFBBF24))
-                    .border(0.75.dp, Color(0x3DFBBF24), CircleShape),
+                    .background(Color(0xFF232936))
+                    .border(0.8.dp, Color(0x24FFFFFF), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.WarningAmber,
                     contentDescription = null,
-                    tint = palette.queueText,
+                    tint = palette.textPrimary,
                     modifier = Modifier.size(17.dp),
                 )
             }
@@ -2430,8 +2432,8 @@ private fun ActiveWebDropBanner(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color(0x18BAE6FD))
-                    .border(0.75.dp, Color(0x45BAE6FD), CircleShape),
+                    .background(Color(0xFF232936))
+                    .border(0.8.dp, Color(0x24FFFFFF), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

@@ -1,10 +1,11 @@
 [package]
 name = "vela-desktop"
-version = "2.1.0"
+version = "2.1.3"
 description = "Vela Desktop — Celestial P2P File & Clipboard Bridge for Windows"
 authors = ["Vela Contributors"]
 license = "GPL-3.0"
 edition = "2021"
+default-run = "vela-desktop"
 
 [lib]
 name = "vela_desktop_lib"
@@ -13,6 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["tauri-ui"]
 custom-protocol = ["tauri/custom-protocol"]
+linux-ui = ["tauri-ui"]
 tauri-ui = [
   "dep:tauri",
   "dep:tauri-build",
@@ -38,7 +40,7 @@ required-features = ["linux-daemon"]
 [[bin]]
 name = "veladrop-ui"
 path = "src/bin/veladrop_ui.rs"
-required-features = ["tauri-ui"]
+required-features = ["linux-ui"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }

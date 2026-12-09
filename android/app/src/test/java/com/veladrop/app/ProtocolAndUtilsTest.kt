@@ -4,6 +4,7 @@ import com.veladrop.app.data.AbortedTransferGuard
 import com.veladrop.app.data.AutoMinimizeGate
 import com.veladrop.app.data.CacheHygiene
 import com.veladrop.app.data.GuestTokenStore
+import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.net.BeamTransferEngine
@@ -63,6 +64,7 @@ import com.veladrop.app.ui.shaders.evaluateLiquidCardOut
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1925,5 +1927,240 @@ class ProtocolAndUtilsTest {
         assertEquals(listOf("img_10", "img_35"), sel)
         sel = VelaRepository.toggleMultiSelectOrder(sel, "img_99")
         assertEquals(listOf("img_10", "img_35", "img_99"), sel)
+    }
+
+    @Test
+    fun quickBeamMediaTimestampNormalizationSortingVisibilityAndOnlineTargetOrdering() {
+        val nowSec = 1_765_200_000L // Dec 2025 realistic epoch
+
+        // 1. 13-digit ms -> sec normalization, bogus future (> now + 300s) demoted to 0L, negative -> 0L
+        assertEquals(nowSec - 10L, VelaRepository.normalizeMediaTimestampSec((nowSec - 10L) * 1000L, nowSec))
+        assertEquals(nowSec + 250L, VelaRepository.normalizeMediaTimestampSec(nowSec + 250L, nowSec))
+        assertEquals(0L, VelaRepository.normalizeMediaTimestampSec(nowSec + 301L, nowSec))
+        assertEquals(0L, VelaRepository.normalizeMediaTimestampSec((nowSec + 86_400L) * 1000L, nowSec))
+        assertEquals(0L, VelaRepository.normalizeMediaTimestampSec(-5L, nowSec))
+
+        // 2. Fresh DATE_ADDED always beats old 2025/corrupt DATE_MODIFIED and bogus future timestamps;
+        //    numeric mediaId tie-break NEVER biases "vid_" over "img_"!
+        val freshScreenshot = QuickBeamItem(
+            id = "img_90050",
+            label = "Screenshot_now.png",
+            subtitle = "1.2 MB",
+            kind = "image",
+            mediaId = 90050L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(nowSec - 10L, nowSec),
+            dateModifiedSec = nowSec - 10L,
+        )
+        val sameSecOlderVideo = QuickBeamItem(
+            id = "vid_80010",
+            label = "Screenrecord_old.mp4",
+            subtitle = "12 MB",
+            kind = "video",
+            mediaId = 80010L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(nowSec - 10L, nowSec),
+            dateModifiedSec = nowSec, // bumped mtime must NOT beat newer mediaId/DATE_ADDED!
+        )
+        val restoredJan2025 = QuickBeamItem(
+            id = "img_10020",
+            label = "POCO_X7_Jan2025.jpg",
+            subtitle = "400 KB",
+            kind = "image",
+            mediaId = 10020L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(1_736_400_000L, nowSec),
+            dateModifiedSec = nowSec, // restored mtime must NOT beat fresh DATE_ADDED!
+        )
+        val corruptFuture = QuickBeamItem(
+            id = "vid_999999",
+            label = "Corrupt_2099.mp4",
+            subtitle = "5 MB",
+            kind = "video",
+            mediaId = 999999L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(4_070_908_800L, nowSec),
+            dateModifiedSec = 4_070_908_800L,
+        )
+
+        val sorted = VelaRepository.sortQuickBeamMedia(
+            listOf(corruptFuture, restoredJan2025, sameSecOlderVideo, freshScreenshot),
+        )
+        assertEquals(
+            listOf("img_90050", "vid_80010", "img_10020", "vid_999999"),
+            sorted.map { it.id },
+        )
+
+        // 3. Visibility filter excludes trashed, pending, zero-byte, dotfiles, and .thumbnails paths
+        assertTrue(VelaRepository.isVisibleQuickBeamMedia("Screenshot_1.png", "Pictures/Screenshots/", 12345L, 0, 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("Screenshot_1.png", "Pictures/Screenshots/", 12345L, isTrashed = 1, isPending = 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("Screenshot_1.png", "Pictures/Screenshots/", 12345L, isTrashed = 0, isPending = 1))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("empty.jpg", "DCIM/Camera/", 0L, 0, 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia(".trashed-123-img.jpg", "Pictures/Screenshots/", 4096L, 0, 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("thumb_1.jpg", "DCIM/.thumbnails/", 4096L, 0, 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("cache.jpg", ".hidden/folder/", 4096L, 0, 0))
+
+        // 4. Online target devices ALWAYS sort strictly before offline devices (even if activeTargetId is offline!)
+        val offlineVivo = DeviceRecord(deviceId = "vivo-1", name = "Vivo V2322", kind = "phone", online = false, paired = true)
+        val onlinePc = DeviceRecord(deviceId = "pc-1", name = "MyBookHypeAMD", kind = "pc", online = true, paired = true)
+        val offlineArch = DeviceRecord(deviceId = "arch-1", name = "Arch-Syid", kind = "pc", online = false, paired = true)
+        val onlineAlpha = DeviceRecord(deviceId = "mac-1", name = "AlphaBook", kind = "pc", online = true, paired = true)
+
+        val orderedTargets = VelaRepository.sortQuickTargetDevices(
+            devices = listOf(offlineVivo, onlinePc, offlineArch, onlineAlpha),
+            activeTargetId = "vivo-1", // offline active target must NEVER jump ahead of online devices!
+        )
+        assertEquals(
+            listOf("mac-1", "pc-1", "vivo-1", "arch-1"),
+            orderedTargets.map { it.deviceId },
+        )
+
+        // When activeTargetId IS online, it sorts first among online devices
+        val orderedWithOnlineActive = VelaRepository.sortQuickTargetDevices(
+            devices = listOf(offlineVivo, onlinePc, offlineArch, onlineAlpha),
+            activeTargetId = "pc-1",
+        )
+        assertEquals(
+            listOf("pc-1", "mac-1", "arch-1", "vivo-1"),
+            orderedWithOnlineActive.map { it.deviceId },
+        )
+    }
+
+    @Test
+    fun mediaStoreSqlSortOrderEveryColumnDescAndMillisSplitMerge() {
+        // 1. Explicit SQL sort order MUST mark EVERY column DESC (never "date_added, _id DESC")
+        val sqlOrder = VelaRepository.buildMediaStoreSortOrder()
+        val parts = sqlOrder.split(",").map { it.trim() }
+        assertEquals(2, parts.size)
+        assertTrue("First sort column must be date_added DESC, got: $sqlOrder", parts[0].equals("date_added DESC", ignoreCase = true))
+        assertTrue("Second sort column must be _id DESC, got: $sqlOrder", parts[1].equals("_id DESC", ignoreCase = true))
+        assertTrue("Every column in ORDER BY must explicitly specify DESC", parts.all { it.endsWith(" DESC", ignoreCase = true) })
+
+        // 2. 13-digit ms MotionCam rows merged into 10-digit primary rows land in their exact chronological slot
+        val nowSec = 1_796_809_000L
+        val newestVid = QuickBeamItem(
+            id = "vid_500",
+            label = "Screenrecord_fresh.mp4",
+            subtitle = "4 MB",
+            kind = "video",
+            mediaId = 500L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(nowSec - 30L, nowSec),
+        )
+        val olderVid = QuickBeamItem(
+            id = "vid_200",
+            label = "Older_clip.mp4",
+            subtitle = "8 MB",
+            kind = "video",
+            mediaId = 200L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(nowSec - 5_000_000L, nowSec),
+        )
+        // MotionCam video with 13-digit ms timestamp recorded ~4.7M sec ago (between newestVid and olderVid)
+        val motionCamRawMs = (nowSec - 4_700_000L) * 1000L + 143L
+        val motionCamVid = QuickBeamItem(
+            id = "vid_350",
+            label = "MotionCam_RAW.mp4",
+            subtitle = "180 MB",
+            kind = "video",
+            bucketName = "MotionCam",
+            mediaId = 350L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(motionCamRawMs, nowSec),
+        )
+        // Corrupt future 13-digit ms timestamp must demote to 0L (bottom)
+        val bogusFutureMsVid = QuickBeamItem(
+            id = "vid_999",
+            label = "Corrupt_future_ms.mp4",
+            subtitle = "2 MB",
+            kind = "video",
+            mediaId = 999L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec((nowSec + 86_400L) * 1000L, nowSec),
+        )
+
+        val merged = VelaRepository.mergeMillisSplitMedia(
+            primarySecItems = listOf(newestVid, olderVid),
+            millisNormalizedItems = listOf(motionCamVid, bogusFutureMsVid, newestVid), // duplicate newestVid ignored
+            limit = 4,
+        )
+        assertEquals(
+            listOf("vid_500", "vid_350", "vid_200", "vid_999"),
+            merged.map { it.id },
+        )
+
+        // Limit cap respected cleanly
+        val capped = VelaRepository.mergeMillisSplitMedia(
+            primarySecItems = listOf(newestVid, olderVid),
+            millisNormalizedItems = listOf(motionCamVid, bogusFutureMsVid),
+            limit = 2,
+        )
+        assertEquals(listOf("vid_500", "vid_350"), capped.map { it.id })
+    }
+
+    @Test
+    fun directShareShortcutPlanningRankingDedupeAndTargetResolution() {
+        val selfDev = DeviceRecord(deviceId = "self-phone", name = "Garnet", kind = "phone", online = true, paired = true)
+        val unpaired = DeviceRecord(deviceId = "stranger", name = "StrangerPC", kind = "pc", online = true, paired = false)
+        val offlinePhone = DeviceRecord(deviceId = "vivo-1", name = "Vivo V2322", kind = "phone", online = false, paired = true)
+        val onlinePc = DeviceRecord(deviceId = "pc-1", name = "Workstation", kind = "pc", online = true, paired = true)
+        val onlineAlpha = DeviceRecord(deviceId = "mac-1", name = "AlphaBook", kind = "pc", online = true, paired = true)
+        val onlineDup = DeviceRecord(deviceId = "pc-1", name = "Workstation", kind = "pc", online = true, paired = true)
+        val offlineLinux = DeviceRecord(deviceId = "arch-1", name = "ArchBox", kind = "pc", online = false, paired = true)
+
+        val all = listOf(selfDev, unpaired, offlinePhone, onlinePc, onlineAlpha, onlineDup, offlineLinux)
+
+        // 1. Online paired devices rank first starting at rank 0 (active online device = rank 0), self & unpaired excluded, duplicates removed
+        val specs = com.veladrop.app.data.DirectShareShortcutManager.planShortcuts(
+            devices = all,
+            selfDeviceId = "self-phone",
+            activeTargetId = "pc-1",
+            maxShortcuts = 8,
+        )
+        assertEquals(listOf("pc-1", "mac-1", "arch-1", "vivo-1"), specs.map { it.deviceId })
+        assertEquals(listOf(0, 1, 2, 3), specs.map { it.rank })
+        assertEquals("vela_peer_pc-1", specs[0].shortcutId)
+        assertTrue(specs[0].online)
+        assertTrue(specs[1].online)
+        assertFalse(specs[2].online)
+        assertFalse(specs[3].online)
+
+        // 2. Offline activeTargetId NEVER jumps ahead of online devices
+        val offlineActiveSpecs = com.veladrop.app.data.DirectShareShortcutManager.planShortcuts(
+            devices = all,
+            selfDeviceId = "self-phone",
+            activeTargetId = "vivo-1",
+            maxShortcuts = 8,
+        )
+        assertEquals(listOf("mac-1", "pc-1", "vivo-1", "arch-1"), offlineActiveSpecs.map { it.deviceId })
+        assertEquals(0, offlineActiveSpecs[0].rank)
+
+        // 3. Max shortcut cap enforced cleanly
+        val capped = com.veladrop.app.data.DirectShareShortcutManager.planShortcuts(
+            devices = all,
+            selfDeviceId = "self-phone",
+            activeTargetId = "pc-1",
+            maxShortcuts = 2,
+        )
+        assertEquals(2, capped.size)
+        assertEquals(listOf("pc-1", "mac-1"), capped.map { it.deviceId })
+
+        // 4. Deterministic signature changes when online state flips, stays identical otherwise
+        val sig1 = com.veladrop.app.data.DirectShareShortcutManager.signatureOf(specs)
+        val sigSame = com.veladrop.app.data.DirectShareShortcutManager.signatureOf(specs.toList())
+        assertEquals(sig1, sigSame)
+        val flipped = specs.map { if (it.deviceId == "pc-1") it.copy(online = false) else it }
+        assertNotEquals(sig1, com.veladrop.app.data.DirectShareShortcutManager.signatureOf(flipped))
+
+        // 5. Shortcut ID round-trip & direct target resolution (shortcut ID, explicit extra, unknown safety)
+        assertEquals("vela_peer_pc-1", com.veladrop.app.data.DirectShareShortcutManager.shortcutIdFor("pc-1"))
+        assertEquals("pc-1", com.veladrop.app.data.DirectShareShortcutManager.deviceIdFromShortcutId("vela_peer_pc-1"))
+        assertNull(com.veladrop.app.data.DirectShareShortcutManager.deviceIdFromShortcutId("other_id"))
+        assertNull(com.veladrop.app.data.DirectShareShortcutManager.deviceIdFromShortcutId(null))
+
+        val peers = listOf(onlinePc, onlineAlpha, offlinePhone)
+        assertEquals(
+            onlinePc,
+            com.veladrop.app.data.DirectShareShortcutManager.resolveDirectTarget("vela_peer_pc-1", null, peers),
+        )
+        assertEquals(
+            offlinePhone,
+            com.veladrop.app.data.DirectShareShortcutManager.resolveDirectTarget(null, "vivo-1", peers),
+        )
+        assertNull(
+            com.veladrop.app.data.DirectShareShortcutManager.resolveDirectTarget("vela_peer_unknown", null, peers),
+        )
     }
 }

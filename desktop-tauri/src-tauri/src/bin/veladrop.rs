@@ -1,6 +1,10 @@
 //! Pure-Rust headless Vela daemon (`/usr/bin/veladrop`).
 //! Zero GTK / WebKitGTK / Mesa / Vulkan in this process: idles at ~12-20 MB RSS.
 
+#[cfg(not(target_os = "linux"))]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
@@ -52,6 +56,7 @@ fn try_send_cli_action(action: &str) -> Result<CliReply, std::io::Error> {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {

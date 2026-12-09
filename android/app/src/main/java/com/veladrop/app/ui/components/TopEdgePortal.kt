@@ -69,22 +69,22 @@ import kotlin.math.sin
  * Translucent Smoked Obsidian Glass + Portal Top-Edge Specular Rim Lighting + Starlight/Ice-Cyan Palette.
  */
 object CelestialPalette {
-    val GlassTop = Color(0xE80A0F1A)
-    val GlassBottom = Color(0xF00E1525)
-    val RimTopPeak = Color(0xC2ECF6FF)
-    val RimShoulder = Color(0x5CC7E2FA)
-    val RimBottom = Color(0x24AFCFF0)
-    val TopBloomPeak = Color(0x26D7ECFF)
-    val TextPrimary = Color(0xFFF4F8FF)
-    val TextSecondary = Color(0xFF9CB0CA)
-    val Starlight = Color(0xFFF2FAFF)
-    val IceCyanLight = Color(0xFFBAE6FD)
-    val IceCyan = Color(0xFF7DD3FC)
-    val PearlPillBg = Color(0xEBF2F7FF)
-    val PearlPillInk = Color(0xFF0B1120)
-    val QuietButtonBg = Color(0x14FFFFFF)
-    val QuietButtonBorder = Color(0x28DCE7F7)
-    val QuietIcon = Color(0xFFDCE7F7)
+    val GlassTop = Color(0xF014171E)
+    val GlassBottom = Color(0xF5101319)
+    val RimTopPeak = Color(0x88F5F7FA)
+    val RimShoulder = Color(0x38CBD5E1)
+    val RimBottom = Color(0x18FFFFFF)
+    val TopBloomPeak = Color(0x1CF5F7FA)
+    val TextPrimary = Color(0xFFF5F7FA)
+    val TextSecondary = Color(0xFF8B95A5)
+    val Starlight = Color(0xFFF5F7FA)
+    val IceCyanLight = Color(0xFFD6DDE8)
+    val IceCyan = Color(0xFFCBD5E1)
+    val PearlPillBg = Color(0xFFF5F7FA)
+    val PearlPillInk = Color(0xFF14171E)
+    val QuietButtonBg = Color(0xFF232936)
+    val QuietButtonBorder = Color(0x24FFFFFF)
+    val QuietIcon = Color(0xFFD6DDE8)
 }
 
 /**
@@ -168,9 +168,8 @@ fun CelestialBottomFilament(
             drawLine(
                 brush = Brush.horizontalGradient(
                     colors = listOf(
-                        CelestialPalette.IceCyan,
-                        CelestialPalette.IceCyanLight,
-                        CelestialPalette.Starlight,
+                        Color(0xD9F5F7FA),
+                        Color(0xFFCBD5E1),
                     ),
                     startX = 0f,
                     endX = endX,
@@ -184,8 +183,8 @@ fun CelestialBottomFilament(
                 val haloR = 7.dp.toPx()
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0f to Color(0xCCF2FAFF),
-                        0.45f to Color(0x557DD3FC),
+                        0f to Color(0xCCF5F7FA),
+                        0.45f to Color(0x44CBD5E1),
                         1f to Color.Transparent,
                         center = Offset(endX, y),
                         radius = haloR,

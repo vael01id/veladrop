@@ -22,8 +22,8 @@ android {
         applicationId = "com.veladrop.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.1.0"
+        versionCode = 14
+        versionName = "2.1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

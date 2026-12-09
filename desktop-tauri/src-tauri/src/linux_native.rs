@@ -552,6 +552,17 @@ pub fn show_overlay_noactivate(
     _click_through: bool,
 ) {
 }
+pub fn show_overlay_noactivate_below(
+    _hwnd: isize,
+    _below_hwnd: isize,
+    _x: i32,
+    _y: i32,
+    _width: i32,
+    _height: i32,
+    _screen_saver_top: bool,
+    _click_through: bool,
+) {
+}
 pub fn hide_overlay_click_through(_hwnd: isize) {}
 pub fn trim_process_working_set() {
     #[cfg(target_env = "gnu")]
@@ -592,6 +603,10 @@ pub struct NativeDragProbeHandle {
 }
 
 impl NativeDragProbeHandle {
+    pub fn hwnd_raw(&self) -> isize {
+        0
+    }
+
     pub fn show(&self, _x: i32, _y: i32, _width: i32, _height: i32) {
         if let Some(ref tx) = self.tx {
             let _ = tx.send(SensorCmd::Arm);

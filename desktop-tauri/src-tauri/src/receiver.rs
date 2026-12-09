@@ -159,6 +159,7 @@ struct CompletedTransferInfo {
 
 pub struct ReceiverShared {
     pub config: DesktopConfig,
+    pub drop_dir: Arc<RwLock<PathBuf>>,
     pub tls_identity: TlsIdentity,
     pub web_drop: Arc<WebDropManager>,
     pub event_tx: mpsc::UnboundedSender<ReceiverEvent>,
@@ -182,6 +183,7 @@ impl ReceiverShared {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: DesktopConfig,
+        drop_dir: Arc<RwLock<PathBuf>>,
         tls_identity: TlsIdentity,
         web_drop: Arc<WebDropManager>,
         event_tx: mpsc::UnboundedSender<ReceiverEvent>,
@@ -192,6 +194,7 @@ impl ReceiverShared {
     ) -> Arc<Self> {
         let s = Arc::new(Self {
             config,
+            drop_dir,
             tls_identity,
             web_drop,
             event_tx,
@@ -213,8 +216,12 @@ impl ReceiverShared {
         s
     }
 
+    pub fn current_drop_dir(&self) -> PathBuf {
+        self.drop_dir.read().unwrap().clone()
+    }
+
     pub fn partial_dir(&self) -> PathBuf {
-        self.config.drop_dir.join(".vela-partial")
+        self.current_drop_dir().join(".vela-partial")
     }
 
     fn safe_transfer_key(transfer_id: &str) -> String {
@@ -485,13 +492,21 @@ impl ReceiverShared {
         raw_rel_path: &str,
         mime: &str,
     ) -> Result<(PathBuf, String, String), &'static str> {
-        let base_label = self
-            .config
-            .drop_dir
+        let drop_dir = self.current_drop_dir();
+        let base_label = drop_dir
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("Vela")
-            .to_string();
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let s = drop_dir.to_string_lossy();
+                let trimmed = s.trim_end_matches(['\\', '/']);
+                if trimmed.is_empty() {
+                    "Vela".to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            });
 
         if !raw_rel_path.is_empty() {
             let clean_rel = sanitize_rel_path(raw_rel_path);
@@ -502,11 +517,11 @@ impl ReceiverShared {
             let leaf = parts.last().copied().unwrap_or("beam-file").to_string();
             let dir_parts = &parts[..parts.len().saturating_sub(1)];
             if !dir_parts.is_empty() {
-                let mut target_dir = self.config.drop_dir.clone();
+                let mut target_dir = drop_dir.clone();
                 for seg in dir_parts {
                     target_dir.push(seg);
                 }
-                if !target_dir.starts_with(&self.config.drop_dir) {
+                if !target_dir.starts_with(&drop_dir) {
                     return Err("invalid_rel_path");
                 }
                 let saved_folder = format!("{}/{}", base_label, dir_parts.join("/"));
@@ -514,25 +529,21 @@ impl ReceiverShared {
             }
             if (self.should_sort_by_category)() {
                 let cat = classify_file_category(&leaf, mime);
-                return Ok((
-                    self.config.drop_dir.join(cat),
-                    leaf,
-                    format!("{base_label}/{cat}"),
-                ));
+                return Ok((drop_dir.join(cat), leaf, format!("{base_label}/{cat}")));
             }
-            return Ok((self.config.drop_dir.clone(), leaf, base_label));
+            return Ok((drop_dir, leaf, base_label));
         }
 
         let safe_name = sanitize_filename(raw_filename);
         if (self.should_sort_by_category)() {
             let cat = classify_file_category(&safe_name, mime);
             return Ok((
-                self.config.drop_dir.join(cat),
+                drop_dir.join(cat),
                 safe_name,
                 format!("{base_label}/{cat}"),
             ));
         }
-        Ok((self.config.drop_dir.clone(), safe_name, base_label))
+        Ok((drop_dir, safe_name, base_label))
     }
 }
 

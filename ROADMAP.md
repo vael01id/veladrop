@@ -62,3 +62,12 @@
 
 ## Milestone 5 — v2.1 Zero-Router Public Offline Guest Auto-Connect (Planned)
 - [ ] **Zero-Router Public Offline Guest Auto-Connect**: Instant peer-to-peer Wi-Fi Direct / local hotspot handoff tanpa router publik menggunakan Android `WifiManager.startLocalOnlyHotspot()` dan Windows Rust `WiFiDirectAdvertisementPublisher` SoftAP dengan pertukaran SSID & password otomatis melalui NFC HCE dan Wi-Fi QR offline.
+
+---
+
+## Milestone 6 — Optional Permanent Wireless ADB Auto-Connect (Planned)
+- [ ] **One-Time Wireless Debugging Pairing + Persistent Auto-Reconnect (Optional Power-User Add-on, Non-Root)**:
+  - Pairing sekali via Android 11+ Wireless Debugging (`_adb-tls-pairing._tcp` / 6-digit pairing code atau QR) menggunakan RSA keypair persisten di PC sehingga HP menyimpan trust PC secara permanen di *Paired devices*.
+  - Auto-discovery port acak `_adb-tls-connect._tcp.local` lewat mDNS daemon Rust di PC Vela (plus fallback endpoint dari companion Android) untuk otomatis `adb connect <ip>:<port>` begitu HP online di LAN — tanpa pernah ketik IP/port manual lagi.
+  - Opsional auto-grant `WRITE_SECURE_SETTINGS` (non-root, sekali saat pair awal) agar Vela Android dapat mencoba menyalakan ulang `adb_wifi_enabled` otomatis pasca-reboot/reconnect Wi-Fi (dengan fallback 1-tap Quick Settings tile jika ROM membatasi).
+  - Terintegrasi rapi di menu `Actions [Ctrl K]` PC Tray (`Connect Wireless ADB`, status indicator) dan disembunyikan default (opt-in di Settings) agar UX end-user tetap bersih.

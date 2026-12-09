@@ -207,35 +207,35 @@ class WebDropManager {
         val safeName = escapeHtml(deviceName.ifBlank { "Vela" })
         if (!isActive(nowMs)) {
             return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vela Web Drop</title><style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 50% 0%,rgba(186,230,253,.11),transparent 52%),#05070D;color:#F4FAFF;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px}
-.card{width:100%;max-width:380px;padding:28px 24px;border-radius:24px;background:linear-gradient(180deg,#11192B,#090D16);border:1px solid rgba(226,240,255,.16);box-shadow:0 24px 60px rgba(0,0,0,.6);text-align:center}
-h1{margin:0 0 8px;font-size:19px;font-weight:600;letter-spacing:-.02em}p{margin:0;color:#8EA4C0;font-size:13px}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0B0D12;color:#F5F7FA;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px}
+.card{width:100%;max-width:380px;padding:28px 24px;border-radius:18px;background:#14171E;border:1px solid rgba(255,255,255,.09);box-shadow:0 24px 60px rgba(0,0,0,.6);text-align:center}
+h1{margin:0 0 8px;font-size:19px;font-weight:600;letter-spacing:-.02em}p{margin:0;color:#8B95A5;font-size:13px}
 </style></head><body><div class="card"><h1>Web Drop Inactive</h1><p>Open Vela on $safeName and tap <strong>Web Drop / QR</strong> to start a local 15-minute session.</p></div></body></html>"""
         }
 
         return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vela Web Drop · $safeName</title><style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;justify-content:center;align-items:flex-start;background:radial-gradient(circle at 50% 0%,rgba(186,230,253,.14),transparent 48%),#05070D;color:#F4FAFF;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:24px 16px 40px}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;justify-content:center;align-items:flex-start;background:#0B0D12;color:#F5F7FA;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:24px 16px 40px}
 .shell{width:100%;max-width:440px;display:flex;flex-direction:column;gap:14px}
-.card{border-radius:24px;background:linear-gradient(180deg,#11192B,#090D16);border:1px solid rgba(226,240,255,.18);box-shadow:0 20px 56px rgba(0,0,0,.58);padding:20px}
+.card{border-radius:18px;background:#14171E;border:1px solid rgba(255,255,255,.09);box-shadow:0 20px 56px rgba(0,0,0,.58);padding:20px}
 .head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}
 .title{font-size:19px;font-weight:600;letter-spacing:-.02em;margin:0}
-.sub{font-size:12px;color:#8EA4C0;margin:2px 0 0}
-.badge{font-size:11px;color:#BAE6FD;background:rgba(147,197,253,.12);border:1px solid rgba(186,230,253,.28);padding:3px 9px;border-radius:99px;white-space:nowrap}
+.sub{font-size:12px;color:#8B95A5;margin:2px 0 0}
+.badge{font-size:11px;color:#D6DDE8;background:#232936;border:1px solid rgba(255,255,255,.12);padding:3px 9px;border-radius:99px;white-space:nowrap}
 .pin-row{display:flex;gap:8px;margin-top:14px}
-input[type=text]{flex:1;background:#070B14;border:1px solid rgba(226,240,255,.16);border-radius:14px;padding:11px 14px;color:#F4FAFF;font-size:16px;letter-spacing:.22em;text-align:center;outline:none}
-input[type=text]:focus{border-color:rgba(186,230,253,.6)}
-.btn{border:none;border-radius:99px;padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
-.btn-pearl{background:linear-gradient(180deg,#F6FAFF,#E3EFFB);color:#090D16}
-.btn-quiet{background:linear-gradient(180deg,#161F33,#101726);color:#F4FAFF;border:1px solid rgba(226,240,255,.18)}
-.dropzone{margin-top:12px;border:1px dashed rgba(186,230,253,.35);border-radius:18px;background:#070B14;padding:24px 16px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
-.dropzone.over{border-color:#BAE6FD;background:#0D1628}
+input[type=text]{flex:1;background:#101319;border:1px solid #232836;border-radius:12px;padding:11px 14px;color:#F5F7FA;font-size:16px;letter-spacing:.22em;text-align:center;outline:none}
+input[type=text]:focus{border-color:rgba(245,247,250,.55)}
+.btn{border:none;border-radius:10px;padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
+.btn-pearl{background:#F5F7FA;color:#14171E}
+.btn-quiet{background:#242A38;color:#F5F7FA;border:1px solid rgba(255,255,255,.1)}
+.dropzone{margin-top:12px;border:1px dashed rgba(255,255,255,.18);border-radius:14px;background:#101319;padding:24px 16px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
+.dropzone.over{border-color:#F5F7FA;background:#1A1E28}
 .bar{height:4px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:12px;display:none}
-.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#7DD3FC,#F4FAFF);transition:width .12s}
-.status{margin-top:10px;font-size:12px;color:#8EA4C0;min-height:18px}
-.err{color:#F87171}.ok{color:#6EE7B7}
+.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#CBD5E1,#F5F7FA);transition:width .12s}
+.status{margin-top:10px;font-size:12px;color:#8B95A5;min-height:18px}
+.err{color:#E57373}.ok{color:#D6DDE8}
 .list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:14px;background:#0A101D;border:1px solid rgba(226,240,255,.1)}
-.meta{min-width:0;flex:1}.fname{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fsize{font-size:11px;color:#8EA4C0}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:#1A1E28;border:1px solid #232836}
+.meta{min-width:0;flex:1}.fname{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fsize{font-size:11px;color:#8B95A5}
 .hide{display:none}
 </style></head><body><div class="shell">
 <div class="card">

@@ -1,7 +1,7 @@
 import type { EnrichedDevice, TransferVia } from '../../shared/ipc';
 
 export function hexToRgb01(hex: string): [number, number, number] {
-  const clean = (hex || '#38BDF8').replace('#', '');
+  const clean = (hex || '#CBD5E1').replace('#', '');
   const full =
     clean.length === 3
       ? clean
@@ -10,7 +10,7 @@ export function hexToRgb01(hex: string): [number, number, number] {
           .join('')
       : clean.padEnd(6, '0').slice(0, 6);
   const num = parseInt(full, 16);
-  if (Number.isNaN(num)) return [0.22, 0.74, 0.97];
+  if (Number.isNaN(num)) return [0.80, 0.84, 0.88];
   return [((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
 }
 

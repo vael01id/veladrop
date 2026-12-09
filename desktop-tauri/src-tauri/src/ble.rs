@@ -1044,7 +1044,15 @@ mod tests {
         assert!(!detail.is_empty());
         svc.stop();
         let (st_after, detail_after) = svc.status();
-        assert_eq!(st_after, BleProximityStatus::Disabled);
-        assert_eq!(detail_after, "stopped");
+        #[cfg(windows)]
+        {
+            assert_eq!(st_after, BleProximityStatus::Disabled);
+            assert_eq!(detail_after, "stopped");
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(st_after, BleProximityStatus::Unavailable);
+            assert_eq!(detail_after, "windows_only");
+        }
     }
 }

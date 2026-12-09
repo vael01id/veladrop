@@ -1,7 +1,7 @@
 {
   "name": "veladrop-desktop-tauri",
   "productName": "Vela",
-  "version": "2.1.0",
+  "version": "2.1.3",
   "private": true,
   "type": "module",
   "description": "Vela Desktop — Native Tauri v2 + Rust Celestial P2P File & Clipboard Bridge for Windows",

@@ -127,9 +127,40 @@ function installNativeDragDropBridge(): void {
   };
 
   // Cold-spawned overlay may mount after native IDropTarget already caught DragEnter;
-  // pre-hydrate cached paths immediately so the first 'over' event already has real paths.
+  // pre-hydrate cached paths immediately and listen to forwarded native Win32 DragOver coordinates
+  // so PortalShaderCanvas pointerX/pull & device target chips track smoothly while the native
+  // IDropTarget probe HWND remains above WebView2 for the full drag session.
   if (window.location.hash.includes('overlay')) {
     void hydrateCachedPaths();
+
+    void listen<{ clientX: number; clientY: number }>('vela:portal-drag-over', (ev) => {
+      const clientX = Math.round(ev.payload?.clientX ?? 0);
+      const clientY = Math.round(ev.payload?.clientY ?? 0);
+      if (activePaths.length === 0) {
+        void hydrateCachedPaths();
+      }
+      const stubs =
+        activePaths.length > 0 ? buildSyntheticFileStubs(activePaths) : pendingDragSentinelStub;
+      const target = resolveDragTarget(clientX, clientY, false);
+      if (target !== lastHoverTarget) {
+        const prev = lastHoverTarget;
+        lastHoverTarget = target;
+        dispatchSyntheticDragEvent(target, 'dragenter', clientX, clientY, stubs);
+        if (prev) {
+          dispatchSyntheticDragEvent(prev, 'dragleave', clientX, clientY, stubs);
+        }
+      }
+      dispatchSyntheticDragEvent(target, 'dragover', clientX, clientY, stubs);
+    }).catch(() => {
+      // Non-fatal if webview closes during mount
+    });
+
+    void listen<DesktopStateSnapshot>('vela:state', (ev) => {
+      if (ev.payload?.overlayMode !== 'portal') {
+        lastHoverTarget = null;
+        activePaths = [];
+      }
+    }).catch(() => {});
   }
 
   try {
@@ -270,7 +301,8 @@ const api: VelaApi = {
           activeOutgoingBatch: null,
           passiveNotice: null,
           history: [],
-          dropDir: '',
+          dropDir: 'C:\\Users\\User\\Downloads\\Vela',
+          defaultDropDir: 'C:\\Users\\User\\Downloads\\Vela',
           autoClipboardSync: true,
           autoOpenReceived: false,
           sortByCategory: true,
@@ -420,6 +452,20 @@ const api: VelaApi = {
   revealInFolder: (savedPath: string) => invoke('vela_reveal_in_folder', { savedPath }),
 
   openDropFolder: () => invoke('vela_open_drop_folder'),
+
+  pickDropDir: async () => {
+    if (!isTauriRuntime()) {
+      return { ok: true, dropDir: 'D:\\Vela', cancelled: false };
+    }
+    return invoke('vela_pick_drop_dir');
+  },
+
+  resetDropDir: async () => {
+    if (!isTauriRuntime()) {
+      return { ok: true, dropDir: 'C:\\Users\\User\\Downloads\\Vela' };
+    }
+    return invoke('vela_reset_drop_dir');
+  },
 
   startWebDrop: () => invoke('vela_start_web_drop'),
   stopWebDrop: () => invoke('vela_stop_web_drop'),

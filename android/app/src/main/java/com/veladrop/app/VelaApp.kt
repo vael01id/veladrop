@@ -15,6 +15,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.veladrop.app.data.CacheHygiene
+import com.veladrop.app.data.DirectShareShortcutManager
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.IncomingBeamState
@@ -51,6 +52,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -97,11 +99,14 @@ class VelaApp : Application() {
     val webDropManager = WebDropManager()
     lateinit var wifiDirectManager: WifiDirectManager
         private set
+    lateinit var directShareShortcuts: DirectShareShortcutManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
         config = VelaConfig(this)
         repository = VelaRepository(this, config)
+        directShareShortcuts = DirectShareShortcutManager(this)
         tlsManager = VelaTlsManager.create(this, config.deviceId)
         haptics = VelaHaptics(this)
 
@@ -194,6 +199,13 @@ class VelaApp : Application() {
         }
         appScope.launch(Dispatchers.IO) {
             CacheHygiene.pruneStartupCache(cacheDir)
+        }
+        appScope.launch(Dispatchers.IO) {
+            combine(repository.devices, repository.activeTargetId) { devices, activeId ->
+                devices to activeId
+            }.collect { (devices, activeId) ->
+                directShareShortcuts.syncDevices(devices, config.deviceId, activeId)
+            }
         }
     }
 
@@ -1085,18 +1097,22 @@ class VelaApp : Application() {
 
     fun beamQuickItem(item: QuickBeamItem, target: DeviceRecord) {
         activeSendJob = appScope.launch {
-            when {
-                item.kind == "clipboard" && !item.text.isNullOrBlank() -> transferEngine.sendClipboard(item.text, target)
-                item.file != null && item.file.exists() -> transferEngine.sendFile(item.file, target)
-                item.uri != null -> transferEngine.sendUri(item.uri, target)
+            val ok = when {
+                item.kind == "clipboard" && !item.text.isNullOrBlank() -> transferEngine.sendClipboard(item.text, target).isSuccess
+                item.file != null && item.file.exists() -> transferEngine.sendFile(item.file, target).isSuccess
+                item.uri != null -> transferEngine.sendUri(item.uri, target).isSuccess
+                else -> false
             }
+            if (ok) directShareShortcuts.reportUsed(target.deviceId)
             clearOutgoingSoon()
         }
     }
 
     fun beamUri(uri: Uri, target: DeviceRecord) {
         activeSendJob = appScope.launch {
-            transferEngine.sendUri(uri, target)
+            if (transferEngine.sendUri(uri, target).isSuccess) {
+                directShareShortcuts.reportUsed(target.deviceId)
+            }
             clearOutgoingSoon()
         }
     }
@@ -1104,7 +1120,9 @@ class VelaApp : Application() {
     fun beamFile(file: File, target: DeviceRecord) {
         activeSendJob = appScope.launch {
             try {
-                transferEngine.sendFile(file, target)
+                if (transferEngine.sendFile(file, target).isSuccess) {
+                    directShareShortcuts.reportUsed(target.deviceId)
+                }
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) {
                     CacheHygiene.cleanupStagedDropFiles(cacheDir, listOf(file))
@@ -1118,7 +1136,9 @@ class VelaApp : Application() {
         if (files.isEmpty()) return
         activeSendJob = appScope.launch {
             try {
-                transferEngine.sendBatchFiles(files, target)
+                if ((transferEngine.sendBatchFiles(files, target).getOrNull() ?: 0) > 0) {
+                    directShareShortcuts.reportUsed(target.deviceId)
+                }
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) {
                     CacheHygiene.cleanupStagedDropFiles(cacheDir, files)
@@ -1131,7 +1151,9 @@ class VelaApp : Application() {
     fun beamUris(uris: List<Uri>, target: DeviceRecord) {
         if (uris.isEmpty()) return
         activeSendJob = appScope.launch {
-            transferEngine.sendBatchUris(uris, target)
+            if ((transferEngine.sendBatchUris(uris, target).getOrNull() ?: 0) > 0) {
+                directShareShortcuts.reportUsed(target.deviceId)
+            }
             clearOutgoingSoon()
         }
     }
@@ -1159,7 +1181,9 @@ class VelaApp : Application() {
                 "Sending $folderName (${items.size} files) to ${target.name}…"
             }
             showToast(label)
-            transferEngine.sendBatchFolderItems(items, target)
+            if ((transferEngine.sendBatchFolderItems(items, target).getOrNull() ?: 0) > 0) {
+                directShareShortcuts.reportUsed(target.deviceId)
+            }
             clearOutgoingSoon()
         }
     }
@@ -1243,7 +1267,9 @@ class VelaApp : Application() {
 
     fun beamClipboard(text: String, target: DeviceRecord) {
         appScope.launch {
-            transferEngine.sendClipboard(text, target)
+            if (transferEngine.sendClipboard(text, target).isSuccess) {
+                directShareShortcuts.reportUsed(target.deviceId)
+            }
             clearOutgoingSoon()
         }
     }

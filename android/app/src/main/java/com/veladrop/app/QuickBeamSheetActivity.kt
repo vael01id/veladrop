@@ -36,6 +36,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
     private val app: VelaApp get() = application as VelaApp
     private var nfcTriggeredTarget by mutableStateOf<DeviceRecord?>(null)
     private var pendingFilesTarget: DeviceRecord? = null
+    private var pendingFolderTarget: DeviceRecord? = null
 
     private val filesPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -47,6 +48,18 @@ class QuickBeamSheetActivity : ComponentActivity() {
             app.beamUris(uris, target)
             val label = if (uris.size == 1) "Sending to ${target.name}…" else "Sending ${uris.size} files to ${target.name}…"
             app.showToast(label)
+            finish()
+        }
+    }
+
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri: Uri? ->
+        val target = pendingFolderTarget ?: app.repository.resolveActiveTarget()
+        pendingFolderTarget = null
+        if (treeUri != null && target != null) {
+            app.haptics.suctionThud()
+            app.beamFolderTree(treeUri, target)
             finish()
         }
     }
@@ -70,9 +83,8 @@ class QuickBeamSheetActivity : ComponentActivity() {
                 val allDevices by app.repository.devices.collectAsState()
                 val activeTargetId by app.repository.activeTargetId.collectAsState()
                 val peers = remember(allDevices, activeTargetId) {
-                    val sorted = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
-                    if (activeTargetId == null) sorted
-                    else sorted.sortedByDescending { it.deviceId == activeTargetId }
+                    val paired = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
+                    VelaRepository.sortQuickTargetDevices(paired, activeTargetId)
                 }
 
                 var albums by remember { mutableStateOf<List<MediaAlbumBucket>>(emptyList()) }
@@ -91,9 +103,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
 
                 LaunchedEffect(activeFilter, activeBucket) {
                     isLoadingPage = true
-                    val clip = cachedClip ?: app.readClipboardText().also { cachedClip = it }
                     val page = app.repository.loadQuickGalleryPage(
-                        clipboardText = clip,
                         filterKind = activeFilter,
                         bucketName = activeBucket,
                         offset = 0,
@@ -109,6 +119,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
                     devices = peers,
                     items = items,
                     albums = albums,
+                    clipboardText = cachedClip,
                     activeFilter = activeFilter,
                     activeBucket = activeBucket,
                     hasMore = hasMore,
@@ -126,7 +137,6 @@ class QuickBeamSheetActivity : ComponentActivity() {
                             val off = nextOffset
                             scope.launch {
                                 val page = app.repository.loadQuickGalleryPage(
-                                    clipboardText = null,
                                     filterKind = f,
                                     bucketName = b,
                                     offset = off,
@@ -146,6 +156,15 @@ class QuickBeamSheetActivity : ComponentActivity() {
                     onPickAllFiles = { target ->
                         pendingFilesTarget = target
                         filesPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onPickFolder = { target ->
+                        pendingFolderTarget = target
+                        folderPickerLauncher.launch(null)
+                    },
+                    onSendClipboard = { text, target ->
+                        app.haptics.suctionThud()
+                        app.beamClipboard(text, target)
+                        app.showToast("Sending clipboard to ${target.name}…")
                     },
                     onBeamItem = { item, target ->
                         app.beamQuickItem(item, target)

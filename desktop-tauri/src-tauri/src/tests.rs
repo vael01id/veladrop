@@ -1,4 +1,7 @@
-use crate::config::{load_paired_devices, DesktopConfig};
+use crate::config::{
+    load_paired_devices, remove_user_preference_key, save_user_preference, validate_writable_dir,
+    DesktopConfig, StoredConfig,
+};
 use crate::protocol::*;
 use crate::receiver::{start_dual_servers, ReceiverEvent, ReceiverShared};
 use crate::tls::{ensure_tls_identity, is_tls_pin_mismatch_err, send_http_request, sha256_hex};
@@ -8,7 +11,7 @@ use hyper::Method;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 fn temp_test_dir(tag: &str) -> PathBuf {
@@ -32,7 +35,8 @@ fn make_test_config(dir: &PathBuf) -> DesktopConfig {
         accent_color: "#0A59F7".to_string(),
         signaling_urls: Vec::new(),
         vault_urls: Vec::new(),
-        drop_dir,
+        drop_dir: drop_dir.clone(),
+        default_drop_dir: drop_dir,
         auto_clipboard_sync: true,
         auto_open_received: false,
         sort_by_category: false,
@@ -153,6 +157,7 @@ async fn tls_cert_reload_pin_reject_chunked_resume_and_guest_isolation() {
     let p2 = paired_peer.clone();
     let recv = ReceiverShared::new(
         cfg.clone(),
+        Arc::new(RwLock::new(cfg.drop_dir.clone())),
         id1.clone(),
         web_drop,
         tx,
@@ -417,4 +422,232 @@ async fn tls_cert_reload_pin_reject_chunked_resume_and_guest_isolation() {
     assert!(load_paired_devices(&cfg.paired_path).is_empty());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_drop_dir_mutation_persistence_and_validation() {
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("dropdir");
+    let cfg = make_test_config(&dir);
+    let dir_a = cfg.drop_dir.clone();
+    let dir_b = dir.join("custom-drive-drop");
+
+    // 1. validate_writable_dir: empty & non-directory fail, valid folder succeeds and leaves no probe file
+    assert!(validate_writable_dir(std::path::Path::new("")).is_err());
+    let blocking_file = dir.join("not-a-dir.txt");
+    fs::write(&blocking_file, b"x").unwrap();
+    assert!(validate_writable_dir(&blocking_file).is_err());
+
+    let validated_b = validate_writable_dir(&dir_b).unwrap();
+    assert_eq!(validated_b, dir_b);
+    assert!(dir_b.is_dir());
+    assert_eq!(fs::read_dir(&dir_b).unwrap().count(), 0);
+
+    // 2. config.json persistence round-trip + clean key removal on reset
+    save_user_preference(
+        &cfg.config_path,
+        StoredConfig {
+            name: Some("KeepName".to_string()),
+            drop_dir: Some(dir_b.to_string_lossy().into_owned()),
+            ..Default::default()
+        },
+    );
+    let loaded: StoredConfig =
+        serde_json::from_str(&fs::read_to_string(&cfg.config_path).unwrap()).unwrap();
+    assert_eq!(loaded.drop_dir.as_deref(), Some(dir_b.to_string_lossy().as_ref()));
+    assert_eq!(loaded.name.as_deref(), Some("KeepName"));
+
+    remove_user_preference_key(&cfg.config_path, "dropDir");
+    let after_reset: StoredConfig =
+        serde_json::from_str(&fs::read_to_string(&cfg.config_path).unwrap()).unwrap();
+    assert_eq!(after_reset.drop_dir, None);
+    assert_eq!(after_reset.name.as_deref(), Some("KeepName"));
+
+    // 3. Live ReceiverShared drop_dir mutation takes effect immediately without restart
+    let id = ensure_tls_identity(&cfg.tls_cert_path, &cfg.tls_key_path, &cfg.device_id);
+    let peer_secret = "dropdir-secret-0123456789abcdef".to_string();
+    let paired_peer = PairedDeviceRecord {
+        device_id: "phone-dropdir".to_string(),
+        name: "Garnet".to_string(),
+        kind: DeviceKind::Phone,
+        shared_secret: peer_secret.clone(),
+        lan_ip: "127.0.0.1".to_string(),
+        tailscale_ip: String::new(),
+        http_port: 3103,
+        https_port: Some(3113),
+        cert_fingerprint: Some("b".repeat(64)),
+        accent_color: "#0A59F7".to_string(),
+        paired_at: now_ms(),
+    };
+    let shared_drop_dir = Arc::new(RwLock::new(dir_a.clone()));
+    let web_drop = Arc::new(WebDropManager::new(|| {}));
+    let (tx, _rx) = mpsc::unbounded_channel::<ReceiverEvent>();
+    let p1 = paired_peer.clone();
+    let p2 = paired_peer.clone();
+    let recv = ReceiverShared::new(
+        cfg.clone(),
+        shared_drop_dir.clone(),
+        id.clone(),
+        web_drop,
+        tx,
+        move |pid| if pid == p1.device_id { Some(p1.clone()) } else { None },
+        move |tok| if tok == p2.shared_secret { Some(p2.clone()) } else { None },
+        || false,
+        || (false, 0),
+    );
+    assert_eq!(recv.partial_dir(), dir_a.join(".vela-partial"));
+
+    let (_http_port, https_port) = start_dual_servers(recv.clone()).await.unwrap();
+
+    // Upload 1 lands in dir_a
+    let r1 = send_http_request(
+        "127.0.0.1",
+        https_port,
+        Method::POST,
+        paths::PEER_UPLOAD,
+        &[
+            ("authorization".to_string(), format!("Bearer {peer_secret}")),
+            (headers::SENDER_ID.to_string(), paired_peer.device_id.clone()),
+            (headers::TRANSFER_ID.to_string(), "dropdir-tx-1".to_string()),
+            (headers::FILE_NAME.to_string(), "first.txt".to_string()),
+        ],
+        Bytes::from_static(b"alpha"),
+        Some(&id.cert_fingerprint),
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r1.status, 200);
+    assert_eq!(fs::read(dir_a.join("first.txt")).unwrap(), b"alpha");
+
+    // Mutate active drop_dir at runtime -> dir_b (NO restart)
+    *shared_drop_dir.write().unwrap() = dir_b.clone();
+    assert_eq!(recv.current_drop_dir(), dir_b);
+    assert_eq!(recv.partial_dir(), dir_b.join(".vela-partial"));
+
+    // Chunked upload 2 stages under dir_b/.vela-partial and lands directly in dir_b
+    let payload = b"bravo-chunk-data";
+    let r2 = send_http_request(
+        "127.0.0.1",
+        https_port,
+        Method::POST,
+        paths::PEER_UPLOAD_CHUNK,
+        &[
+            ("authorization".to_string(), format!("Bearer {peer_secret}")),
+            (headers::SENDER_ID.to_string(), paired_peer.device_id.clone()),
+            (headers::TRANSFER_ID.to_string(), "dropdir-tx-2".to_string()),
+            (headers::FILE_NAME.to_string(), "second.txt".to_string()),
+            (headers::TOTAL_SIZE.to_string(), payload.len().to_string()),
+            (headers::CHUNK_OFFSET.to_string(), "0".to_string()),
+            (headers::CHUNK_LENGTH.to_string(), payload.len().to_string()),
+            (headers::CHUNK_SHA256.to_string(), sha256_hex(payload)),
+        ],
+        Bytes::from_static(payload),
+        Some(&id.cert_fingerprint),
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r2.status, 200);
+    let r2_json: UploadChunkResponse = r2.json().unwrap();
+    assert_eq!(r2_json.completed, Some(true));
+    assert_eq!(fs::read(dir_b.join("second.txt")).unwrap(), payload);
+    assert!(!dir_a.join("second.txt").exists());
+    assert!(dir_b.join(".vela-partial").is_dir());
+
+    // Reset back to dir_a -> immediate
+    *shared_drop_dir.write().unwrap() = dir_a.clone();
+    assert_eq!(recv.current_drop_dir(), dir_a);
+    assert_eq!(recv.partial_dir(), dir_a.join(".vela-partial"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn drag_end_220ms_grace_preserves_delayed_drop_and_closes_when_unclaimed() {
+    use crate::core::{run_drag_end_grace_after, VelaCore, DRAG_END_GRACE_MS};
+
+    let (core, _rx) = VelaCore::initialize();
+    assert_eq!(DRAG_END_GRACE_MS, 220);
+
+    // 1. Simulate active file drag over Portal -> mouse-up fires DragEdgeEvent::End
+    {
+        let mut g = core.state.write().unwrap();
+        g.drag_armed = true;
+        g.overlay_mode = OverlayMode::Portal;
+        g.portal_opened_by_drag = true;
+        g.cached_drag_paths = vec![r"C:\Temp\sample.pdf".to_string()];
+    }
+
+    let end_gen = core.bump_drop_gen();
+    let grace_task = tokio::spawn(run_drag_end_grace_after(
+        core.clone(),
+        end_gen,
+        DRAG_END_GRACE_MS,
+    ));
+
+    // 60ms after VK_LBUTTON release: probe/portal & cached paths MUST still be intact!
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    {
+        let g = core.state.read().unwrap();
+        assert_eq!(g.overlay_mode, OverlayMode::Portal);
+        assert!(g.portal_opened_by_drag);
+        assert_eq!(g.cached_drag_paths, vec![r"C:\Temp\sample.pdf".to_string()]);
+    }
+
+    // Delayed FileDrop arrives at 60ms and bumps drop_gen -> cancels the 220ms premature close
+    core.bump_drop_gen();
+    let prematurely_closed = grace_task.await.unwrap();
+    assert!(
+        !prematurely_closed,
+        "220ms grace window must NOT close portal when FileDrop claims drop within 60ms"
+    );
+    assert_eq!(core.get_cached_drag_paths(), vec![r"C:\Temp\sample.pdf".to_string()]);
+
+    // 2. Now simulate an aborted drag where NO drop arrives within 220ms -> MUST clean up & close!
+    let abort_gen = core.bump_drop_gen();
+    let closed_after_grace =
+        run_drag_end_grace_after(core.clone(), abort_gen, DRAG_END_GRACE_MS).await;
+    assert!(
+        closed_after_grace,
+        "Unclaimed drag must clean up and close after 220ms grace window"
+    );
+    {
+        let g = core.state.read().unwrap();
+        assert_eq!(g.overlay_mode, OverlayMode::Idle);
+        assert!(!g.drag_armed);
+        assert!(!g.portal_opened_by_drag);
+        assert!(g.cached_drag_paths.is_empty());
+    }
+}
+
+#[test]
+fn portal_probe_rect_scales_and_never_shrinks_below_arm_band() {
+    use crate::core::VelaCore;
+    use crate::win32_native::ScreenBounds;
+
+    let mon_1080 = ScreenBounds {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        scale_factor_x100: 100,
+    };
+    let (x, y, w, h) = VelaCore::portal_probe_rect(mon_1080);
+    assert_eq!(y, 0);
+    assert_eq!(h, 240);
+    assert!(w >= 720 && w <= 1920);
+    assert_eq!(x, (1920 - w) / 2);
+
+    let mon_150 = ScreenBounds {
+        x: 0,
+        y: 0,
+        width: 2560,
+        height: 1440,
+        scale_factor_x100: 150,
+    };
+    let (_x2, y2, w2, h2) = VelaCore::portal_probe_rect(mon_150);
+    assert_eq!(y2, 0);
+    assert_eq!(h2, 360);
+    assert!(w2 >= 1080);
 }
