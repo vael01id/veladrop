@@ -8,124 +8,86 @@ interface MainProps {
   screenshotSrc?: string
 }
 
-interface RibbonSpec {
+interface RingSpec {
   id: string
-  top: string
-  left: string
-  width: string
-  height: string
+  size: number
   opacity: number
   layer: 'back' | 'front'
+  borderColor: string
   background: string
-  shadow?: string
+  shadow: string
+  arcClass?: string
+  arcGradient?: string
 }
 
 const EASE_OUT_EXPO = [0.16, 1, 0.3, 1] as const
 
-const RIBBONS: RibbonSpec[] = [
+const RINGS: RingSpec[] = [
   {
-    id: 'r1',
-    top: '-22%',
-    left: '-18%',
-    width: '92%',
-    height: '62px',
-    opacity: 0.55,
-    layer: 'back',
-    background:
-      'linear-gradient(180deg, rgba(255,108,108,0.45) 0%, rgba(168,20,28,0.6) 40%, rgba(10,10,12,0.1) 100%)',
-  },
-  {
-    id: 'r2',
-    top: '-6%',
-    left: '-8%',
-    width: '108%',
-    height: '3px',
+    id: 'ring-1',
+    size: 280,
     opacity: 0.9,
     layer: 'front',
+    borderColor: 'rgba(125, 211, 252, 0.36)',
     background:
-      'linear-gradient(90deg, transparent, rgba(255,130,130,0.9), rgba(255,205,205,0.85), transparent)',
-    shadow: '0 0 20px rgba(255,99,99,0.7)',
+      'radial-gradient(circle, rgba(56, 189, 248, 0.14) 0%, rgba(37, 99, 235, 0.06) 60%, transparent 78%)',
+    shadow:
+      '0 0 42px rgba(56, 189, 248, 0.22), inset 0 0 24px rgba(96, 165, 250, 0.14)',
   },
   {
-    id: 'r3',
-    top: '4%',
-    left: '-24%',
-    width: '122%',
-    height: '88px',
-    opacity: 0.85,
-    layer: 'front',
-    background:
-      'linear-gradient(180deg, rgba(255,96,96,0.92) 0%, rgba(214,34,42,0.82) 22%, rgba(92,10,16,0.6) 68%, rgba(7,7,9,0.05) 100%)',
-    shadow: '0 -2px 24px rgba(255,80,80,0.28)',
-  },
-  {
-    id: 'r4',
-    top: '23%',
-    left: '-12%',
-    width: '115%',
-    height: '2px',
-    opacity: 0.95,
-    layer: 'front',
-    background:
-      'linear-gradient(90deg, transparent, rgba(255,140,140,0.95), rgba(255,220,220,0.9), transparent)',
-    shadow: '0 0 18px rgba(255,99,99,0.75)',
-  },
-  {
-    id: 'r5',
-    top: '31%',
-    left: '-14%',
-    width: '126%',
-    height: '96px',
-    opacity: 0.92,
-    layer: 'front',
-    background:
-      'linear-gradient(180deg, rgba(255,104,104,0.95) 0%, rgba(224,38,48,0.88) 18%, rgba(108,12,20,0.68) 65%, rgba(7,7,9,0.04) 100%)',
-    shadow: '0 -4px 28px rgba(255,85,85,0.34)',
-  },
-  {
-    id: 'r6',
-    top: '53%',
-    left: '-22%',
-    width: '118%',
-    height: '58px',
-    opacity: 0.72,
+    id: 'ring-2',
+    size: 410,
+    opacity: 0.88,
     layer: 'back',
+    borderColor: 'rgba(96, 165, 250, 0.3)',
     background:
-      'linear-gradient(180deg, rgba(255,88,88,0.75) 0%, rgba(155,18,28,0.58) 38%, rgba(7,7,9,0.04) 100%)',
+      'radial-gradient(circle, transparent 58%, rgba(59, 130, 246, 0.08) 100%)',
+    shadow:
+      '0 0 54px rgba(59, 130, 246, 0.18), inset 0 0 30px rgba(59, 130, 246, 0.1)',
+    arcClass: 'animate-ring-spin-slow',
+    arcGradient:
+      'conic-gradient(from 0deg, transparent 0deg, rgba(125, 211, 252, 0.92) 48deg, rgba(59, 130, 246, 0.28) 96deg, transparent 155deg)',
   },
   {
-    id: 'r7',
-    top: '68%',
-    left: '-6%',
-    width: '110%',
-    height: '2.5px',
-    opacity: 0.85,
+    id: 'ring-3',
+    size: 550,
+    opacity: 0.82,
     layer: 'front',
+    borderColor: 'rgba(59, 130, 246, 0.26)',
     background:
-      'linear-gradient(90deg, transparent, rgba(255,118,118,0.92), rgba(255,185,185,0.7), transparent)',
-    shadow: '0 0 16px rgba(255,99,99,0.65)',
+      'radial-gradient(circle, transparent 66%, rgba(37, 99, 235, 0.06) 100%)',
+    shadow:
+      '0 0 60px rgba(37, 99, 235, 0.16), inset 0 0 24px rgba(96, 165, 250, 0.08)',
   },
   {
-    id: 'r8',
-    top: '76%',
-    left: '-16%',
-    width: '112%',
-    height: '72px',
-    opacity: 0.65,
+    id: 'ring-4',
+    size: 700,
+    opacity: 0.74,
     layer: 'back',
-    background:
-      'linear-gradient(180deg, rgba(240,68,74,0.72) 0%, rgba(128,14,22,0.52) 42%, rgba(7,7,9,0.02) 100%)',
+    borderColor: 'rgba(96, 165, 250, 0.2)',
+    background: 'transparent',
+    shadow: '0 0 64px rgba(37, 99, 235, 0.12)',
+    arcClass: 'animate-ring-spin-reverse',
+    arcGradient:
+      'conic-gradient(from 160deg, transparent 0deg, rgba(96, 165, 250, 0.8) 54deg, rgba(56, 189, 248, 0.2) 105deg, transparent 168deg)',
   },
   {
-    id: 'r9',
-    top: '96%',
-    left: '-10%',
-    width: '96%',
-    height: '44px',
-    opacity: 0.48,
+    id: 'ring-5',
+    size: 860,
+    opacity: 0.58,
+    layer: 'front',
+    borderColor: 'rgba(59, 130, 246, 0.15)',
+    background: 'transparent',
+    shadow: '0 0 70px rgba(37, 99, 235, 0.08)',
+  },
+  {
+    id: 'ring-6',
+    size: 1040,
+    opacity: 0.4,
     layer: 'back',
-    background:
-      'linear-gradient(180deg, rgba(220,54,64,0.52) 0%, rgba(92,10,16,0.38) 50%, transparent 100%)',
+    borderColor: 'rgba(56, 189, 248, 0.1)',
+    background: 'transparent',
+    shadow: 'none',
   },
 ]
 
@@ -160,74 +122,80 @@ export function Main({ screenshotSrc }: MainProps) {
   }
 
   return (
-    <section id="main" className="relative overflow-hidden bg-[#070709]">
-      {/* Full-viewport Raycast-style hero */}
+    <section id="main" className="relative overflow-hidden bg-[#06080f]">
+      {/* Full-viewport hero with concentric glowing blue rings */}
       <div
         ref={heroRef}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
         className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden px-6 pt-24 pb-16"
       >
-        {/* Interactive diagonal crimson glass ribbons */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
         >
-          {/* Ambient central crimson bloom */}
+          {/* Ambient central electric blue bloom */}
           <motion.div
-            initial={{ opacity: 0, scale: 0.85 }}
+            initial={{ opacity: 0, scale: 0.8 }}
             animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 1.1, delay: 0.42, ease: EASE_OUT_EXPO }}
-            className="absolute h-[540px] w-[540px] rounded-full bg-[radial-gradient(circle,rgba(239,68,68,0.22)_0%,rgba(153,27,27,0.12)_45%,transparent_72%)] blur-2xl sm:h-[680px] sm:w-[680px]"
+            transition={{ duration: 1.1, delay: 0.4, ease: EASE_OUT_EXPO }}
+            className="absolute h-[520px] w-[520px] rounded-full bg-[radial-gradient(circle,rgba(59,130,246,0.28)_0%,rgba(37,99,235,0.14)_45%,transparent_72%)] blur-2xl sm:h-[680px] sm:w-[680px]"
           />
 
-          {/* 45deg rotated ribbon cluster */}
-          <div className="relative h-[620px] w-[720px] rotate-45 sm:h-[760px] sm:w-[920px]">
-            {RIBBONS.map((ribbon, index) => {
-              const isFront = ribbon.layer === 'front'
-              return (
+          {/* Concentric glowing blue rings */}
+          {RINGS.map((ring, index) => {
+            const isFront = ring.layer === 'front'
+            return (
+              <motion.div
+                key={ring.id}
+                style={{
+                  x: isFront ? frontX : backX,
+                  y: isFront ? frontY : backY,
+                  width: ring.size,
+                  height: ring.size,
+                }}
+                className="absolute flex items-center justify-center"
+              >
                 <motion.div
-                  key={ribbon.id}
-                  style={{
-                    x: isFront ? frontX : backX,
-                    y: isFront ? frontY : backY,
-                    top: ribbon.top,
-                    left: ribbon.left,
-                    width: ribbon.width,
-                    height: ribbon.height,
+                  initial={{ opacity: 0, scale: 0.68 }}
+                  animate={{ opacity: ring.opacity, scale: 1 }}
+                  transition={{
+                    duration: 0.95,
+                    delay: 0.44 + index * 0.075,
+                    ease: EASE_OUT_EXPO,
                   }}
-                  className="absolute"
+                  style={{
+                    borderColor: ring.borderColor,
+                    background: ring.background,
+                    boxShadow: ring.shadow,
+                  }}
+                  className="relative h-full w-full rounded-full border"
                 >
-                  <motion.div
-                    initial={{ opacity: 0, x: -75, scaleX: 0.55 }}
-                    animate={{ opacity: ribbon.opacity, x: 0, scaleX: 1 }}
-                    transition={{
-                      duration: 0.95,
-                      delay: 0.45 + index * 0.055,
-                      ease: EASE_OUT_EXPO,
-                    }}
-                    style={{
-                      background: ribbon.background,
-                      boxShadow: ribbon.shadow,
-                    }}
-                    className="raycast-ribbon h-full w-full origin-left"
-                  />
+                  {ring.arcClass && ring.arcGradient && (
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: 0.9, delay: 0.75 }}
+                      style={{ background: ring.arcGradient }}
+                      className={`hero-ring-arc ${ring.arcClass} pointer-events-none absolute inset-[-1px]`}
+                    />
+                  )}
                 </motion.div>
-              )
-            })}
-          </div>
+              </motion.div>
+            )
+          })}
 
-          {/* Cursor-following specular highlight */}
+          {/* Cursor-following blue specular spotlight */}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.8, delay: 0.85 }}
-            className="raycast-cursor-sheen absolute inset-0"
+            className="hero-cursor-sheen absolute inset-0"
           />
 
-          {/* Deep vignette edges */}
-          <div className="absolute inset-0 bg-[radial-gradient(ellipse_78%_75%_at_50%_48%,transparent_36%,#070709_92%)]" />
-          <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-[#070709] to-transparent" />
+          {/* Deep midnight vignette edges */}
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_78%_75%_at_50%_48%,transparent_36%,#06080f_92%)]" />
+          <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-[#06080f] to-transparent" />
         </div>
 
         {/* Centered Hero Typography & Single Crisp CTA */}
@@ -247,7 +215,7 @@ export function Main({ screenshotSrc }: MainProps) {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.55, delay: 0.2, ease: EASE_OUT_EXPO }}
-            className="mx-auto mt-5 max-w-lg text-base leading-relaxed text-[#b4b4ba] sm:text-[17px]"
+            className="mx-auto mt-5 max-w-lg text-base leading-relaxed text-[#b2bfd4] sm:text-[17px]"
           >
             Transfer dan bagikan file antar perangkat dalam hitungan detik.
             Cepat, aman, dan langsung jalan tanpa ribet.
@@ -263,7 +231,7 @@ export function Main({ screenshotSrc }: MainProps) {
               href="#downloads"
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#ececef] px-5 py-2.5 text-sm font-semibold text-[#0a0a0c] shadow-[0_8px_30px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors hover:bg-white"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#e8edf5] px-5 py-2.5 text-sm font-semibold text-[#06080f] shadow-[0_8px_30px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors hover:bg-white"
             >
               <Download className="h-4 w-4" />
               Download VelaDrop
@@ -274,7 +242,7 @@ export function Main({ screenshotSrc }: MainProps) {
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5, delay: 0.42, ease: EASE_OUT_EXPO }}
-            className="mt-4 font-mono text-[11px] text-[#7a7a82]"
+            className="mt-4 font-mono text-[11px] text-[#76859e]"
           >
             v1.0.0 &nbsp;•&nbsp; Windows, Linux &amp; Android
           </motion.p>

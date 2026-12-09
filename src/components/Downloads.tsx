@@ -133,7 +133,7 @@ export function Downloads() {
           <h2 className="text-2xl font-semibold tracking-[-0.025em] text-white sm:text-3xl">
             Downloads
           </h2>
-          <p className="mt-2.5 text-sm text-[#9c9c9d] sm:text-base">
+          <p className="mt-2.5 text-sm text-[#94a3b8] sm:text-base">
             Pilih platform terlebih dahulu untuk melihat paket unduhan yang
             tersedia.
           </p>
@@ -165,18 +165,18 @@ export function Downloads() {
                         stiffness: 420,
                         damping: 32,
                       }}
-                      className="absolute inset-0 rounded-full border border-white/[0.14] bg-white/[0.1] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                      className="absolute inset-0 rounded-full border border-blue-400/30 bg-blue-500/15 shadow-[0_0_20px_rgba(59,130,246,0.2),inset_0_1px_0_rgba(147,197,253,0.2)]"
                     />
                   )}
                   <span
                     className={`relative z-10 inline-flex items-center gap-2 ${
                       isActive
                         ? 'text-white'
-                        : 'text-[#9c9c9d] hover:text-white'
+                        : 'text-[#94a3b8] hover:text-white'
                     }`}
                   >
                     <Icon
-                      className={`h-4 w-4 ${isActive ? 'text-[#FF6363]' : ''}`}
+                      className={`h-4 w-4 ${isActive ? 'text-blue-400' : ''}`}
                     />
                     {platform.label}
                   </span>
@@ -200,21 +200,21 @@ export function Downloads() {
                 {activePlatform.options.map((option) => (
                   <div
                     key={option.title}
-                    className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-white/[0.14]"
+                    className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-blue-400/25"
                   >
                     <div>
                       <div className="mb-4 flex items-center justify-between gap-2">
-                        <span className="rounded-full border border-white/[0.08] bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-medium text-[#e6e6e6]">
+                        <span className="rounded-full border border-white/[0.08] bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-medium text-[#e8edf5]">
                           {option.format}
                         </span>
-                        <span className="font-mono text-xs text-[#8a8b8e]">
+                        <span className="font-mono text-xs text-[#7d8ba1]">
                           {option.arch} • {option.size}
                         </span>
                       </div>
                       <h4 className="text-base font-semibold text-white">
                         {option.title}
                       </h4>
-                      <p className="mt-1.5 text-sm leading-relaxed text-[#9c9c9d]">
+                      <p className="mt-1.5 text-sm leading-relaxed text-[#94a3b8]">
                         {option.description}
                       </p>
                     </div>
@@ -223,7 +223,7 @@ export function Downloads() {
                       type="button"
                       whileHover={{ scale: 1.02 }}
                       whileTap={{ scale: 0.98 }}
-                      className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#e6e6e6] px-4 py-2.5 text-sm font-semibold text-[#07080a] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] transition-colors hover:bg-white cursor-pointer"
+                      className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#e8edf5] px-4 py-2.5 text-sm font-semibold text-[#06080f] shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors hover:bg-white cursor-pointer"
                     >
                       <Download className="h-4 w-4" />
                       Download {option.title}

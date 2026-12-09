@@ -5,7 +5,7 @@ import { Main } from './components/Main'
 
 function App() {
   return (
-    <div className="min-h-screen bg-[#070709] text-[#e6e6e6] selection:bg-[#FF6363]/30 selection:text-white">
+    <div className="min-h-screen bg-[#06080f] text-[#e8edf5] selection:bg-blue-500/30 selection:text-white">
       <Header />
       <main>
         <Main />

@@ -5,8 +5,8 @@ html {
 }
 
 body {
-  background-color: #070709;
-  color: #e6e6e6;
+  background-color: #06080f;
+  color: #e8edf5;
   font-family:
     'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
@@ -14,47 +14,60 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-.raycast-ribbon {
+.hero-ring-arc {
   border-radius: 9999px;
-  mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    black 18%,
-    black 82%,
-    transparent 100%
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2px),
+    black calc(100% - 1px)
   );
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    black 18%,
-    black 82%,
-    transparent 100%
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2px),
+    black calc(100% - 1px)
   );
 }
 
-.raycast-cursor-sheen {
+.hero-cursor-sheen {
   background: radial-gradient(
     460px circle at var(--mx, 50%) var(--my, 50%),
-    rgba(255, 115, 115, 0.32),
-    rgba(220, 38, 38, 0.12) 45%,
+    rgba(96, 165, 250, 0.3),
+    rgba(37, 99, 235, 0.12) 45%,
     transparent 72%
   );
   mix-blend-mode: screen;
 }
 
+@keyframes ring-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-ring-spin-slow {
+  animation: ring-spin 28s linear infinite;
+}
+
+.animate-ring-spin-reverse {
+  animation: ring-spin 42s linear infinite reverse;
+}
+
 .showcase-wallpaper {
-  background-color: #050507;
+  background-color: #05070d;
   background-image:
     radial-gradient(
       ellipse 52% 45% at 50% 78%,
-      rgba(220, 38, 38, 0.34) 0%,
-      rgba(153, 27, 27, 0.16) 46%,
+      rgba(37, 99, 235, 0.34) 0%,
+      rgba(56, 189, 248, 0.14) 46%,
       transparent 75%
     ),
     repeating-linear-gradient(
       128deg,
-      rgba(255, 99, 99, 0.11) 0px,
-      rgba(185, 28, 28, 0.05) 32px,
+      rgba(59, 130, 246, 0.11) 0px,
+      rgba(37, 99, 235, 0.05) 32px,
       rgba(0, 0, 0, 0.55) 68px,
       transparent 110px
     );

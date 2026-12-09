@@ -46,7 +46,7 @@ export function Information() {
           <h2 className="text-2xl font-semibold tracking-[-0.025em] text-white sm:text-3xl">
             Information
           </h2>
-          <p className="mt-2.5 text-sm text-[#9c9c9d] sm:text-base">
+          <p className="mt-2.5 text-sm text-[#94a3b8] sm:text-base">
             Ringkasan keunggulan dan cara kerja VelaDrop.
           </p>
         </motion.div>
@@ -65,15 +65,15 @@ export function Information() {
                   delay: index * 0.08,
                   ease: [0.16, 1, 0.3, 1],
                 }}
-                className="rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-white/[0.14] hover:bg-white/[0.04]"
+                className="rounded-2xl border border-white/[0.08] bg-white/[0.025] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-blue-400/25 hover:bg-white/[0.04]"
               >
-                <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-lg border border-[#FF6363]/20 bg-[#FF6363]/10 text-[#FF6363]">
+                <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-lg border border-blue-400/20 bg-blue-500/10 text-blue-400">
                   <Icon className="h-5 w-5" />
                 </div>
                 <h3 className="text-base font-semibold text-white">
                   {item.title}
                 </h3>
-                <p className="mt-2 text-sm leading-relaxed text-[#9c9c9d]">
+                <p className="mt-2 text-sm leading-relaxed text-[#94a3b8]">
                   {item.description}
                 </p>
               </motion.div>
