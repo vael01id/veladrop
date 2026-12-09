@@ -13,7 +13,7 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -31,6 +31,7 @@ pub struct LinuxUiBridge {
     ui_tx: Mutex<Option<mpsc::UnboundedSender<DaemonToUi>>>,
     child: Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>,
     tray_handle: Mutex<Option<ksni::Handle<VelaDaemonTray>>>,
+    rt: OnceLock<tokio::runtime::Handle>,
     pub quit_notify: Arc<Notify>,
 }
 
@@ -48,8 +49,29 @@ impl LinuxUiBridge {
             ui_tx: Mutex::new(None),
             child: Arc::new(tokio::sync::Mutex::new(None)),
             tray_handle: Mutex::new(None),
+            rt: OnceLock::new(),
             quit_notify: Arc::new(Notify::new()),
         })
+    }
+
+    pub fn set_runtime(&self, handle: tokio::runtime::Handle) {
+        let _ = self.rt.set(handle);
+    }
+
+    fn spawn_task<F>(&self, fut: F) -> bool
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        if let Some(h) = self.rt.get() {
+            h.spawn(fut);
+            true
+        } else if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn(fut);
+            true
+        } else {
+            eprintln!("[Vela] Dropping UI bridge task: no Tokio runtime handle registered");
+            false
+        }
     }
 
     pub fn is_popover_open(&self) -> bool {
@@ -120,7 +142,7 @@ impl LinuxUiBridge {
         }
 
         let bridge = self.clone();
-        tokio::spawn(async move {
+        if !self.spawn_task(async move {
             let mut guard = bridge.child.lock().await;
             if let Some(ch) = guard.as_mut() {
                 if let Ok(None) = ch.try_wait() {
@@ -174,7 +196,9 @@ impl LinuxUiBridge {
                     bridge.ui_spawning.store(false, Ordering::SeqCst);
                 }
             }
-        });
+        }) {
+            self.ui_spawning.store(false, Ordering::SeqCst);
+        }
     }
 
     fn send_if_connected(&self, msg: DaemonToUi) {
@@ -296,6 +320,7 @@ impl LinuxUiBridge {
 
     pub fn spawn_tray(self: &Arc<Self>, core: Arc<VelaCore>) {
         let rt = tokio::runtime::Handle::current();
+        let _ = self.rt.set(rt.clone());
         let tray = VelaDaemonTray {
             core,
             bridge: self.clone(),
@@ -309,8 +334,11 @@ impl LinuxUiBridge {
     }
 
     pub fn start_ipc_server(self: &Arc<Self>, core: Arc<VelaCore>) {
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            let _ = self.rt.set(h);
+        }
         let bridge = self.clone();
-        tokio::spawn(async move {
+        let _ = self.spawn_task(async move {
             let sock = ipc_socket_path();
             if let Some(parent) = sock.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -1316,14 +1344,40 @@ impl Tray for VelaDaemonTray {
             StandardItem {
                 label: "Quit Vela".to_string(),
                 activate: Box::new(|this: &mut Self| {
-                    let b = this.bridge.clone();
-                    this.rt.spawn(async move {
-                        b.quit_notify.notify_waiters();
-                    });
+                    this.bridge.quit_notify.notify_waiters();
                 }),
                 ..Default::default()
             }
             .into(),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_ui_spawned_safe_from_non_tokio_os_thread() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build current-thread runtime");
+        let bridge = LinuxUiBridge::new();
+        bridge.set_runtime(rt.handle().clone());
+
+        std::env::set_var("VELADROP_UI_BIN", "/bin/true");
+        let bridge_thread = bridge.clone();
+        let handle = std::thread::spawn(move || {
+            bridge_thread.request_show_popover();
+        });
+        handle
+            .join()
+            .expect("calling request_show_popover from plain OS thread must not panic");
+
+        rt.block_on(async {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        });
+        std::env::remove_var("VELADROP_UI_BIN");
     }
 }

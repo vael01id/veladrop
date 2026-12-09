@@ -442,7 +442,9 @@ impl VelaCore {
         event_rx: mpsc::UnboundedReceiver<ReceiverEvent>,
         start_background: bool,
     ) {
-        let _ = DAEMON_RT.set(tokio::runtime::Handle::current());
+        let rt = tokio::runtime::Handle::current();
+        let _ = DAEMON_RT.set(rt.clone());
+        self.ui_bridge.set_runtime(rt);
         self.recompute_devices();
         self.ui_bridge.spawn_tray(self.clone());
         self.ui_bridge.start_ipc_server(self.clone());
