@@ -308,6 +308,8 @@ data class QuickBeamItem(
     val mime: String = "application/octet-stream",
     val sizeBytes: Long = 0L,
     val bucketName: String = "",
+    val mediaId: Long = 0L,
+    val dateAddedSec: Long = 0L,
     val dateModifiedSec: Long = 0L,
     val durationMs: Long = 0L,
 )
@@ -1118,17 +1120,22 @@ class VelaRepository(
             }
 
             runCatching {
+                val nowSec = System.currentTimeMillis() / 1000L
                 val projection = arrayOf(
                     MediaStore.Images.Media._ID,
                     MediaStore.Images.Media.DISPLAY_NAME,
                     MediaStore.Images.Media.SIZE,
                     MediaStore.Images.Media.MIME_TYPE,
+                    MediaStore.Images.Media.DATE_ADDED,
+                    MediaStore.Images.Media.RELATIVE_PATH,
                 )
-                val sort = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+                val selection = "${MediaStore.MediaColumns.IS_TRASHED} = 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.SIZE} > 0"
+                val sort = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
+                val imgItems = mutableListOf<QuickBeamItem>()
                 context.contentResolver.query(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     projection,
-                    null,
+                    selection,
                     null,
                     sort,
                 )?.use { cursor ->
@@ -1136,14 +1143,21 @@ class VelaRepository(
                     val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
                     val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
                     val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
-                    var count = 0
-                    while (cursor.moveToNext() && count < 12) {
+                    val addedCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                    val relCol = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                    while (cursor.moveToNext() && imgItems.size < 12) {
                         val id = cursor.getLong(idCol)
                         val name = cursor.getString(nameCol) ?: "IMG_$id.jpg"
                         val size = cursor.getLong(sizeCol)
+                        val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
+                        if (!isVisibleQuickBeamMedia(name, relPath, size, isTrashed = 0, isPending = 0)) continue
                         val mime = cursor.getString(mimeCol) ?: "image/jpeg"
+                        val addedSec = normalizeMediaTimestampSec(
+                            raw = if (addedCol >= 0) cursor.getLong(addedCol) else 0L,
+                            nowSec = nowSec,
+                        )
                         val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
-                        result += QuickBeamItem(
+                        imgItems += QuickBeamItem(
                             id = "img_$id",
                             label = name,
                             subtitle = NetworkUtils.formatBytes(size),
@@ -1151,10 +1165,12 @@ class VelaRepository(
                             uri = uri,
                             mime = mime,
                             sizeBytes = size,
+                            mediaId = id,
+                            dateAddedSec = addedSec,
                         )
-                        count++
                     }
                 }
+                result += sortQuickBeamMedia(imgItems)
             }
 
             runCatching {
@@ -1219,6 +1235,7 @@ class VelaRepository(
         }
 
     suspend fun loadMediaAlbums(): List<MediaAlbumBucket> = withContext(Dispatchers.IO) {
+        val nowSec = System.currentTimeMillis() / 1000L
         val rawEntries = ArrayList<Pair<String, Long>>(128)
         val uris = listOf(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -1226,26 +1243,40 @@ class VelaRepository(
         )
         val projection = arrayOf(
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
-            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.SIZE,
         )
+        val baseSelection = "${MediaStore.MediaColumns.IS_TRASHED} = 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0 AND ${MediaStore.MediaColumns.SIZE} > 0"
+        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC"
         for (uri in uris) {
             runCatching {
                 context.contentResolver.query(
                     uri,
                     projection,
+                    baseSelection,
                     null,
-                    null,
-                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
+                    sortOrder,
                 )?.use { cursor ->
                     val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-                    val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                     if (bucketCol < 0) return@use
                     while (cursor.moveToNext()) {
                         val b = cursor.getString(bucketCol)?.trim().orEmpty()
-                        if (b.isNotEmpty()) {
-                            val mod = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
-                            rawEntries += b to mod
-                        }
+                        if (b.isEmpty() || b.startsWith(".")) continue
+                        val name = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else ""
+                        val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
+                        val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 1L
+                        if (!isVisibleQuickBeamMedia(name, relPath, size, isTrashed = 0, isPending = 0)) continue
+                        val addedSec = normalizeMediaTimestampSec(
+                            raw = if (dateCol >= 0) cursor.getLong(dateCol) else 0L,
+                            nowSec = nowSec,
+                        )
+                        rawEntries += b to addedSec
                     }
                 }
             }
@@ -1254,7 +1285,7 @@ class VelaRepository(
     }
 
     suspend fun loadQuickGalleryPage(
-        clipboardText: String?,
+        clipboardText: String? = null,
         filterKind: MediaFilterKind,
         bucketName: String? = null,
         offset: Int = 0,
@@ -1269,23 +1300,27 @@ class VelaRepository(
 
         when (filterKind) {
             MediaFilterKind.PHOTOS -> {
-                val rows = queryMediaStoreSlice(
-                    uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    isVideo = false,
-                    bucketName = null,
-                    offset = safeOffset,
-                    limit = safePage + 1,
+                val rows = sortQuickBeamMedia(
+                    queryMediaStoreSlice(
+                        uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        isVideo = false,
+                        bucketName = null,
+                        offset = safeOffset,
+                        limit = safePage + 1,
+                    ),
                 )
                 hasMore = rows.size > safePage
                 pageMedia = if (hasMore) rows.take(safePage) else rows
             }
             MediaFilterKind.VIDEOS -> {
-                val rows = queryMediaStoreSlice(
-                    uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                    isVideo = true,
-                    bucketName = null,
-                    offset = safeOffset,
-                    limit = safePage + 1,
+                val rows = sortQuickBeamMedia(
+                    queryMediaStoreSlice(
+                        uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                        isVideo = true,
+                        bucketName = null,
+                        offset = safeOffset,
+                        limit = safePage + 1,
+                    ),
                 )
                 hasMore = rows.size > safePage
                 pageMedia = if (hasMore) rows.take(safePage) else rows
@@ -1308,31 +1343,16 @@ class VelaRepository(
                     offset = 0,
                     limit = fetchLimit,
                 )
-                val merged = (imgs + vids).sortedWith(
-                    compareByDescending<QuickBeamItem> { it.dateModifiedSec }
-                        .thenByDescending { it.id },
-                )
+                val merged = sortQuickBeamMedia(imgs + vids)
                 val (slice, _, more) = paginateSlice(merged, safeOffset, safePage)
                 pageMedia = slice
                 hasMore = more
             }
         }
 
-        val items = ArrayList<QuickBeamItem>(pageMedia.size + 1)
-        if (safeOffset == 0 && filterKind == MediaFilterKind.ALL && !clipboardText.isNullOrBlank()) {
-            items += QuickBeamItem(
-                id = "clip_${clipboardText.hashCode()}",
-                label = "Clipboard",
-                subtitle = clipboardText.trim().replace('\n', ' ').take(44),
-                kind = "clipboard",
-                text = clipboardText,
-                mime = "text/plain",
-                sizeBytes = clipboardText.toByteArray().size.toLong(),
-            )
-        }
-        items += pageMedia
+        // Media gallery pages are strictly pure media (Clipboard renders as its own sleek 1-line strip above the grid)
         QuickGalleryPage(
-            items = items,
+            items = pageMedia,
             nextOffset = safeOffset + pageMedia.size,
             hasMore = hasMore,
         )
@@ -1345,6 +1365,7 @@ class VelaRepository(
         offset: Int,
         limit: Int,
     ): List<QuickBeamItem> {
+        val nowSec = System.currentTimeMillis() / 1000L
         val out = ArrayList<QuickBeamItem>(limit.coerceAtMost(128))
         val projection = if (isVideo) {
             arrayOf(
@@ -1353,7 +1374,9 @@ class VelaRepository(
                 MediaStore.Video.Media.SIZE,
                 MediaStore.Video.Media.MIME_TYPE,
                 MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+                MediaStore.Video.Media.DATE_ADDED,
                 MediaStore.Video.Media.DATE_MODIFIED,
+                MediaStore.Video.Media.RELATIVE_PATH,
                 MediaStore.Video.Media.DURATION,
             )
         } else {
@@ -1363,52 +1386,95 @@ class VelaRepository(
                 MediaStore.Images.Media.SIZE,
                 MediaStore.Images.Media.MIME_TYPE,
                 MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+                MediaStore.Images.Media.DATE_ADDED,
                 MediaStore.Images.Media.DATE_MODIFIED,
+                MediaStore.Images.Media.RELATIVE_PATH,
             )
         }
-        val queryArgs = Bundle().apply {
-            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns._ID))
+        val baseClauses = mutableListOf(
+            "${MediaStore.MediaColumns.IS_TRASHED} = 0",
+            "${MediaStore.MediaColumns.IS_PENDING} = 0",
+            "${MediaStore.MediaColumns.SIZE} > 0",
+            "${MediaStore.MediaColumns.DISPLAY_NAME} NOT LIKE '.%'",
+            "(${MediaStore.MediaColumns.RELATIVE_PATH} IS NULL OR (${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '%.thumbnails%' AND ${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '%/.%' AND ${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE '.%'))",
+        )
+        val args = mutableListOf<String>()
+        if (!bucketName.isNullOrBlank()) {
+            baseClauses += "${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME} = ?"
+            args += bucketName
+        }
+
+        fun buildArgs(clauses: List<String>): Bundle = Bundle().apply {
+            putStringArray(
+                ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                arrayOf(MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns._ID),
+            )
             putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
             putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
             putInt(ContentResolver.QUERY_ARG_OFFSET, offset)
-            if (!bucketName.isNullOrBlank()) {
-                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME} = ?")
-                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(bucketName))
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, clauses.joinToString(" AND "))
+            if (args.isNotEmpty()) {
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args.toTypedArray())
             }
         }
-        runCatching {
-            context.contentResolver.query(uri, projection, queryArgs, null)?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
-                val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-                val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                val durCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
-                while (cursor.moveToNext() && out.size < limit) {
-                    val id = cursor.getLong(idCol)
-                    val defaultName = if (isVideo) "VID_$id.mp4" else "IMG_$id.jpg"
-                    val name = (if (nameCol >= 0) cursor.getString(nameCol) else null)?.takeIf { it.isNotBlank() } ?: defaultName
-                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
-                    val defaultMime = if (isVideo) "video/mp4" else "image/jpeg"
-                    val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)?.takeIf { it.isNotBlank() } ?: defaultMime
-                    val bucket = if (bucketCol >= 0) cursor.getString(bucketCol)?.trim().orEmpty() else ""
-                    val dateMod = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
-                    val durMs = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
-                    val itemUri = Uri.withAppendedPath(uri, id.toString())
-                    out += QuickBeamItem(
-                        id = if (isVideo) "vid_$id" else "img_$id",
-                        label = name,
-                        subtitle = NetworkUtils.formatBytes(size),
-                        kind = if (isVideo) "video" else "image",
-                        uri = itemUri,
-                        mime = mime,
-                        sizeBytes = size,
-                        bucketName = bucket,
-                        dateModifiedSec = dateMod,
-                        durationMs = durMs,
-                    )
-                }
+
+        val cursorResult = runCatching {
+            context.contentResolver.query(uri, projection, buildArgs(baseClauses), null)
+        }.getOrElse {
+            // Safe fallback if a device ROM rejects RELATIVE_PATH LIKE clauses
+            val minimalClauses = mutableListOf(
+                "${MediaStore.MediaColumns.IS_TRASHED} = 0",
+                "${MediaStore.MediaColumns.IS_PENDING} = 0",
+                "${MediaStore.MediaColumns.SIZE} > 0",
+            )
+            if (!bucketName.isNullOrBlank()) {
+                minimalClauses += "${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME} = ?"
+            }
+            runCatching {
+                context.contentResolver.query(uri, projection, buildArgs(minimalClauses), null)
+            }.getOrNull()
+        }
+
+        cursorResult?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+            val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+            val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            val addedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+            val modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+            val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            val durCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
+            while (cursor.moveToNext() && out.size < limit) {
+                val id = cursor.getLong(idCol)
+                val defaultName = if (isVideo) "VID_$id.mp4" else "IMG_$id.jpg"
+                val name = (if (nameCol >= 0) cursor.getString(nameCol) else null)?.takeIf { it.isNotBlank() } ?: defaultName
+                val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
+                if (!isVisibleQuickBeamMedia(name, relPath, size, isTrashed = 0, isPending = 0)) continue
+                val defaultMime = if (isVideo) "video/mp4" else "image/jpeg"
+                val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)?.takeIf { it.isNotBlank() } ?: defaultMime
+                val bucket = if (bucketCol >= 0) cursor.getString(bucketCol)?.trim().orEmpty() else ""
+                val rawAdded = if (addedCol >= 0) cursor.getLong(addedCol) else 0L
+                val rawMod = if (modCol >= 0) cursor.getLong(modCol) else 0L
+                val dateAdded = normalizeMediaTimestampSec(rawAdded, nowSec)
+                val dateMod = normalizeMediaTimestampSec(rawMod, nowSec)
+                val durMs = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
+                val itemUri = Uri.withAppendedPath(uri, id.toString())
+                out += QuickBeamItem(
+                    id = if (isVideo) "vid_$id" else "img_$id",
+                    label = name,
+                    subtitle = NetworkUtils.formatBytes(size),
+                    kind = if (isVideo) "video" else "image",
+                    uri = itemUri,
+                    mime = mime,
+                    sizeBytes = size,
+                    bucketName = bucket,
+                    mediaId = id,
+                    dateAddedSec = dateAdded,
+                    dateModifiedSec = dateMod,
+                    durationMs = durMs,
+                )
             }
         }
         return out
@@ -1423,6 +1489,65 @@ class VelaRepository(
 
     companion object {
         const val GALLERY_PAGE_SIZE = 60
+        private const val MILLIS_THRESHOLD = 10_000_000_000L
+        private const val FUTURE_SKEW_GRACE_SEC = 300L
+
+        /**
+         * Normalizes raw MediaStore timestamp to POSIX seconds.
+         * - Converts 13-digit millisecond values (> 10_000_000_000) to seconds.
+         * - Demotes corrupt future timestamps (> nowSec + 300) or negatives to 0L so they
+         *   NEVER jump ahead of genuine brand-new screenshots/photos.
+         */
+        fun normalizeMediaTimestampSec(raw: Long, nowSec: Long = System.currentTimeMillis() / 1000L): Long {
+            if (raw <= 0L) return 0L
+            val sec = if (raw > MILLIS_THRESHOLD) raw / 1000L else raw
+            return if (sec > nowSec + FUTURE_SKEW_GRACE_SEC) 0L else sec
+        }
+
+        /**
+         * Excludes trashed, pending, zero-byte, hidden dotfile, and .thumbnails entries.
+         */
+        fun isVisibleQuickBeamMedia(
+            displayName: String?,
+            relativePath: String?,
+            sizeBytes: Long,
+            isTrashed: Int = 0,
+            isPending: Int = 0,
+        ): Boolean {
+            if (isTrashed != 0 || isPending != 0 || sizeBytes <= 0L) return false
+            val name = displayName?.trim().orEmpty()
+            if (name.startsWith(".")) return false
+            val rel = relativePath?.trim()?.replace('\\', '/').orEmpty()
+            if (rel.isNotEmpty()) {
+                val lower = rel.lowercase(java.util.Locale.US)
+                if (lower.contains(".thumbnails") || lower.startsWith(".") || lower.contains("/.")) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        /**
+         * Canonical newest-first media sort: DATE_ADDED DESC, numeric MediaStore _ID DESC.
+         * Never tie-breaks by string id ("vid_" vs "img_").
+         */
+        fun sortQuickBeamMedia(items: List<QuickBeamItem>): List<QuickBeamItem> =
+            items.sortedWith(
+                compareByDescending<QuickBeamItem> { it.dateAddedSec }
+                    .thenByDescending { it.mediaId },
+            )
+
+        /**
+         * Online target devices ALWAYS sort before offline devices; activeTargetId wins ties among online peers.
+         */
+        fun sortQuickTargetDevices(
+            devices: List<DeviceRecord>,
+            activeTargetId: String? = null,
+        ): List<DeviceRecord> = devices.sortedWith(
+            compareByDescending<DeviceRecord> { it.online }
+                .thenByDescending { activeTargetId != null && it.deviceId == activeTargetId }
+                .thenBy { it.name.lowercase(java.util.Locale.US) },
+        )
 
         fun aggregateAndSortAlbums(entries: List<Pair<String, Long>>): List<MediaAlbumBucket> {
             if (entries.isEmpty()) return emptyList()

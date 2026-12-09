@@ -501,9 +501,9 @@ class TopEdgeOverlayController(
                                 val halfCardPx = 42f * density
                                 val rimBrush = Brush.verticalGradient(
                                     listOf(
-                                        androidx.compose.ui.graphics.Color(0xFFF2FAFF)
+                                        androidx.compose.ui.graphics.Color(0xFFF5F7FA)
                                             .copy(alpha = (0.75f + 0.25f * pose.rimGlowAlpha).coerceIn(0f, 1f)),
-                                        androidx.compose.ui.graphics.Color(0xFF7DD3FC)
+                                        androidx.compose.ui.graphics.Color(0xFFCBD5E1)
                                             .copy(alpha = (0.45f + 0.55f * pose.rimGlowAlpha).coerceIn(0f, 1f)),
                                     ),
                                 )
@@ -571,9 +571,9 @@ class TopEdgeOverlayController(
                                                         .background(
                                                             Brush.verticalGradient(
                                                                 listOf(
-                                                                    androidx.compose.ui.graphics.Color(0xFFF2FAFF)
+                                                                    androidx.compose.ui.graphics.Color(0xFFF5F7FA)
                                                                         .copy(alpha = pose.glowAlpha),
-                                                                    androidx.compose.ui.graphics.Color(0xFF7DD3FC)
+                                                                    androidx.compose.ui.graphics.Color(0xFFCBD5E1)
                                                                         .copy(alpha = pose.glowAlpha * 0.65f),
                                                                 ),
                                                             ),

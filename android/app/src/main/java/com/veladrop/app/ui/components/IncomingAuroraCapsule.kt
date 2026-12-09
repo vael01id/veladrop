@@ -608,8 +608,8 @@ fun IncomingAuroraCapsule(
                                 .background(
                                     Brush.verticalGradient(
                                         listOf(
-                                            Color(0xFFF2FAFF).copy(alpha = cardGlowAlpha),
-                                            Color(0xFF7DD3FC).copy(alpha = cardGlowAlpha * 0.45f),
+                                            Color(0xFFF5F7FA).copy(alpha = cardGlowAlpha),
+                                            Color(0xFFCBD5E1).copy(alpha = cardGlowAlpha * 0.45f),
                                             Color.Transparent,
                                         ),
                                     ),
@@ -2275,8 +2275,8 @@ fun CelestialPerimeterPill(
                                 val haloR = 4.5.dp.toPx()
                                 drawCircle(
                                     brush = Brush.radialGradient(
-                                        0f to Color(0xFFF2FAFF),
-                                        0.45f to Color(0x887DD3FC),
+                                        0f to Color(0xFFF5F7FA),
+                                        0.45f to Color(0x55CBD5E1),
                                         1f to Color.Transparent,
                                         center = tip,
                                         radius = haloR,

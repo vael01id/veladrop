@@ -476,8 +476,8 @@ fun QuickDragBeamHost(
                 ) {
                     val rimBrush = Brush.verticalGradient(
                         listOf(
-                            Color(0xFFF2FAFF).copy(alpha = (0.75f + 0.25f * pose.rimGlowAlpha).coerceIn(0f, 1f)),
-                            Color(0xFF7DD3FC).copy(alpha = (0.45f + 0.55f * pose.rimGlowAlpha).coerceIn(0f, 1f)),
+                            Color(0xFFF5F7FA).copy(alpha = (0.75f + 0.25f * pose.rimGlowAlpha).coerceIn(0f, 1f)),
+                            Color(0xFFCBD5E1).copy(alpha = (0.45f + 0.55f * pose.rimGlowAlpha).coerceIn(0f, 1f)),
                         ),
                     )
                     Box(
@@ -533,8 +533,8 @@ fun QuickDragBeamHost(
                                     .background(
                                         Brush.verticalGradient(
                                             listOf(
-                                                Color(0xFFF2FAFF).copy(alpha = pose.glowAlpha),
-                                                Color(0xFF7DD3FC).copy(alpha = pose.glowAlpha * 0.65f),
+                                                Color(0xFFF5F7FA).copy(alpha = pose.glowAlpha),
+                                                Color(0xFFCBD5E1).copy(alpha = pose.glowAlpha * 0.65f),
                                             ),
                                         ),
                                     ),
@@ -719,9 +719,7 @@ fun QuickDragGalleryTile(
     devices: List<DeviceRecord>,
     portalState: DragPortalState,
     haptics: VelaHaptics,
-    multiSelectActive: Boolean,
     selectionIndex: Int, // 1-based when selected, 0 when unselected
-    isSingleFocused: Boolean,
     stackCountForDrag: Int,
     stackThumbsProvider: () -> List<Bitmap>,
     onTap: () -> Unit,
@@ -731,25 +729,26 @@ fun QuickDragGalleryTile(
     val thumb = rememberMediaThumbnail(item.uri, item.kind)
     var tileRootOrigin by remember { mutableStateOf(Offset.Zero) }
     val selected = selectionIndex > 0
-    val tileShape = RoundedCornerShape(16.dp)
-    val rimColor = when {
-        selected -> Color(0xCCBAE6FD)
-        isSingleFocused -> Color(0x66BAE6FD)
-        else -> Color(0x20E2F0FF)
-    }
+    val tileShape = RoundedCornerShape(10.dp)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
             .graphicsLayer {
-                val sc = if (selected) 0.96f else 1f
+                val sc = if (selected) 0.94f else 1f
                 scaleX = sc
                 scaleY = sc
             }
             .clip(tileShape)
-            .background(Color(0xFF0A101D))
-            .border(if (selected) 1.5.dp else 0.75.dp, rimColor, tileShape)
+            .background(Color(0xFF1A1E28))
+            .then(
+                if (selected) {
+                    Modifier.border(1.8.dp, Color(0xFFF5F7FA), tileShape)
+                } else {
+                    Modifier.border(0.5.dp, Color(0x12FFFFFF), tileShape)
+                },
+            )
             .onGloballyPositioned { coords ->
                 tileRootOrigin = coords.positionInRoot()
             }
@@ -814,126 +813,70 @@ fun QuickDragGalleryTile(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0x2805070D)),
+                        .background(Color(0x2E0B0D12)),
                 )
-            }
-        } else if (item.kind == "clipboard") {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color(0xFF131D31), Color(0xFF090E18))))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentPaste,
-                    contentDescription = "Clipboard",
-                    tint = CelestialPalette.IceCyanLight,
-                    modifier = Modifier.size(18.dp),
-                )
-                Column {
-                    Text(
-                        text = "Clipboard",
-                        color = palette.textPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = item.subtitle,
-                        color = palette.textSecondary,
-                        fontSize = 9.5.sp,
-                        lineHeight = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         } else {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(8.dp),
-            ) {
-                Icon(
-                    imageVector = when (item.kind) {
-                        "video" -> Icons.Rounded.Videocam
-                        "image" -> Icons.Rounded.Image
-                        else -> Icons.Rounded.Description
-                    },
-                    contentDescription = item.label,
-                    tint = CelestialPalette.IceCyanLight,
-                    modifier = Modifier.size(24.dp),
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = item.label,
-                    color = palette.textSecondary,
-                    fontSize = 9.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Icon(
+                imageVector = when (item.kind) {
+                    "video" -> Icons.Rounded.Videocam
+                    "image" -> Icons.Rounded.Image
+                    else -> Icons.Rounded.Description
+                },
+                contentDescription = item.label,
+                tint = palette.textSecondary,
+                modifier = Modifier.size(20.dp),
+            )
         }
 
-        // Video duration micro-pill
+        // Compact video duration pill for 4-column grid
         if (item.kind == "video") {
             val totalSec = (item.durationMs / 1000L).coerceAtLeast(0L)
             val durLabel = "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(Color(0xB8070B14))
-                    .border(0.6.dp, Color(0x2CE2F0FF), RoundedCornerShape(99.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xC20B0D12))
+                    .padding(horizontal = 4.5.dp, vertical = 1.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = null,
-                    tint = CelestialPalette.Starlight,
-                    modifier = Modifier.size(11.dp),
+                    tint = Color(0xFFF5F7FA),
+                    modifier = Modifier.size(10.dp),
                 )
                 Text(
                     text = durLabel,
-                    color = CelestialPalette.Starlight,
-                    fontSize = 9.5.sp,
+                    color = Color(0xFFF5F7FA),
+                    fontSize = 9.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
         }
 
-        // Multi-select numbered Lunar Pearl badge (or subtle ring when select mode active)
+        // Crisp numbered Lunar Pearl badge on tap-selected tiles
         if (selected) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(22.dp)
+                    .padding(4.dp)
+                    .size(20.dp)
                     .shadow(4.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(CelestialPalette.PearlPillBg),
+                    .background(Color(0xFFF5F7FA)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "$selectionIndex",
-                    color = CelestialPalette.PearlPillInk,
-                    fontSize = 11.sp,
+                    color = Color(0xFF14171E),
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
-        } else if (multiSelectActive) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x70070B14))
-                    .border(1.2.dp, Color(0x90E2F0FF), CircleShape),
-            )
         }
     }
 }

@@ -63,11 +63,11 @@ private val CelestialObsidianPalette = HmosPalette(
     textPrimary = Color(0xFFF5F7FA),
     textSecondary = Color(0xFF8B95A5),
     textMuted = Color(0xFF555E70),
-    accent = Color(0xFFC7D0DF),
-    accentSoft = Color(0xFFE2E8F0),
-    onlineDot = Color(0xFF34D399),
+    accent = Color(0xFFD6DDE8),
+    accentSoft = Color(0xFFF5F7FA),
+    onlineDot = Color(0xFFF5F7FA),
     queueText = Color(0xFF8B95A5),
-    error = Color(0xFFF87171),
+    error = Color(0xFFE57373),
     overlayScrim = Color(0xBA0B0D12),
 )
 

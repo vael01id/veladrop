@@ -4,6 +4,7 @@ import com.veladrop.app.data.AbortedTransferGuard
 import com.veladrop.app.data.AutoMinimizeGate
 import com.veladrop.app.data.CacheHygiene
 import com.veladrop.app.data.GuestTokenStore
+import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.net.BeamTransferEngine
@@ -1925,5 +1926,98 @@ class ProtocolAndUtilsTest {
         assertEquals(listOf("img_10", "img_35"), sel)
         sel = VelaRepository.toggleMultiSelectOrder(sel, "img_99")
         assertEquals(listOf("img_10", "img_35", "img_99"), sel)
+    }
+
+    @Test
+    fun quickBeamMediaTimestampNormalizationSortingVisibilityAndOnlineTargetOrdering() {
+        val nowSec = 1_765_200_000L // Dec 2025 realistic epoch
+
+        // 1. 13-digit ms -> sec normalization, bogus future (> now + 300s) demoted to 0L, negative -> 0L
+        assertEquals(nowSec - 10L, VelaRepository.normalizeMediaTimestampSec((nowSec - 10L) * 1000L, nowSec))
+        assertEquals(nowSec + 250L, VelaRepository.normalizeMediaTimestampSec(nowSec + 250L, nowSec))
+        assertEquals(0L, VelaRepository.normalizeMediaTimestampSec(nowSec + 301L, nowSec))
+        assertEquals(0L, VelaRepository.normalizeMediaTimestampSec((nowSec + 86_400L) * 1000L, nowSec))
+        assertEquals(0L, VelaRepository.normalizeMediaTimestampSec(-5L, nowSec))
+
+        // 2. Fresh DATE_ADDED always beats old 2025/corrupt DATE_MODIFIED and bogus future timestamps;
+        //    numeric mediaId tie-break NEVER biases "vid_" over "img_"!
+        val freshScreenshot = QuickBeamItem(
+            id = "img_90050",
+            label = "Screenshot_now.png",
+            subtitle = "1.2 MB",
+            kind = "image",
+            mediaId = 90050L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(nowSec - 10L, nowSec),
+            dateModifiedSec = nowSec - 10L,
+        )
+        val sameSecOlderVideo = QuickBeamItem(
+            id = "vid_80010",
+            label = "Screenrecord_old.mp4",
+            subtitle = "12 MB",
+            kind = "video",
+            mediaId = 80010L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(nowSec - 10L, nowSec),
+            dateModifiedSec = nowSec, // bumped mtime must NOT beat newer mediaId/DATE_ADDED!
+        )
+        val restoredJan2025 = QuickBeamItem(
+            id = "img_10020",
+            label = "POCO_X7_Jan2025.jpg",
+            subtitle = "400 KB",
+            kind = "image",
+            mediaId = 10020L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(1_736_400_000L, nowSec),
+            dateModifiedSec = nowSec, // restored mtime must NOT beat fresh DATE_ADDED!
+        )
+        val corruptFuture = QuickBeamItem(
+            id = "vid_999999",
+            label = "Corrupt_2099.mp4",
+            subtitle = "5 MB",
+            kind = "video",
+            mediaId = 999999L,
+            dateAddedSec = VelaRepository.normalizeMediaTimestampSec(4_070_908_800L, nowSec),
+            dateModifiedSec = 4_070_908_800L,
+        )
+
+        val sorted = VelaRepository.sortQuickBeamMedia(
+            listOf(corruptFuture, restoredJan2025, sameSecOlderVideo, freshScreenshot),
+        )
+        assertEquals(
+            listOf("img_90050", "vid_80010", "img_10020", "vid_999999"),
+            sorted.map { it.id },
+        )
+
+        // 3. Visibility filter excludes trashed, pending, zero-byte, dotfiles, and .thumbnails paths
+        assertTrue(VelaRepository.isVisibleQuickBeamMedia("Screenshot_1.png", "Pictures/Screenshots/", 12345L, 0, 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("Screenshot_1.png", "Pictures/Screenshots/", 12345L, isTrashed = 1, isPending = 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("Screenshot_1.png", "Pictures/Screenshots/", 12345L, isTrashed = 0, isPending = 1))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("empty.jpg", "DCIM/Camera/", 0L, 0, 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia(".trashed-123-img.jpg", "Pictures/Screenshots/", 4096L, 0, 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("thumb_1.jpg", "DCIM/.thumbnails/", 4096L, 0, 0))
+        assertFalse(VelaRepository.isVisibleQuickBeamMedia("cache.jpg", ".hidden/folder/", 4096L, 0, 0))
+
+        // 4. Online target devices ALWAYS sort strictly before offline devices (even if activeTargetId is offline!)
+        val offlineVivo = DeviceRecord(deviceId = "vivo-1", name = "Vivo V2322", kind = "phone", online = false, paired = true)
+        val onlinePc = DeviceRecord(deviceId = "pc-1", name = "MyBookHypeAMD", kind = "pc", online = true, paired = true)
+        val offlineArch = DeviceRecord(deviceId = "arch-1", name = "Arch-Syid", kind = "pc", online = false, paired = true)
+        val onlineAlpha = DeviceRecord(deviceId = "mac-1", name = "AlphaBook", kind = "pc", online = true, paired = true)
+
+        val orderedTargets = VelaRepository.sortQuickTargetDevices(
+            devices = listOf(offlineVivo, onlinePc, offlineArch, onlineAlpha),
+            activeTargetId = "vivo-1", // offline active target must NEVER jump ahead of online devices!
+        )
+        assertEquals(
+            listOf("mac-1", "pc-1", "vivo-1", "arch-1"),
+            orderedTargets.map { it.deviceId },
+        )
+
+        // When activeTargetId IS online, it sorts first among online devices
+        val orderedWithOnlineActive = VelaRepository.sortQuickTargetDevices(
+            devices = listOf(offlineVivo, onlinePc, offlineArch, onlineAlpha),
+            activeTargetId = "pc-1",
+        )
+        assertEquals(
+            listOf("pc-1", "mac-1", "arch-1", "vivo-1"),
+            orderedWithOnlineActive.map { it.deviceId },
+        )
     }
 }
