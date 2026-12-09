@@ -14,8 +14,9 @@ interface SparkleRingCanvasProps {
 const MAX_CANVAS_PX = 1280
 const MAX_DPR = 1.25
 const DEFAULT_ANGLE = 0.72
+const SPARKLE_COUNT = 260
 
-const VERTEX_SHADER_SRC = `#version 300 es
+const QUAD_VERTEX_SRC = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aPos;
 void main() {
@@ -23,7 +24,7 @@ void main() {
 }
 `
 
-const FRAGMENT_SHADER_SRC = `#version 300 es
+const RING_FRAGMENT_SRC = `#version 300 es
 precision highp float;
 
 uniform vec2 uResolution;
@@ -97,158 +98,236 @@ float fbm(vec2 p) {
   return val;
 }
 
-float hash12(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
-}
-
-float stardustBand(
-  vec2 p,
-  float R,
-  float t,
-  float ign,
-  float orbitSpeed,
-  float sectors,
-  float seedOffset,
-  float px
-) {
-  float rotA = -t * orbitSpeed;
-  float cs = cos(rotA);
-  float sn = sin(rotA);
-  vec2 pr = vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
-  float aNorm = mod(atan(pr.y, pr.x) + TAU, TAU);
-  float secW = TAU / sectors;
-  float baseIdx = floor(aNorm / secW);
-  float sum = 0.0;
-
-  for (int j = -1; j <= 1; j++) {
-    float idx = mod(baseIdx + float(j) + sectors, sectors);
-    float h1 = hash12(vec2(idx, seedOffset + 1.3));
-    float h2 = hash12(vec2(idx, seedOffset + 7.9));
-    float h3 = hash12(vec2(idx, seedOffset + 19.7));
-
-    float starA = (idx + 0.16 + 0.68 * h1) * secW;
-    float localT = clamp((t - h2 * 0.42) / 2.75, 0.0, 1.0);
-    float easeIn = 1.0 - pow(1.0 - localT, 3.0);
-    float startR = R * (1.26 + h3 * 0.34);
-    float endR = R * (0.99 + h1 * 0.15);
-    float starR = mix(startR, endR, easeIn);
-
-    vec2 starPos = vec2(cos(starA), sin(starA)) * starR;
-    float dist = length(pr - starPos);
-    float dotW = (1.1 + h3 * 1.35) * px;
-    float fleck = exp(-(dist * dist) / max(dotW * dotW, 1e-8));
-
-    float isAmbient = step(0.56, h1);
-    float fadeIn = smoothstep(0.0, 0.5, t - h2 * 0.32);
-    float mergeFade = mix(1.0 - smoothstep(0.7, 1.0, localT), 0.55, isAmbient);
-    float twinkle = 0.55 + 0.45 * sin(t * (1.35 + h2 * 2.1) + h3 * TAU);
-
-    sum += fleck * fadeIn * mergeFade * twinkle * (0.48 + 0.34 * (1.0 - ign));
-  }
-
-  return sum;
-}
-
 void main() {
   vec2 res = max(uResolution, vec2(1.0));
   float minDim = min(res.x, res.y);
   float px = 1.0 / minDim;
   float aspect = res.x / res.y;
 
-  // Slightly lowered optical center keeps clean clearance below the top navbar
-  vec2 center = vec2(res.x * 0.5, res.y * 0.475);
+  vec2 center = vec2(res.x * 0.5, res.y * 0.485);
   vec2 p = (gl_FragCoord.xy - center) / minDim;
 
   float r = length(p);
   float angle = atan(p.y, p.x);
   vec2 ringDir = r > 1e-4 ? p / r : vec2(1.0, 0.0);
 
-  // Adaptive eclipse radius with subtle inward pull on primary CTA hover
-  float baseR = mix(0.415, 0.362, smoothstep(0.65, 1.25, aspect));
-  float R = baseR * (1.0 - 0.012 * uHoverBoost);
+  // Expansive eclipse radius framing the full headline and buttons cleanly
+  float baseR = mix(0.44, 0.462, smoothstep(0.65, 1.25, aspect));
+  float breathe = 1.0 + 0.006 * sin(uTime * 0.95);
+  float R = baseR * breathe * (1.0 - 0.015 * uHoverBoost);
 
-  // Smooth ~3.2s cinematic ignition sweep from specular crest
-  float ign = clamp((uTime - 0.08) / 3.12, 0.0, 1.0);
-  float ignEase = 1.0 - pow(1.0 - ign, 3.0);
+  // Ring materializes as scattered sparkle shards converge (1.0s -> 2.75s)
+  float formT = clamp((uTime - 0.95) / 1.85, 0.0, 1.0);
+  float formEase = 1.0 - pow(1.0 - formT, 3.0);
+  float fusionFlash = sin(clamp((uTime - 1.55) / 1.25, 0.0, 1.0) * PI);
+
   float angDiff = atan(sin(angle - uMouseAngle), cos(angle - uMouseAngle));
   float absAng = abs(angDiff);
-  float sweepFront = ignEase * (PI + 0.48);
-  float ringReveal = 1.0 - smoothstep(sweepFront - 0.38, sweepFront + 0.08, absAng);
-  float coronaReveal = smoothstep(0.05, 0.92, ignEase) * ringReveal;
+  float sweepFront = formEase * (PI + 0.55);
+  float ringReveal =
+    (1.0 - smoothstep(sweepFront - 0.55, sweepFront + 0.14, absAng)) *
+    smoothstep(0.0, 0.25, formT);
+  float coronaReveal = smoothstep(0.1, 0.95, formEase) * ringReveal;
 
-  // Asymmetric crescent falloff tracking cursor specular angle
+  // Asymmetric crescent falloff continuously revolving or tracking cursor
   float facing = 0.5 + 0.5 * cos(angDiff);
-  float crescent = pow(facing, 1.9);
-  float glint = pow(facing, 9.5);
-  float backRim = pow(1.0 - facing, 5.5) * 0.12;
+  float crescent = pow(facing, 1.7);
+  float glint = pow(facing, 8.2);
+  float backRim = pow(1.0 - facing, 4.8) * 0.16;
 
-  // Subtle organic 2D simplex/fBM plasma modulation along the eclipse rim
-  float nMain = fbm(ringDir * 2.3 + vec2(uTime * 0.07, -uTime * 0.055));
-  float nFine = snoise(ringDir * 5.2 - vec2(uTime * 0.13, uTime * 0.095));
-  float organicR = R + (nMain * 0.0028 + nFine * 0.001) * (0.45 + 0.55 * crescent);
+  // Living plasma ripple flowing continuously around the rim
+  float nMain = fbm(ringDir * 2.4 + vec2(uTime * 0.26, -uTime * 0.2));
+  float nFine = snoise(ringDir * 5.8 - vec2(uTime * 0.42, uTime * 0.31));
+  float organicR =
+    R + (nMain * 0.0048 + nFine * 0.0017) * (0.42 + 0.58 * crescent);
   float d = r - organicR;
 
-  // Precision thin core (2px-4px) tapering gracefully to a hairline on the shadow side
-  float coreHalfW = mix(1.05, 2.15, crescent) * px * (1.0 + 0.1 * uHoverBoost);
+  // Precision thin core (2px-4px) with fusion bloom when shards lock in
+  float coreHalfW =
+    mix(1.15, 2.35, crescent) * px * (1.0 + 0.14 * uHoverBoost + 0.35 * fusionFlash);
   float core = exp(-(d * d) / max(coreHalfW * coreHalfW, 1e-8));
-  float coreWeight = (0.14 + 0.86 * crescent + backRim) * (1.0 + 0.24 * uHoverBoost);
+  float coreWeight =
+    (0.18 + 0.82 * crescent + backRim) * (1.0 + 0.25 * uHoverBoost + 0.32 * fusionFlash);
 
-  // Tight inner lunar glow + restrained outward atmospheric corona
-  float innerGlowW = (d > 0.0 ? 0.014 : 0.0075) * (0.75 + 0.45 * crescent);
+  // Primary traveling orbital comet arc gliding along the main rim
+  float pulseA = mod(angle - uTime * 0.78 + PI, TAU) - PI;
+  float pulseTail = exp(-max(0.0, -pulseA) * 2.1) * smoothstep(0.28, -0.02, pulseA);
+  float pulseHead = exp(-(pulseA * pulseA) / 0.032);
+  float rimPulse =
+    (pulseHead * 0.9 + pulseTail * 0.45) *
+    exp(-(d * d) / max((3.4 * px) * (3.4 * px), 1e-8)) *
+    formEase;
+
+  // Secondary subtle harmonic pulse on opposite side
+  float pulse2A = mod(angle + uTime * 0.46 + 1.4 + PI, TAU) - PI;
+  float pulse2 =
+    exp(-(pulse2A * pulse2A) / 0.045) *
+    exp(-(d * d) / max((2.5 * px) * (2.5 * px), 1e-8)) *
+    0.48 *
+    formEase;
+
+  // Inner lunar glow and breathing atmospheric corona
+  float innerGlowW = (d > 0.0 ? 0.017 : 0.0085) * (0.76 + 0.48 * crescent);
   float innerGlow =
-    exp(-abs(d) / innerGlowW) * (0.16 + 0.52 * crescent + 0.28 * glint);
+    exp(-abs(d) / innerGlowW) * (0.18 + 0.54 * crescent + 0.32 * glint);
 
   float coronaW =
-    (d > 0.0 ? 0.068 : 0.022) * (1.0 + 0.28 * crescent + 0.22 * uHoverBoost);
+    (d > 0.0 ? 0.082 : 0.028) * (1.0 + 0.3 * crescent + 0.24 * uHoverBoost);
   float plasma =
-    0.76 + 0.32 * fbm(ringDir * 3.0 + vec2(-uTime * 0.09, uTime * 0.065) + d * 5.5);
+    0.7 + 0.4 * fbm(ringDir * 3.1 + vec2(-uTime * 0.28, uTime * 0.22) + d * 5.0);
   float outerCorona =
     exp(-(d * d) / (coronaW * coronaW)) *
     plasma *
-    (0.08 + 0.46 * crescent) *
-    (1.0 + 0.36 * uHoverBoost);
+    (0.1 + 0.48 * crescent) *
+    (1.0 + 0.38 * uHoverBoost + 0.28 * fusionFlash);
 
-  // Twin ignition sweep comet tips dissolving smoothly by 3.2s
-  float sweepEnv = sin(ign * PI);
-  float headDist = abs(absAng - min(sweepFront, PI));
-  float headCore = exp(-(d * d) / max((4.2 * px) * (4.2 * px), 1e-8));
-  float sweepTip = exp(-(headDist * headDist) / 0.042) * sweepEnv * headCore * 0.82;
-
-  // Ultra-faint 1px concentric outer ghost hairline
-  float dGhost = r - R * 1.115;
-  float ghostW = 0.82 * px;
+  // Outer concentric 1px ghost orbit with counter-rotating silver spark
+  float dGhost = r - R * 1.09;
+  float ghostW = 0.88 * px;
   float ghostLine = exp(-(dGhost * dGhost) / max(ghostW * ghostW, 1e-8));
-  float ghostArc = 0.16 + 0.84 * pow(facing, 1.35);
-  float ghostReveal = smoothstep(0.32, 1.0, ignEase) * ringReveal;
+  float ghostArc = 0.16 + 0.84 * pow(facing, 1.3);
+  float ghostSparkA = mod(angle + uTime * 0.52 + PI, TAU) - PI;
+  float ghostSpark =
+    exp(-(ghostSparkA * ghostSparkA) / 0.05) *
+    exp(-(dGhost * dGhost) / max((2.6 * px) * (2.6 * px), 1e-8)) *
+    0.72;
+  float ghostReveal = smoothstep(0.25, 1.0, formEase) * ringReveal;
 
-  // Subtle inward-drifting stardust flecks
-  float dust =
-    stardustBand(p, R, uTime, ign, 0.02, 34.0, 3.0, px) +
-    stardustBand(p, R, uTime, ign, -0.014, 24.0, 29.0, px) * 0.72;
-  dust *= 0.85 + 0.3 * uHoverBoost;
-
-  // Compose lunar silver-ice core + restrained ice-blue atmospheric bloom
   vec3 col = vec3(0.0);
-  col += mix(COL_DEEP, COL_ICE, 0.44 + 0.34 * crescent) * outerCorona * coronaReveal * 0.68;
-  col += mix(COL_ICE, COL_CORE, 0.42 * crescent + 0.42 * glint) * innerGlow * ringReveal * 0.56;
-  col += mix(COL_ICE, COL_CORE, 0.55 + 0.45 * crescent) * core * coreWeight * ringReveal * 1.08;
-  col += COL_CORE * glint * core * ringReveal * (0.45 + 0.25 * uHoverBoost);
-  col += COL_CORE * sweepTip;
-  col += mix(COL_ICE, COL_CORE, 0.48) * ghostLine * ghostArc * ghostReveal * (0.14 + 0.07 * uHoverBoost);
-  col += mix(COL_ICE, COL_CORE, 0.62) * dust * 0.62;
+  col += mix(COL_DEEP, COL_ICE, 0.44 + 0.34 * crescent) * outerCorona * coronaReveal * 0.72;
+  col += mix(COL_ICE, COL_CORE, 0.42 * crescent + 0.42 * glint) * innerGlow * ringReveal * 0.58;
+  col += mix(COL_ICE, COL_CORE, 0.55 + 0.45 * crescent) * core * coreWeight * ringReveal * 1.1;
+  col += COL_CORE * glint * core * ringReveal * (0.48 + 0.28 * uHoverBoost);
+  col += mix(COL_ICE, COL_CORE, 0.74) * (rimPulse + pulse2) * (0.72 + 0.24 * uHoverBoost);
+  col += mix(COL_ICE, COL_CORE, 0.54) * (ghostLine * ghostArc * (0.16 + 0.08 * uHoverBoost) + ghostSpark) * ghostReveal;
 
-  // Soft viewport framing fade so top clears navbar and bottom melts into #0b0d12
   float uvY = gl_FragCoord.y / res.y;
-  float topFade = smoothstep(0.99, 0.89, uvY);
-  float bottomFade = smoothstep(0.0, 0.14, uvY);
-  float edgeFade = smoothstep(0.76, 0.46, length(p * vec2(0.84, 1.0)));
+  float topFade = smoothstep(0.998, 0.915, uvY);
+  float bottomFade = smoothstep(0.0, 0.12, uvY);
+  float edgeFade = smoothstep(0.92, 0.62, length(p * vec2(0.74, 0.92)));
   col *= topFade * bottomFade * edgeFade;
 
-  // Soft tone roll-off + valid premultiplied alpha output
   col = clamp(col / (1.0 + col * 0.16), 0.0, 1.0);
   float alpha = max(col.r, max(col.g, col.b));
+  fragColor = vec4(col, alpha);
+}
+`
+
+const SPARKLE_VERTEX_SRC = `#version 300 es
+precision highp float;
+
+// aSeed: (startOffsetX, startOffsetY, targetAngle, delaySec)
+layout(location = 0) in vec4 aSeed;
+// aMeta: (baseSizePx, orbitSpeed, twinklePhase, flags: <0.5 fuse-out, >=0.5 keep-orbiting)
+layout(location = 1) in vec4 aMeta;
+
+uniform vec2 uResolution;
+uniform float uTime;
+uniform float uHoverBoost;
+
+out float vAlpha;
+out float vTint;
+out float vSpin;
+
+const float TAU = 6.28318530718;
+
+void main() {
+  vec2 res = max(uResolution, vec2(1.0));
+  float minDim = min(res.x, res.y);
+  float aspect = res.x / res.y;
+  vec2 center = vec2(res.x * 0.5, res.y * 0.485);
+
+  float baseR = mix(0.44, 0.462, smoothstep(0.65, 1.25, aspect));
+  float breathe = 1.0 + 0.006 * sin(uTime * 0.95);
+  float R = baseR * breathe * (1.0 - 0.015 * uHoverBoost);
+
+  float delay = aSeed.w;
+  float gatherDur = 1.65 + fract(aMeta.z * 3.17) * 0.65;
+  float prog = clamp((uTime - delay) / gatherDur, 0.0, 1.0);
+  // Smooth quintic spring convergence like scattered glass/stardust snapping into orbit
+  float ease = 1.0 - pow(1.0 - prog, 4.0);
+
+  // Spiral swirl angle during gather so shards sweep gracefully instead of moving in stiff straight lines
+  float swirl = (1.0 - ease) * (1.15 * sign(aMeta.y));
+  float targetA = aSeed.z + uTime * aMeta.y;
+  float curA = targetA + swirl;
+
+  // Radial band around the ring once converged
+  float isKeeper = step(0.5, aMeta.w);
+  float radialJitter = (fract(aMeta.z * 7.13) - 0.45) * mix(0.012, 0.055, isKeeper);
+  float radialWave = sin(uTime * (1.15 + abs(aMeta.y) * 2.5) + aMeta.z * TAU) * 0.01 * isKeeper;
+  float finalR = R * (1.0 + radialJitter + radialWave);
+
+  vec2 targetPos = vec2(cos(curA), sin(curA)) * finalR;
+
+  // Scattered initial shard position across the viewport
+  vec2 startPos = aSeed.xy;
+  // Add subtle ambient float while waiting to launch
+  startPos += vec2(sin(uTime * 0.9 + aMeta.z * TAU), cos(uTime * 0.8 + aSeed.z)) * 0.012 * (1.0 - ease);
+
+  vec2 posNorm = mix(startPos, targetPos, ease);
+  vec2 posPx = center + posNorm * minDim;
+  vec2 ndc = (posPx / res) * 2.0 - 1.0;
+
+  gl_Position = vec4(ndc, 0.0, 1.0);
+
+  // Twinkle and visibility envelope:
+  // 1) All 260 shards illuminate brightly during scatter -> converge -> fusion flash
+  // 2) Non-keepers dissolve smoothly into the ring core after locking on
+  // 3) ~85 keeper sparkles continue orbiting and twinkling indefinitely along the living ring
+  float appear = smoothstep(0.0, 0.16, prog);
+  float fusionBurst = exp(-pow((prog - 0.92) / 0.11, 2.0));
+  float fadeAfterFuse = mix(1.0 - smoothstep(0.86, 1.0, clamp((uTime - (delay + gatherDur - 0.15)) / 0.65, 0.0, 1.0)), 0.85, isKeeper);
+  float twinkle = 0.55 + 0.45 * sin(uTime * (3.1 + fract(aMeta.z * 5.3) * 3.4) + aMeta.z * TAU);
+
+  float uvY = posPx.y / res.y;
+  float frameMask = smoothstep(0.995, 0.92, uvY) * smoothstep(0.0, 0.1, uvY);
+
+  vAlpha = appear * fadeAfterFuse * twinkle * (0.78 + 0.55 * fusionBurst + 0.25 * uHoverBoost) * frameMask;
+  vTint = fract(aMeta.z * 11.7);
+  vSpin = uTime * (0.9 + fract(aMeta.z * 4.1)) + aMeta.z * TAU;
+
+  float scaleFactor = minDim / 720.0;
+  float sizeBoost = 1.0 + 0.55 * fusionBurst + 0.18 * uHoverBoost;
+  gl_PointSize = clamp(aMeta.x * scaleFactor * sizeBoost, 2.5, 22.0);
+}
+`
+
+const SPARKLE_FRAGMENT_SRC = `#version 300 es
+precision highp float;
+
+in float vAlpha;
+in float vTint;
+in float vSpin;
+
+out vec4 fragColor;
+
+const vec3 COL_CORE = vec3(0.97, 0.985, 1.0);
+const vec3 COL_ICE = vec3(0.576, 0.773, 0.992);
+
+void main() {
+  if (vAlpha <= 0.004) discard;
+  vec2 uv = gl_PointCoord * 2.0 - 1.0;
+
+  // Rotate each sparkle shard subtly for organic crystal shimmer
+  float cs = cos(vSpin * 0.35);
+  float sn = sin(vSpin * 0.35);
+  vec2 p = vec2(uv.x * cs - uv.y * sn, uv.x * sn + uv.y * cs);
+
+  float r = length(p);
+  if (r > 1.0) discard;
+
+  // Crisp 4-point celestial diamond star + bright specular core
+  float core = exp(-r * r * 14.0);
+  float spikeH = exp(-abs(p.y) * 14.0) * exp(-abs(p.x) * 3.2);
+  float spikeV = exp(-abs(p.x) * 14.0) * exp(-abs(p.y) * 3.2);
+  float diamond = (spikeH + spikeV) * 0.72;
+  float halo = exp(-r * r * 3.8) * 0.32;
+
+  float intensity = (core * 1.15 + diamond + halo) * vAlpha;
+  vec3 tint = mix(COL_CORE, COL_ICE, vTint * 0.65);
+  vec3 col = mix(tint, COL_CORE, clamp(core, 0.0, 1.0)) * intensity;
+  float alpha = clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0);
   fragColor = vec4(col, alpha);
 }
 `
@@ -269,10 +348,14 @@ function compileShader(
   return shader
 }
 
-function createProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
-  const vert = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC)
+function createProgram(
+  gl: WebGL2RenderingContext,
+  vertSrc: string,
+  fragSrc: string,
+): WebGLProgram | null {
+  const vert = compileShader(gl, gl.VERTEX_SHADER, vertSrc)
   if (!vert) return null
-  const frag = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC)
+  const frag = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc)
   if (!frag) {
     gl.deleteShader(vert)
     return null
@@ -293,6 +376,49 @@ function createProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
     return null
   }
   return program
+}
+
+function buildSparkleAttributes(): Float32Array {
+  // Deterministic PRNG so layout is consistently balanced on every load
+  let seed = 0x5f3759df
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0
+    return seed / 4294967296
+  }
+
+  // 8 floats per particle: aSeed(4) + aMeta(4)
+  const data = new Float32Array(SPARKLE_COUNT * 8)
+  for (let i = 0; i < SPARKLE_COUNT; i++) {
+    const base = i * 8
+    const targetAngle = (i / SPARKLE_COUNT) * Math.PI * 2 + (nextRand() - 0.5) * 0.18
+    // Scatter shards widely: outer constellation ring + inner starburst dispersion
+    const fromInner = nextRand() < 0.28
+    const scatterRadius = fromInner
+      ? 0.06 + nextRand() * 0.28
+      : 0.58 + nextRand() * 0.54
+    const scatterAngle = targetAngle + (nextRand() - 0.5) * 1.45
+    const startX = Math.cos(scatterAngle) * scatterRadius * (1.05 + nextRand() * 0.22)
+    const startY = Math.sin(scatterAngle) * scatterRadius * (0.92 + nextRand() * 0.16)
+    const delay = nextRand() * 0.62
+
+    const isKeeper = i % 3 === 0 ? 1 : 0
+    const baseSize = isKeeper
+      ? 5.5 + nextRand() * 6.5
+      : 4.5 + nextRand() * 8.5
+    const dir = nextRand() < 0.72 ? -1 : 1
+    const orbitSpeed = dir * (0.14 + nextRand() * 0.24)
+    const twinklePhase = nextRand()
+
+    data[base] = startX
+    data[base + 1] = startY
+    data[base + 2] = targetAngle
+    data[base + 3] = delay
+    data[base + 4] = baseSize
+    data[base + 5] = orbitSpeed
+    data[base + 6] = twinklePhase
+    data[base + 7] = isKeeper
+  }
+  return data
 }
 
 export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
@@ -338,8 +464,11 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       }
     }
 
-    const program = createProgram(gl)
-    if (!program) {
+    const ringProgram = createProgram(gl, QUAD_VERTEX_SRC, RING_FRAGMENT_SRC)
+    const sparkleProgram = createProgram(gl, SPARKLE_VERTEX_SRC, SPARKLE_FRAGMENT_SRC)
+    if (!ringProgram || !sparkleProgram) {
+      if (ringProgram) gl.deleteProgram(ringProgram)
+      if (sparkleProgram) gl.deleteProgram(sparkleProgram)
       gl.getExtension('WEBGL_lose_context')?.loseContext()
       setUseFallback(true)
       return () => {
@@ -347,12 +476,17 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       }
     }
 
-    const vao = gl.createVertexArray()
-    const vbo = gl.createBuffer()
-    if (!vao || !vbo) {
-      if (vao) gl.deleteVertexArray(vao)
-      if (vbo) gl.deleteBuffer(vbo)
-      gl.deleteProgram(program)
+    const quadVao = gl.createVertexArray()
+    const quadVbo = gl.createBuffer()
+    const sparkleVao = gl.createVertexArray()
+    const sparkleVbo = gl.createBuffer()
+    if (!quadVao || !quadVbo || !sparkleVao || !sparkleVbo) {
+      if (quadVao) gl.deleteVertexArray(quadVao)
+      if (quadVbo) gl.deleteBuffer(quadVbo)
+      if (sparkleVao) gl.deleteVertexArray(sparkleVao)
+      if (sparkleVbo) gl.deleteBuffer(sparkleVbo)
+      gl.deleteProgram(ringProgram)
+      gl.deleteProgram(sparkleProgram)
       gl.getExtension('WEBGL_lose_context')?.loseContext()
       setUseFallback(true)
       return () => {
@@ -360,8 +494,9 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       }
     }
 
-    gl.bindVertexArray(vao)
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
+    // Fullscreen quad VAO
+    gl.bindVertexArray(quadVao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo)
     gl.bufferData(
       gl.ARRAY_BUFFER,
       new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
@@ -369,15 +504,27 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
     )
     gl.enableVertexAttribArray(0)
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+
+    // Static GPU-resident sparkle shards VAO (zero per-frame uploads)
+    gl.bindVertexArray(sparkleVao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, sparkleVbo)
+    gl.bufferData(gl.ARRAY_BUFFER, buildSparkleAttributes(), gl.STATIC_DRAW)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0)
+    gl.enableVertexAttribArray(1)
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16)
     gl.bindVertexArray(null)
 
-    const uResolution = gl.getUniformLocation(program, 'uResolution')
-    const uTime = gl.getUniformLocation(program, 'uTime')
-    const uMouseAngle = gl.getUniformLocation(program, 'uMouseAngle')
-    const uHoverBoost = gl.getUniformLocation(program, 'uHoverBoost')
+    const rRes = gl.getUniformLocation(ringProgram, 'uResolution')
+    const rTime = gl.getUniformLocation(ringProgram, 'uTime')
+    const rMouse = gl.getUniformLocation(ringProgram, 'uMouseAngle')
+    const rHover = gl.getUniformLocation(ringProgram, 'uHoverBoost')
+
+    const sRes = gl.getUniformLocation(sparkleProgram, 'uResolution')
+    const sTime = gl.getUniformLocation(sparkleProgram, 'uTime')
+    const sHover = gl.getUniformLocation(sparkleProgram, 'uHoverBoost')
 
     gl.disable(gl.DEPTH_TEST)
-    gl.disable(gl.BLEND)
     gl.clearColor(0, 0, 0, 0)
 
     let bufW = 0
@@ -423,7 +570,8 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       const elapsed = (now - startTime) / 1000
 
       const motion = motionRef?.current
-      const idleAngle = DEFAULT_ANGLE + Math.sin(elapsed * 0.18) * 0.24
+      // Continuous smooth orbital revolution when idle; tracks pointer specular angle on hover
+      const idleAngle = DEFAULT_ANGLE - elapsed * 0.42
       const targetAngle = motion?.pointerActive ? motion.targetAngle : idleAngle
       let angleDelta = targetAngle - currentAngle
       while (angleDelta > Math.PI) angleDelta -= Math.PI * 2
@@ -433,13 +581,27 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       const targetHover = motion ? motion.hoverBoost : 0
       currentHover += (targetHover - currentHover) * (1 - Math.exp(-dt * 6.5))
 
-      gl.useProgram(program)
-      gl.bindVertexArray(vao)
-      gl.uniform2f(uResolution, bufW, bufH)
-      gl.uniform1f(uTime, elapsed)
-      gl.uniform1f(uMouseAngle, currentAngle)
-      gl.uniform1f(uHoverBoost, currentHover)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+
+      // Pass 1: Living Celestial Eclipse Ring
+      gl.disable(gl.BLEND)
+      gl.useProgram(ringProgram)
+      gl.bindVertexArray(quadVao)
+      gl.uniform2f(rRes, bufW, bufH)
+      gl.uniform1f(rTime, elapsed)
+      gl.uniform1f(rMouse, currentAngle)
+      gl.uniform1f(rHover, currentHover)
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+
+      // Pass 2: 260 GPU 4-point diamond sparkle shards (scatter -> fuse -> living orbit)
+      gl.enable(gl.BLEND)
+      gl.blendFunc(gl.ONE, gl.ONE)
+      gl.useProgram(sparkleProgram)
+      gl.bindVertexArray(sparkleVao)
+      gl.uniform2f(sRes, bufW, bufH)
+      gl.uniform1f(sTime, elapsed)
+      gl.uniform1f(sHover, currentHover)
+      gl.drawArrays(gl.POINTS, 0, SPARKLE_COUNT)
 
       rafId = window.requestAnimationFrame(renderFrame)
     }
@@ -516,10 +678,12 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       if (!isContextLost) {
         gl.bindVertexArray(null)
         gl.bindBuffer(gl.ARRAY_BUFFER, null)
-        gl.deleteBuffer(vbo)
-        gl.deleteVertexArray(vao)
-        gl.deleteProgram(program)
-        // Release GPU context only on true DOM unmount (preserves React StrictMode remount)
+        gl.deleteBuffer(quadVbo)
+        gl.deleteVertexArray(quadVao)
+        gl.deleteBuffer(sparkleVbo)
+        gl.deleteVertexArray(sparkleVao)
+        gl.deleteProgram(ringProgram)
+        gl.deleteProgram(sparkleProgram)
         queueMicrotask(() => {
           if (!canvas.isConnected) {
             gl.getExtension('WEBGL_lose_context')?.loseContext()
@@ -535,8 +699,8 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden select-none"
       >
-        <div className="relative translate-y-[2.5%] h-[330px] w-[330px] sm:h-[520px] sm:w-[520px] lg:h-[600px] lg:w-[600px] xl:h-[660px] xl:w-[660px]">
-          <div className="eclipse-fallback-ghost absolute -inset-[11.5%]" />
+        <div className="relative translate-y-[1.5%] h-[360px] w-[360px] sm:h-[620px] sm:w-[620px] lg:h-[760px] lg:w-[760px] xl:h-[820px] xl:w-[820px]">
+          <div className="eclipse-fallback-ghost absolute -inset-[9.2%]" />
           <div className="eclipse-fallback-ring absolute inset-0" />
           <div className="eclipse-fallback-crescent absolute inset-0 opacity-90" />
         </div>

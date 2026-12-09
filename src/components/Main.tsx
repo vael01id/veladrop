@@ -67,7 +67,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
         ref={heroRef}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
-        className="relative flex min-h-[88vh] flex-col items-center justify-center overflow-hidden px-6 pt-28 pb-20"
+        className="relative flex min-h-[94vh] flex-col items-center justify-center overflow-hidden px-6 pt-28 pb-24 lg:min-h-[860px]"
       >
         {/* Single-Quad WebGL2 Celestial Eclipse + CSS Fallback */}
         <div
