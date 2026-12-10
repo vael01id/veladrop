@@ -3,6 +3,7 @@ import { useRef } from 'react'
 import { ArrowUpRight, Download } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
+  formatReleaseVersion,
   GITHUB_REPO_URL,
   type ParsedRelease,
   type PlatformId,
@@ -55,9 +56,7 @@ export function Main({ release, detectedPlatform }: MainProps) {
     portalMotionRef.current.hoverBoost = active ? 1 : 0
   }
 
-  const versionLabel = release.version.startsWith('v')
-    ? release.version
-    : `v${release.version}`
+  const versionLabel = formatReleaseVersion(release.version)
 
   return (
     <section id="main" className="relative overflow-x-clip bg-[#0b0d12]">

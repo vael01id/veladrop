@@ -324,7 +324,7 @@ export function MiniGalleryReplica() {
               <div className="flex min-w-0 flex-1 items-center gap-[7px]">
                 <Clipboard className="h-[13px] w-[13px] shrink-0 text-[#d6dde8]" />
                 <span className="truncate font-mono text-[11px] text-[#8b95a5]">
-                  https://vela.app/releases/v2.1.1
+                  https://usevela.pages.dev
                 </span>
               </div>
               <button

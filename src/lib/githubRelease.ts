@@ -45,9 +45,16 @@ export interface ParsedRelease {
 
 export const GITHUB_REPO = 'vael01id/veladrop'
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`
+const EDGE_RELEASE_API = '/api/latest-release'
 const LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`
-const CACHE_KEY = 'veladrop:latest-release:v2'
+const CACHE_KEY = 'veladrop:latest-release:v3'
 const CACHE_TTL_MS = 15 * 60 * 1000
+
+export function formatReleaseVersion(version: string): string {
+  const trimmed = version.trim()
+  if (!trimmed) return 'Latest'
+  return /^\d/.test(trimmed) ? `v${trimmed}` : trimmed
+}
 
 interface CachedRelease {
   timestamp: number
@@ -317,119 +324,172 @@ export function parseGitHubRelease(
   }
 }
 
+const LATEST_RELEASE_PAGE = `${GITHUB_REPO_URL}/releases/latest`
+
 export const FALLBACK_RELEASE: GitHubReleaseResponse = {
-  tag_name: 'v2.1.1',
-  name: 'Vela v2.1.1',
-  html_url: `${GITHUB_REPO_URL}/releases/latest`,
-  published_at: '2026-12-09T07:00:00Z',
+  tag_name: 'Latest',
+  name: 'Vela Latest Release',
+  html_url: LATEST_RELEASE_PAGE,
+  published_at: '',
   assets: [
     {
       name: 'SHA256SUMS.txt',
-      size: 1252,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/SHA256SUMS.txt`,
+      size: 0,
+      browser_download_url: `${LATEST_RELEASE_PAGE}/download/SHA256SUMS.txt`,
     },
     {
-      name: 'Vela-Setup-2.1.1.exe',
-      size: 2715648,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-Setup-2.1.1.exe`,
+      name: 'Vela-Setup.exe',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'Vela-Portable-2.1.1.exe',
-      size: 7770112,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-Portable-2.1.1.exe`,
+      name: 'Vela-Portable.exe',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'Vela-2.1.1-linux-x86_64.AppImage',
-      size: 3684856,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-2.1.1-linux-x86_64.AppImage`,
+      name: 'Vela-linux-x86_64.AppImage',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'Vela-2.1.1-linux-aarch64.AppImage',
-      size: 3635720,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-2.1.1-linux-aarch64.AppImage`,
+      name: 'Vela-linux-aarch64.AppImage',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'veladrop_2.1.1_amd64.deb',
-      size: 2531368,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop_2.1.1_amd64.deb`,
+      name: 'veladrop-amd64.deb',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'veladrop_2.1.1_arm64.deb',
-      size: 2512772,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop_2.1.1_arm64.deb`,
+      name: 'veladrop-arm64.deb',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'veladrop-2.1.1-1.x86_64.rpm',
-      size: 2965378,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-2.1.1-1.x86_64.rpm`,
+      name: 'veladrop-x86_64.rpm',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'veladrop-2.1.1-1.aarch64.rpm',
-      size: 2929335,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-2.1.1-1.aarch64.rpm`,
+      name: 'veladrop-aarch64.rpm',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'veladrop-bin-2.1.1-1-x86_64.pkg.tar.zst',
-      size: 3018117,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-bin-2.1.1-1-x86_64.pkg.tar.zst`,
+      name: 'veladrop-bin-x86_64.pkg.tar.zst',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'veladrop-bin-2.1.1-1-aarch64.pkg.tar.zst',
-      size: 3094148,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-bin-2.1.1-1-aarch64.pkg.tar.zst`,
+      name: 'veladrop-bin-aarch64.pkg.tar.zst',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'veladrop-2.1.1-linux-x86_64.tar.gz',
-      size: 2969299,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-2.1.1-linux-x86_64.tar.gz`,
+      name: 'veladrop-linux-x86_64.tar.gz',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'veladrop-2.1.1-linux-aarch64.tar.gz',
-      size: 2924461,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/veladrop-2.1.1-linux-aarch64.tar.gz`,
+      name: 'veladrop-linux-aarch64.tar.gz',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
     {
-      name: 'Vela-2.1.1-android.apk',
-      size: 3399293,
-      browser_download_url: `${GITHUB_REPO_URL}/releases/latest/download/Vela-2.1.1-android.apk`,
+      name: 'Vela-android.apk',
+      size: 0,
+      browser_download_url: LATEST_RELEASE_PAGE,
     },
   ],
+}
+
+function isValidReleaseResponse(data: unknown): data is GitHubReleaseResponse {
+  if (!data || typeof data !== 'object') return false
+  const rec = data as Partial<GitHubReleaseResponse>
+  return typeof rec.tag_name === 'string' && rec.tag_name.length > 0 && Array.isArray(rec.assets)
+}
+
+function readCachedRelease(): CachedRelease | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(CACHE_KEY)
+    if (!raw) return null
+    const cached = JSON.parse(raw) as CachedRelease
+    if (typeof cached.timestamp === 'number' && isValidReleaseResponse(cached.data)) {
+      return cached
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null
+}
+
+function writeCachedRelease(data: GitHubReleaseResponse): void {
+  if (typeof window === 'undefined') return
+  try {
+    const payload: CachedRelease = { timestamp: Date.now(), data }
+    window.localStorage.setItem(CACHE_KEY, JSON.stringify(payload))
+  } catch {
+    // Ignore storage quota or privacy errors
+  }
+}
+
+export function getInitialRelease(): ParsedRelease {
+  const cached = readCachedRelease()
+  if (cached) {
+    return parseGitHubRelease(cached.data, false)
+  }
+  return parseGitHubRelease(FALLBACK_RELEASE, true)
+}
+
+async function fetchReleaseJson(
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<GitHubReleaseResponse | null> {
+  try {
+    const response = await fetch(url, { signal, headers })
+    if (!response.ok) return null
+    const contentType = response.headers.get('content-type') || ''
+    if (!contentType.toLowerCase().includes('application/json')) return null
+    const data: unknown = await response.json()
+    return isValidReleaseResponse(data) ? data : null
+  } catch {
+    return null
+  }
 }
 
 export async function fetchLatestGitHubRelease(
   signal?: AbortSignal,
 ): Promise<ParsedRelease> {
-  try {
-    const raw = window.sessionStorage.getItem(CACHE_KEY)
-    if (raw) {
-      const cached = JSON.parse(raw) as CachedRelease
-      if (Date.now() - cached.timestamp < CACHE_TTL_MS && cached.data?.assets) {
-        return parseGitHubRelease(cached.data, false)
-      }
-    }
-  } catch {
-    // Ignore sessionStorage read errors
+  const cached = readCachedRelease()
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    return parseGitHubRelease(cached.data, false)
   }
 
-  const response = await fetch(LATEST_RELEASE_API, {
+  const edgeData = await fetchReleaseJson(
+    EDGE_RELEASE_API,
+    { Accept: 'application/json' },
     signal,
-    headers: {
-      Accept: 'application/vnd.github+json',
-    },
-  })
+  )
+  const data =
+    edgeData ??
+    (await fetchReleaseJson(
+      LATEST_RELEASE_API,
+      { Accept: 'application/vnd.github+json' },
+      signal,
+    ))
 
-  if (!response.ok) {
-    throw new Error(`GitHub API ${response.status}`)
+  if (data) {
+    writeCachedRelease(data)
+    return parseGitHubRelease(data, false)
   }
 
-  const data = (await response.json()) as GitHubReleaseResponse
-
-  try {
-    const payload: CachedRelease = { timestamp: Date.now(), data }
-    window.sessionStorage.setItem(CACHE_KEY, JSON.stringify(payload))
-  } catch {
-    // Ignore sessionStorage quota or privacy errors
+  if (cached) {
+    return parseGitHubRelease(cached.data, false)
   }
 
-  return parseGitHubRelease(data, false)
+  throw new Error('Unable to fetch latest GitHub release')
 }

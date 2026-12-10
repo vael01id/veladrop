@@ -6,18 +6,15 @@ import { Information } from './components/Information'
 import { Main } from './components/Main'
 import {
   detectVisitorPlatform,
-  FALLBACK_RELEASE,
   fetchLatestGitHubRelease,
-  parseGitHubRelease,
+  getInitialRelease,
   type ParsedRelease,
   type PlatformId,
 } from './lib/githubRelease'
 
 function App() {
   const [detectedPlatform] = useState<PlatformId>(() => detectVisitorPlatform())
-  const [release, setRelease] = useState<ParsedRelease>(() =>
-    parseGitHubRelease(FALLBACK_RELEASE, true),
-  )
+  const [release, setRelease] = useState<ParsedRelease>(() => getInitialRelease())
   const [isLoadingRelease, setIsLoadingRelease] = useState(true)
 
   useEffect(() => {

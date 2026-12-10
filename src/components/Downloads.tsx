@@ -13,6 +13,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react'
 import {
   detectVisitorLinuxArch,
+  formatReleaseVersion,
   GITHUB_REPO_URL,
   type DownloadOption,
   type LinuxArch,
@@ -74,9 +75,7 @@ export function Downloads({
     PLATFORM_TABS.find((tab) => tab.id === selectedPlatform) ?? PLATFORM_TABS[0]
   const activeOptions = release.platforms[activeTab.id] ?? []
 
-  const displayVersion = release.version.startsWith('v')
-    ? release.version
-    : `v${release.version}`
+  const displayVersion = formatReleaseVersion(release.version)
 
   const linuxFilteredOptions =
     activeTab.id === 'linux'
