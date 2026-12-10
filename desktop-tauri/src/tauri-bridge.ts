@@ -322,7 +322,7 @@ const api: VelaApi = {
           incomingClosing: false,
           incomingAutoDismissMs: 5000,
           demoIngest: null,
-          appVersion: '2.1.8',
+          appVersion: '2.2.0',
           platform: 'windows',
           autoCheckUpdates: true,
           soundEnabled: true,
@@ -330,7 +330,7 @@ const api: VelaApi = {
           clipboardSoundEnabled: false,
           updateState: {
             status: 'idle',
-            currentVersion: '2.1.8',
+            currentVersion: '2.2.0',
           },
         } satisfies DesktopStateSnapshot;
       }
@@ -480,7 +480,7 @@ const api: VelaApi = {
     if (!isTauriRuntime()) {
       return Promise.resolve<UpdateStateSnapshot>({
         status: 'up_to_date',
-        currentVersion: '2.1.8',
+        currentVersion: '2.2.0',
         lastCheckedAt: Date.now(),
       });
     }

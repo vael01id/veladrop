@@ -25,6 +25,11 @@
   <url type="bugtracker">https://github.com/vael01id/veladrop/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="2.2.0" date="2026-12-10">
+      <description>
+        <p>Lightweight in-app update checker and 1-click SHA-256 verified updater across Windows, Linux, and Android; Web Drop v2.2 with browser clipboard beam, LAN/Tailscale QR toggle, streaming ZIP Download All, and branded rounded QR; ear-verified stereo bowed-glass Celestial tactile SFX with volume and DND controls; PC tray popover close button; guaranteed PC outgoing cancel swallow and Android FileProvider APK opening.</p>
+      </description>
+    </release>
     <release version="2.1.8" date="2026-12-10">
       <description>
         <p>Windows Celestial Portal drag-and-drop overhaul with live WebGL2 magnetic liquid-warp obsidian cards, instant native Explorer video and media thumbnails, effortless 200dp upward-intent portal trigger band, and Start on Login enabled by default on fresh Windows installs.</p>

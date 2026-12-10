@@ -162,7 +162,7 @@ export function TraySettingsView({
     isDraggingVolumeRef.current = false;
     flushVolumeChange(pendingVolumeRef.current ?? draftVolume, true);
   }, [draftVolume, flushVolumeChange]);
-  const currentVersionRaw = state.appVersion || updateState?.currentVersion || '2.1.8';
+  const currentVersionRaw = state.appVersion || updateState?.currentVersion || '2.2.0';
   const currentVersionClean = normalizeVersionString(currentVersionRaw) || '2.1';
   const currentVersionTag = formatVersionTag(currentVersionRaw) || 'v2.1';
   const latestVersionTag = formatVersionTag(updateState?.latestVersion);

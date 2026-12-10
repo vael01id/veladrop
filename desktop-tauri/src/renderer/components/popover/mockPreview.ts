@@ -42,7 +42,7 @@ export function buildMockPreviewState(
   updatePreview?: string | null
 ): DesktopStateSnapshot {
   const now = Date.now();
-  const currentVersion = base.appVersion || '2.1.8';
+  const currentVersion = base.appVersion || '2.2.0';
   const mockPlatform =
     updatePreview === 'linux' ? 'linux' : base.platform || 'windows';
   const mockUpdateState: UpdateStateSnapshot = (() => {

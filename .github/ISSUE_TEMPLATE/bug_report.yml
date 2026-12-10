@@ -19,7 +19,7 @@ body:
     id: version
     attributes:
       label: Vela Version
-      placeholder: "e.g., v2.1.8"
+      placeholder: "e.g., v2.2.0"
     validations:
       required: true
 

@@ -1,6 +1,6 @@
 [package]
 name = "vela-desktop"
-version = "2.1.8"
+version = "2.2.0"
 description = "Vela Desktop — Celestial P2P File & Clipboard Bridge for Windows"
 authors = ["Vela Contributors"]
 license = "GPL-3.0"
