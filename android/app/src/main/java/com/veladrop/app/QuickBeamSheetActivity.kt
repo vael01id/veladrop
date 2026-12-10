@@ -30,6 +30,7 @@ import com.veladrop.app.service.VelaService
 import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.screens.QuickBeamSheetOverlayScreen
 import com.veladrop.app.ui.theme.VelaTheme
+import com.veladrop.app.util.CelestialSfx
 import kotlinx.coroutines.launch
 
 /**
@@ -56,6 +57,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
         pendingFilesTarget = null
         if (uris.isNotEmpty() && target != null) {
             app.haptics.suctionThud()
+            app.sfxPlayer.play(CelestialSfx.PORTAL_SWALLOW)
             app.beamUris(uris, target)
             val label = if (uris.size == 1) "Sending to ${target.name}…" else "Sending ${uris.size} files to ${target.name}…"
             app.showToast(label)
@@ -70,6 +72,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
         pendingFolderTarget = null
         if (treeUri != null && target != null) {
             app.haptics.suctionThud()
+            app.sfxPlayer.play(CelestialSfx.PORTAL_SWALLOW)
             app.beamFolderTree(treeUri, target)
             finish()
         }
@@ -89,6 +92,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
             }
         }
         VelaService.start(this)
+        app.sfxPlayer.play(CelestialSfx.PORTAL_OPEN)
 
         setContent {
             VelaTheme {
@@ -198,6 +202,7 @@ class QuickBeamSheetActivity : ComponentActivity() {
                     },
                     onSendClipboard = { text, target ->
                         app.haptics.suctionThud()
+                        app.sfxPlayer.play(CelestialSfx.PORTAL_SWALLOW)
                         app.beamClipboard(text, target)
                         app.showToast("Sending clipboard to ${target.name}…")
                     },

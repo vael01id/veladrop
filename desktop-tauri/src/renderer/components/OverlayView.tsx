@@ -67,6 +67,11 @@ import {
   SKIP_SWIPE_THRESHOLD_PX,
   type SwallowPhase,
 } from './overlay/overlayConstants';
+import {
+  type CelestialSfxKind,
+  playCelestialSfx,
+  releaseSfxAudio,
+} from '../utils/sfxPlayer';
 
 export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -130,6 +135,39 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const outBatchPointerStart = useRef<{ x: number; y: number } | null>(null);
   const prevClosingRef = useRef(false);
   const swallowGenieIdRef = useRef<number | null>(null);
+
+  // Celestial SFX transition tracking refs (prevent double-play across re-renders)
+  const prevOverlayModeSfxRef = useRef<DesktopStateSnapshot['overlayMode']>('idle');
+  const prevIngestStageSfxRef = useRef<IngestStage>('idle');
+  const prevOutSwallowPhaseSfxRef = useRef<OutSwallowPhase>('idle');
+  const prevSwallowPhaseSfxRef = useRef<SwallowPhase>('idle');
+  const prevIncomingKeySfxRef = useRef<string | null>(null);
+  const prevApprovalKeySfxRef = useRef<string | null>(null);
+  const prevPassiveNoticeIdSfxRef = useRef<string | null>(null);
+  const prevTransferStatusSfxRef = useRef<{
+    inSingle: string | null;
+    inBatch: string | null;
+    outSingle: string | null;
+    outBatch: string | null;
+  }>({
+    inSingle: null,
+    inBatch: null,
+    outSingle: null,
+    outBatch: null,
+  });
+
+  const triggerSfx = useCallback((kind: CelestialSfxKind) => {
+    const latest = stateRef.current;
+    const enabled = latest.soundEnabled ?? true;
+    if (!enabled) return;
+    if (kind === 'clipboard_tick' && !(latest.clipboardSoundEnabled ?? false)) {
+      return;
+    }
+    playCelestialSfx(kind, {
+      enabled,
+      volume: latest.soundVolume ?? 40,
+    });
+  }, []);
 
   const capsuleRef = useRef<HTMLDivElement | null>(null);
   const batchDeckRef = useRef<HTMLDivElement | null>(null);
@@ -402,6 +440,138 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
 
   const activeIncomingKey =
     state.activeIncomingBatch?.batchId || state.activeIncoming?.transferId || null;
+
+  const incomingApprovalKey =
+    state.pendingPairRequest?.direction === 'incoming'
+      ? `pair:${state.pendingPairRequest.requestId}`
+      : state.pendingGuestRequest
+        ? `guest:${state.pendingGuestRequest.requestId}`
+        : null;
+
+  // Celestial SFX triggers on overlay state transitions
+  useEffect(() => {
+    const prev = prevOverlayModeSfxRef.current;
+    prevOverlayModeSfxRef.current = state.overlayMode;
+    if (state.overlayMode === 'portal' && prev !== 'portal') {
+      triggerSfx('portal_open');
+    }
+  }, [state.overlayMode, triggerSfx]);
+
+  useEffect(() => {
+    const prev = prevIngestStageSfxRef.current;
+    prevIngestStageSfxRef.current = ingestStage;
+    if (ingestStage === 'impact' && prev !== 'impact') {
+      triggerSfx('portal_swallow');
+    }
+  }, [ingestStage, triggerSfx]);
+
+  useEffect(() => {
+    const prev = prevOutSwallowPhaseSfxRef.current;
+    prevOutSwallowPhaseSfxRef.current = outSwallowPhase;
+    if (outSwallowPhase === 'beat2-swallow' && prev !== 'beat2-swallow') {
+      const latest = stateRef.current;
+      const status = latest.activeOutgoingBatch
+        ? latest.activeOutgoingBatch.status
+        : latest.activeOutgoing?.status;
+      if (status === 'complete') {
+        triggerSfx('portal_swallow');
+      }
+    }
+  }, [outSwallowPhase, triggerSfx]);
+
+  useEffect(() => {
+    const prev = prevSwallowPhaseSfxRef.current;
+    prevSwallowPhaseSfxRef.current = swallowPhase;
+    if (swallowPhase === 'swallowing' && prev !== 'swallowing') {
+      const latest = stateRef.current;
+      const status = latest.activeIncomingBatch
+        ? latest.activeIncomingBatch.status
+        : latest.activeIncoming?.status;
+      if (status !== 'cancelled' && status !== 'error') {
+        triggerSfx('portal_swallow');
+      }
+    }
+  }, [swallowPhase, triggerSfx]);
+
+  useEffect(() => {
+    const prev = prevIncomingKeySfxRef.current;
+    prevIncomingKeySfxRef.current = activeIncomingKey;
+    if (activeIncomingKey && activeIncomingKey !== prev) {
+      const latest = stateRef.current;
+      const status = latest.activeIncomingBatch
+        ? latest.activeIncomingBatch.status
+        : latest.activeIncoming?.status;
+      if (status !== 'cancelled' && status !== 'error') {
+        triggerSfx('incoming_arrive');
+      }
+    }
+  }, [activeIncomingKey, triggerSfx]);
+
+  useEffect(() => {
+    const prev = prevApprovalKeySfxRef.current;
+    prevApprovalKeySfxRef.current = incomingApprovalKey;
+    if (incomingApprovalKey && incomingApprovalKey !== prev) {
+      triggerSfx('incoming_arrive');
+    }
+  }, [incomingApprovalKey, triggerSfx]);
+
+  useEffect(() => {
+    const nextInSingle = state.activeIncoming
+      ? `${state.activeIncoming.transferId}:${state.activeIncoming.status}`
+      : null;
+    const nextInBatch = state.activeIncomingBatch
+      ? `${state.activeIncomingBatch.batchId}:${state.activeIncomingBatch.status}`
+      : null;
+    const nextOutSingle = state.activeOutgoing
+      ? `${state.activeOutgoing.transferId}:${state.activeOutgoing.status}`
+      : null;
+    const nextOutBatch = state.activeOutgoingBatch
+      ? `${state.activeOutgoingBatch.batchId}:${state.activeOutgoingBatch.status}`
+      : null;
+
+    const prev = prevTransferStatusSfxRef.current;
+    const enteredCancelOrError =
+      (nextInSingle !== prev.inSingle && state.activeIncoming?.status === 'error') ||
+      (nextInBatch !== prev.inBatch &&
+        (state.activeIncomingBatch?.status === 'cancelled' ||
+          state.activeIncomingBatch?.status === 'error')) ||
+      (nextOutSingle !== prev.outSingle &&
+        (state.activeOutgoing?.status === 'cancelled' ||
+          state.activeOutgoing?.status === 'error')) ||
+      (nextOutBatch !== prev.outBatch &&
+        (state.activeOutgoingBatch?.status === 'cancelled' ||
+          state.activeOutgoingBatch?.status === 'error'));
+
+    prevTransferStatusSfxRef.current = {
+      inSingle: nextInSingle,
+      inBatch: nextInBatch,
+      outSingle: nextOutSingle,
+      outBatch: nextOutBatch,
+    };
+
+    if (enteredCancelOrError) {
+      triggerSfx('cancel_dismiss');
+    }
+  }, [
+    state.activeIncoming?.transferId,
+    state.activeIncoming?.status,
+    state.activeIncomingBatch?.batchId,
+    state.activeIncomingBatch?.status,
+    state.activeOutgoing?.transferId,
+    state.activeOutgoing?.status,
+    state.activeOutgoingBatch?.batchId,
+    state.activeOutgoingBatch?.status,
+    triggerSfx,
+  ]);
+
+  useEffect(() => {
+    const nextId = state.passiveNotice?.id ?? null;
+    const prevId = prevPassiveNoticeIdSfxRef.current;
+    prevPassiveNoticeIdSfxRef.current = nextId;
+    if (nextId && nextId !== prevId) {
+      triggerSfx('clipboard_tick');
+    }
+  }, [state.passiveNotice?.id, triggerSfx]);
 
   // Pre-decode incoming thumbnails during Beat 1 so Canvas 2D Genie capture runs in <1ms synchronously
   useEffect(() => {
@@ -797,6 +967,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       if (flyoutTimerRef.current) window.clearTimeout(flyoutTimerRef.current);
       if (portalCloseTimerRef.current) window.clearTimeout(portalCloseTimerRef.current);
       clearIngestVisual();
+      releaseSfxAudio();
     };
   }, [clearReceiveBeatTimers, clearSwallowTimers, clearOutGenieTimers, clearIngestVisual]);
 

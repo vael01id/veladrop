@@ -45,6 +45,8 @@ import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.PassiveClipboardSyncManager
 import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.haptics.VelaHaptics
+import com.veladrop.app.util.CelestialSfx
+import com.veladrop.app.util.CelestialSfxPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,6 +88,11 @@ class VelaApp : Application() {
         private set
     lateinit var haptics: VelaHaptics
         private set
+    private val sfxPlayerLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        CelestialSfxPlayer(this, config)
+    }
+    val sfxPlayer: CelestialSfxPlayer
+        get() = sfxPlayerLazy.value
     lateinit var wsClient: VelaWsClient
         private set
     lateinit var discoveryManager: LanDiscoveryManager
@@ -209,6 +216,65 @@ class VelaApp : Application() {
                 directShareShortcuts.syncDevices(devices, config.deviceId, activeId)
             }
         }
+        observeTransferAudioEvents()
+    }
+
+    fun releaseSfxIfInitialized() {
+        if (sfxPlayerLazy.isInitialized()) {
+            sfxPlayerLazy.value.release()
+        }
+    }
+
+    private fun observeTransferAudioEvents() {
+        appScope.launch(Dispatchers.Default) {
+            var lastHandledId: String? = null
+            repository.activeIncoming.collect { single ->
+                if (single != null && single.completed && single.transferId != lastHandledId) {
+                    lastHandledId = single.transferId
+                    sfxPlayer.play(
+                        if (single.ok) CelestialSfx.INCOMING_ARRIVE else CelestialSfx.CANCEL_DISMISS,
+                    )
+                }
+            }
+        }
+        appScope.launch(Dispatchers.Default) {
+            var lastHandledId: String? = null
+            repository.activeIncomingBatch.collect { batch ->
+                if (batch != null && batch.finished && batch.batchId != lastHandledId) {
+                    lastHandledId = batch.batchId
+                    val arrivedOk = !batch.cancelled && batch.completedCount > 0
+                    sfxPlayer.play(
+                        if (arrivedOk) CelestialSfx.INCOMING_ARRIVE else CelestialSfx.CANCEL_DISMISS,
+                    )
+                }
+            }
+        }
+        appScope.launch(Dispatchers.Default) {
+            var lastHandledId: String? = null
+            repository.activeOutgoing.collect { out ->
+                if (out != null && out.completed && out.transferId != lastHandledId) {
+                    lastHandledId = out.transferId
+                    if (out.ok) {
+                        sfxPlayer.playIfNotRecent(CelestialSfx.PORTAL_SWALLOW, 1_500L)
+                    } else {
+                        sfxPlayer.play(CelestialSfx.CANCEL_DISMISS)
+                    }
+                }
+            }
+        }
+        appScope.launch(Dispatchers.Default) {
+            var lastHandledId: String? = null
+            repository.activeOutgoingBatch.collect { batch ->
+                if (batch != null && batch.completed && batch.batchId != lastHandledId) {
+                    lastHandledId = batch.batchId
+                    if (!batch.cancelled && batch.ok) {
+                        sfxPlayer.playIfNotRecent(CelestialSfx.PORTAL_SWALLOW, 1_500L)
+                    } else {
+                        sfxPlayer.play(CelestialSfx.CANCEL_DISMISS)
+                    }
+                }
+            }
+        }
     }
 
     private fun handleBleBeaconSeen(lanIp: String, httpPort: Int) {
@@ -279,7 +345,12 @@ class VelaApp : Application() {
     }
 
     fun respondGuestRequest(transferId: String, accepted: Boolean) {
-        if (accepted) haptics.suctionThud() else haptics.hoverTick()
+        if (accepted) {
+            haptics.suctionThud()
+        } else {
+            haptics.hoverTick()
+            sfxPlayer.play(CelestialSfx.CANCEL_DISMISS)
+        }
         repository.resolvePendingGuestRequest(transferId, accepted)
     }
 
@@ -550,6 +621,7 @@ class VelaApp : Application() {
                 )
             )
             haptics.suctionThud()
+            sfxPlayer.play(CelestialSfx.INCOMING_ARRIVE)
             bleProximity.startOrRefresh()
             appScope.launch {
                 val resp = PairRespondPayload(
@@ -629,6 +701,7 @@ class VelaApp : Application() {
                 )
             )
             haptics.suctionThud()
+            sfxPlayer.play(CelestialSfx.INCOMING_ARRIVE)
             showToast("Paired with ${payload.fromName}")
             bleProximity.startOrRefresh()
             val autoBeamCb = pendingNfcBeamCallback
@@ -653,6 +726,7 @@ class VelaApp : Application() {
             appScope.launch { pollPairedReachabilityOnce() }
         } else {
             bleProximity.triggerCooldownForDevice(payload.fromId)
+            sfxPlayer.play(CelestialSfx.CANCEL_DISMISS)
             showToast("${payload.fromName} declined pairing")
         }
     }
@@ -935,9 +1009,11 @@ class VelaApp : Application() {
                 )
             )
             haptics.suctionThud()
+            sfxPlayer.play(CelestialSfx.INCOMING_ARRIVE)
             bleProximity.startOrRefresh()
         } else {
             bleProximity.triggerCooldownForDevice(cur.peerId)
+            sfxPlayer.play(CelestialSfx.CANCEL_DISMISS)
         }
         setPendingPairWithExpiry(null)
 
@@ -1012,6 +1088,9 @@ class VelaApp : Application() {
             FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         }.getOrNull() ?: return
         clipboardSync.applyIncomingImageUri(uri, hash = hash, mime = mime)
+        if (config.soundEnabled && config.clipboardSoundEnabled) {
+            sfxPlayer.play(CelestialSfx.CLIPBOARD_TICK)
+        }
         val id = "clip-img-$hash"
         repository.showPassiveClipBanner(
             id = id,
@@ -1043,6 +1122,9 @@ class VelaApp : Application() {
 
         if (passive) {
             if (!config.autoClipboardSync) return
+            if (config.soundEnabled && config.clipboardSoundEnabled) {
+                sfxPlayer.play(CelestialSfx.CLIPBOARD_TICK)
+            }
             repository.showPassiveClipBanner(transferId, fromName, text)
             appScope.launch {
                 delay(1400L)
@@ -1576,6 +1658,14 @@ class VelaApp : Application() {
                 CacheHygiene.pruneStartupCache(cacheDir)
             }
         }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            releaseSfxIfInitialized()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        releaseSfxIfInitialized()
     }
 
     fun showToast(msg: String) {

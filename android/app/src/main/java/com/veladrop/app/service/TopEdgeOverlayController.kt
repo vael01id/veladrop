@@ -122,6 +122,7 @@ import com.veladrop.app.ui.shaders.portalCardWarp
 import com.veladrop.app.ui.shaders.rememberShaderTime
 import com.veladrop.app.ui.theme.VelaTheme
 import com.veladrop.app.ui.theme.HmosTheme
+import com.veladrop.app.util.CelestialSfx
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -638,6 +639,7 @@ class TopEdgeOverlayController(
                 dragHoveredDeviceId = null
                 attachDragComposePortal()
                 app.haptics.portalPull()
+                app.sfxPlayer.play(CelestialSfx.PORTAL_OPEN)
                 val stripPx = (230 * density).toInt()
                 updateDragWindowBounds(
                     width = WindowManager.LayoutParams.MATCH_PARENT,
@@ -689,6 +691,7 @@ class TopEdgeOverlayController(
                 val clip = event.clipData
                 if (inCommitZone && chosen != null && clip != null) {
                     app.haptics.suctionThud()
+                    app.sfxPlayer.play(CelestialSfx.PORTAL_SWALLOW)
                     val staged = dispatchClipDataSynchronously(clip, chosen)
                     dragDropThumb = staged.firstOrNull()?.let { decodeDropThumb(it) }
                     val w = view.width.coerceAtLeast(1).toFloat()
@@ -927,6 +930,7 @@ class TopEdgeOverlayController(
 
     private fun launchGlobalQuickSheet() {
         app.haptics.portalPull()
+        app.sfxPlayer.play(CelestialSfx.PORTAL_OPEN)
         runCatching {
             val intent = Intent(app, QuickBeamSheetActivity::class.java).apply {
                 addFlags(
@@ -1049,6 +1053,9 @@ class TopEdgeOverlayController(
                 removePerimeterPillOverlay()
                 lastIncomingId = batch.batchId
                 app.haptics.incomingWave()
+                if (!batch.finished) {
+                    app.sfxPlayer.play(CelestialSfx.PORTAL_OPEN)
+                }
             }
             if (batch.finished) {
                 autoMinimizeJob?.cancel()
@@ -1089,6 +1096,9 @@ class TopEdgeOverlayController(
                 removePerimeterPillOverlay()
                 lastIncomingId = single.transferId
                 app.haptics.incomingWave()
+                if (!single.completed) {
+                    app.sfxPlayer.play(CelestialSfx.PORTAL_OPEN)
+                }
             }
             if (single.completed) {
                 autoMinimizeJob?.cancel()

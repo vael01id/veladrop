@@ -138,6 +138,24 @@ class VelaConfig(context: Context) {
             prefs.edit().putString(KEY_DISMISSED_UPDATE_VERSION, value.trim()).apply()
         }
 
+    var soundEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SOUND_ENABLED, DEFAULT_SOUND_ENABLED)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SOUND_ENABLED, value).apply()
+        }
+
+    var soundVolume: Int
+        get() = clampSoundVolume(prefs.getInt(KEY_SOUND_VOLUME, DEFAULT_SOUND_VOLUME))
+        set(value) {
+            prefs.edit().putInt(KEY_SOUND_VOLUME, clampSoundVolume(value)).apply()
+        }
+
+    var clipboardSoundEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLIPBOARD_SOUND_ENABLED, DEFAULT_CLIPBOARD_SOUND_ENABLED)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CLIPBOARD_SOUND_ENABLED, value).apply()
+        }
+
     fun loadPairedDevices(): List<PairedDeviceRecord> {
         val raw = prefs.getString(KEY_PAIRED_DEVICES, null) ?: return emptyList()
         return runCatching {
@@ -305,7 +323,13 @@ class VelaConfig(context: Context) {
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_LAST_UPDATE_CHECK_AT = "last_update_check_at"
         private const val KEY_DISMISSED_UPDATE_VERSION = "dismissed_update_version"
+        private const val KEY_SOUND_ENABLED = "sound_enabled"
+        private const val KEY_SOUND_VOLUME = "sound_volume"
+        private const val KEY_CLIPBOARD_SOUND_ENABLED = "clipboard_sound_enabled"
         private const val KEY_PAIRED_DEVICES = "paired_devices_json"
+        const val DEFAULT_SOUND_ENABLED = true
+        const val DEFAULT_SOUND_VOLUME = 40
+        const val DEFAULT_CLIPBOARD_SOUND_ENABLED = false
         const val DEFAULT_DROP_DIR = "/storage/emulated/0/Download/Vela"
         const val GALLERY_DIR = "/storage/emulated/0/Pictures/Vela"
         const val MOVIES_DIR = "/storage/emulated/0/Movies/Vela"
@@ -438,5 +462,7 @@ class VelaConfig(context: Context) {
             hasBatteryExemption: Boolean,
             setupCardDismissed: Boolean,
         ): Boolean = !setupCardDismissed && (!hasOverlayPermission || !hasBatteryExemption)
+
+        fun clampSoundVolume(volume: Int): Int = volume.coerceIn(0, 100)
     }
 }

@@ -1180,6 +1180,30 @@ async fn dispatch_rpc(
             let a: A = parse_args(args)?;
             Ok(serde_json::to_value(core.set_auto_check_updates(a.enabled)).unwrap())
         }
+        "vela_set_sound_enabled" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_sound_enabled(a.enabled)).unwrap())
+        }
+        "vela_set_sound_volume" => {
+            #[derive(Deserialize)]
+            struct A {
+                volume: u8,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_sound_volume(a.volume)).unwrap())
+        }
+        "vela_set_clipboard_sound_enabled" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_clipboard_sound_enabled(a.enabled)).unwrap())
+        }
         "vela_check_for_updates" => {
             #[derive(Deserialize)]
             struct A {

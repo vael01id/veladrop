@@ -28,6 +28,9 @@ pub struct DesktopConfig {
     pub start_on_login: bool,
     pub start_on_login_configured: bool,
     pub auto_check_updates: bool,
+    pub sound_enabled: bool,
+    pub sound_volume: u8,
+    pub clipboard_sound_enabled: bool,
     pub last_update_check_at: Option<u64>,
     pub dismissed_update_version: Option<String>,
     pub active_target_id: Option<String>,
@@ -73,11 +76,39 @@ pub struct StoredConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_check_updates: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_enabled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_sound_volume"
+    )]
+    pub sound_volume: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard_sound_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_update_check_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed_update_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_target_id: Option<String>,
+}
+
+pub const DEFAULT_SOUND_VOLUME: u8 = 40;
+
+pub fn clamp_sound_volume(volume: u8) -> u8 {
+    volume.min(100)
+}
+
+pub fn resolve_sound_volume(stored_volume: Option<u8>) -> u8 {
+    clamp_sound_volume(stored_volume.unwrap_or(DEFAULT_SOUND_VOLUME))
+}
+
+fn deserialize_opt_sound_volume<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<i64>::deserialize(deserializer)?;
+    Ok(raw.map(|v| clamp_sound_volume(v.clamp(0, 100) as u8)))
 }
 
 pub fn resolve_start_on_login_default(stored_pref: Option<bool>) -> bool {
@@ -386,6 +417,9 @@ pub fn load_config() -> DesktopConfig {
         start_on_login: resolve_start_on_login_default(stored.start_on_login),
         start_on_login_configured: stored.start_on_login.is_some(),
         auto_check_updates: stored.auto_check_updates.unwrap_or(true),
+        sound_enabled: stored.sound_enabled.unwrap_or(true),
+        sound_volume: resolve_sound_volume(stored.sound_volume),
+        clipboard_sound_enabled: stored.clipboard_sound_enabled.unwrap_or(false),
         last_update_check_at: stored.last_update_check_at,
         dismissed_update_version: stored
             .dismissed_update_version

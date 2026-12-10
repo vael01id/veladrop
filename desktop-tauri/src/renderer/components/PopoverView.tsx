@@ -33,6 +33,7 @@ import { TrayActivityView } from './popover/TrayActivityView';
 import { TrayConnectView } from './popover/TrayConnectView';
 import { TrayMainView } from './popover/TrayMainView';
 import { TraySettingsView } from './popover/TraySettingsView';
+import { clampSoundVolume, releaseSfxAudio } from '../utils/sfxPlayer';
 
 export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }) {
   const isMockPreview = useMemo(() => readUrlQueryParam('preview') === 'mock', []);
@@ -89,6 +90,9 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   const [dismissedUpdateLocal, setDismissedUpdateLocal] = useState<string | null>(null);
   const [mockAutoCheckOverride, setMockAutoCheckOverride] = useState<boolean | null>(null);
   const [mockUpdateOverride, setMockUpdateOverride] = useState<UpdateStateSnapshot | null>(null);
+  const [mockSoundEnabledOverride, setMockSoundEnabledOverride] = useState<boolean | null>(null);
+  const [mockSoundVolumeOverride, setMockSoundVolumeOverride] = useState<number | null>(null);
+  const [mockClipboardSoundOverride, setMockClipboardSoundOverride] = useState<boolean | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -107,6 +111,12 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', resolvedTheme);
   }, [resolvedTheme]);
+
+  useEffect(() => {
+    return () => {
+      releaseSfxAudio();
+    };
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: light)');
@@ -746,6 +756,18 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     isMockPreview && mockAutoCheckOverride !== null
       ? mockAutoCheckOverride
       : (state.autoCheckUpdates ?? true);
+  const effectiveSoundEnabled =
+    isMockPreview && mockSoundEnabledOverride !== null
+      ? mockSoundEnabledOverride
+      : (state.soundEnabled ?? true);
+  const effectiveSoundVolume =
+    isMockPreview && mockSoundVolumeOverride !== null
+      ? mockSoundVolumeOverride
+      : clampSoundVolume(state.soundVolume ?? 40);
+  const effectiveClipboardSoundEnabled =
+    isMockPreview && mockClipboardSoundOverride !== null
+      ? mockClipboardSoundOverride
+      : (state.clipboardSoundEnabled ?? false);
   const effectiveUpdateState =
     isMockPreview && mockUpdateOverride ? mockUpdateOverride : state.updateState;
   const showUpdateBanner = useMemo(
@@ -762,6 +784,39 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
       if (isMockPreview) setMockAutoCheckOverride(!next);
     }
   }, [effectiveAutoCheckUpdates, isMockPreview]);
+
+  const handleToggleSoundEnabled = useCallback(async () => {
+    const next = !effectiveSoundEnabled;
+    if (isMockPreview) setMockSoundEnabledOverride(next);
+    try {
+      await window.vela.setSoundEnabled(next);
+    } catch {
+      if (isMockPreview) setMockSoundEnabledOverride(!next);
+    }
+  }, [effectiveSoundEnabled, isMockPreview]);
+
+  const handleChangeSoundVolume = useCallback(
+    async (volume: number) => {
+      const clamped = clampSoundVolume(volume);
+      if (isMockPreview) setMockSoundVolumeOverride(clamped);
+      try {
+        await window.vela.setSoundVolume(clamped);
+      } catch {
+        // Ignore transient IPC error while dragging slider
+      }
+    },
+    [isMockPreview]
+  );
+
+  const handleToggleClipboardSoundEnabled = useCallback(async () => {
+    const next = !effectiveClipboardSoundEnabled;
+    if (isMockPreview) setMockClipboardSoundOverride(next);
+    try {
+      await window.vela.setClipboardSoundEnabled(next);
+    } catch {
+      if (isMockPreview) setMockClipboardSoundOverride(!next);
+    }
+  }, [effectiveClipboardSoundEnabled, isMockPreview]);
 
   const handleCheckForUpdates = useCallback(async () => {
     if (updateCheckBusy) return;
@@ -987,6 +1042,12 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onCheckForUpdates={() => void handleCheckForUpdates()}
           onInstallUpdate={() => void handleInstallUpdate()}
           onOpenRelease={handleOpenRelease}
+          soundEnabled={effectiveSoundEnabled}
+          soundVolume={effectiveSoundVolume}
+          clipboardSoundEnabled={effectiveClipboardSoundEnabled}
+          onToggleSoundEnabled={() => void handleToggleSoundEnabled()}
+          onChangeSoundVolume={(v) => void handleChangeSoundVolume(v)}
+          onToggleClipboardSoundEnabled={() => void handleToggleClipboardSoundEnabled()}
         />
       )}
 

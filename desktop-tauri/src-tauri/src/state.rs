@@ -41,6 +41,9 @@ pub struct AppRuntimeState {
     pub ble_proximity_enabled: bool,
     pub start_on_login: bool,
     pub auto_check_updates: bool,
+    pub sound_enabled: bool,
+    pub sound_volume: u8,
+    pub clipboard_sound_enabled: bool,
     pub update_state: UpdateStateSnapshot,
     pub update_checksums_url: Option<String>,
     pub ble_status: BleProximityStatus,
@@ -113,6 +116,9 @@ impl AppRuntimeState {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             platform: current_platform().to_string(),
             auto_check_updates: self.auto_check_updates,
+            sound_enabled: self.sound_enabled,
+            sound_volume: self.sound_volume,
+            clipboard_sound_enabled: self.clipboard_sound_enabled,
             update_state: self.update_state.clone(),
         }
     }

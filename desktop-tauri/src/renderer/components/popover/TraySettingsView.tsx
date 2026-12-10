@@ -1,5 +1,7 @@
 import { ArrowLeft, Check, ChevronRight, Copy } from 'lucide-react';
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopStateSnapshot, UpdateStateSnapshot } from '../../../shared/ipc';
+import { clampSoundVolume, playCelestialSfx } from '../../utils/sfxPlayer';
 import { MonochromeSwitch, VelaMark } from './PopoverPrimitives';
 import {
   type AppearancePref,
@@ -32,6 +34,12 @@ export interface TraySettingsViewProps {
   onCheckForUpdates: () => void;
   onInstallUpdate: () => void;
   onOpenRelease: () => void;
+  soundEnabled: boolean;
+  soundVolume: number;
+  clipboardSoundEnabled: boolean;
+  onToggleSoundEnabled: () => void;
+  onChangeSoundVolume: (volume: number) => void;
+  onToggleClipboardSoundEnabled: () => void;
 }
 
 export function TraySettingsView({
@@ -58,7 +66,102 @@ export function TraySettingsView({
   onCheckForUpdates,
   onInstallUpdate,
   onOpenRelease,
+  soundEnabled,
+  soundVolume,
+  clipboardSoundEnabled,
+  onToggleSoundEnabled,
+  onChangeSoundVolume,
+  onToggleClipboardSoundEnabled,
 }: TraySettingsViewProps) {
+  const normalizedSoundVolume = clampSoundVolume(soundVolume);
+  const [draftVolume, setDraftVolume] = useState(normalizedSoundVolume);
+  const isDraggingVolumeRef = useRef(false);
+  const volumeCommitTimerRef = useRef<number | null>(null);
+  const volumePreviewTimerRef = useRef<number | null>(null);
+  const lastPreviewRef = useRef<{ value: number; at: number }>({ value: -1, at: 0 });
+  const pendingVolumeRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!isDraggingVolumeRef.current) {
+      setDraftVolume(normalizedSoundVolume);
+    }
+  }, [normalizedSoundVolume]);
+
+  useEffect(() => {
+    return () => {
+      if (volumeCommitTimerRef.current !== null) {
+        window.clearTimeout(volumeCommitTimerRef.current);
+      }
+      if (volumePreviewTimerRef.current !== null) {
+        window.clearTimeout(volumePreviewTimerRef.current);
+      }
+    };
+  }, []);
+
+  const playVolumePreview = useCallback(
+    (vol: number) => {
+      if (!soundEnabled || vol <= 0) return;
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (lastPreviewRef.current.value === vol && now - lastPreviewRef.current.at < 140) {
+        return;
+      }
+      lastPreviewRef.current = { value: vol, at: now };
+      playCelestialSfx('incoming_arrive', { enabled: true, volume: vol });
+    },
+    [soundEnabled]
+  );
+
+  const flushVolumeChange = useCallback(
+    (vol: number, playPreview: boolean) => {
+      const clamped = clampSoundVolume(vol);
+      if (volumeCommitTimerRef.current !== null) {
+        window.clearTimeout(volumeCommitTimerRef.current);
+        volumeCommitTimerRef.current = null;
+      }
+      if (volumePreviewTimerRef.current !== null) {
+        window.clearTimeout(volumePreviewTimerRef.current);
+        volumePreviewTimerRef.current = null;
+      }
+      pendingVolumeRef.current = null;
+      onChangeSoundVolume(clamped);
+      if (playPreview) {
+        playVolumePreview(clamped);
+      }
+    },
+    [onChangeSoundVolume, playVolumePreview]
+  );
+
+  const handleVolumeInput = useCallback(
+    (nextRaw: number) => {
+      const next = clampSoundVolume(nextRaw);
+      setDraftVolume(next);
+      pendingVolumeRef.current = next;
+
+      if (volumeCommitTimerRef.current !== null) {
+        window.clearTimeout(volumeCommitTimerRef.current);
+      }
+      volumeCommitTimerRef.current = window.setTimeout(() => {
+        volumeCommitTimerRef.current = null;
+        if (pendingVolumeRef.current !== null) {
+          onChangeSoundVolume(pendingVolumeRef.current);
+        }
+      }, 120);
+
+      if (volumePreviewTimerRef.current !== null) {
+        window.clearTimeout(volumePreviewTimerRef.current);
+      }
+      volumePreviewTimerRef.current = window.setTimeout(() => {
+        volumePreviewTimerRef.current = null;
+        playVolumePreview(next);
+      }, 180);
+    },
+    [onChangeSoundVolume, playVolumePreview]
+  );
+
+  const handleVolumeCommit = useCallback(() => {
+    isDraggingVolumeRef.current = false;
+    flushVolumeChange(pendingVolumeRef.current ?? draftVolume, true);
+  }, [draftVolume, flushVolumeChange]);
   const currentVersionRaw = state.appVersion || updateState?.currentVersion || '2.1.8';
   const currentVersionClean = normalizeVersionString(currentVersionRaw) || '2.1';
   const currentVersionTag = formatVersionTag(currentVersionRaw) || 'v2.1';
@@ -211,6 +314,78 @@ export function TraySettingsView({
                 </button>
               ))}
             </div>
+          </div>
+        </div>
+
+        <div className="tray-section-title tray-settings-sec-title">AUDIO</div>
+        <div className="tray-group-card">
+          <div className="tray-group-row">
+            <div className="tray-group-copy">
+              <div className="tray-group-label">Portal Sounds</div>
+            </div>
+            <MonochromeSwitch
+              checked={soundEnabled}
+              label="Portal Sounds"
+              onToggle={onToggleSoundEnabled}
+            />
+          </div>
+
+          <div className={`tray-group-row tray-audio-volume-row ${!soundEnabled ? 'is-disabled' : ''}`}>
+            <div className="tray-audio-volume-head">
+              <label className="tray-group-label" htmlFor="vela-sound-volume">
+                Volume
+              </label>
+              <span className="tray-mono tray-audio-volume-val">{draftVolume}%</span>
+            </div>
+            <input
+              id="vela-sound-volume"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={draftVolume}
+              disabled={!soundEnabled}
+              aria-label="Portal Sounds Volume"
+              className="tray-range"
+              style={{ '--slider-pct': `${draftVolume}%` } as CSSProperties}
+              onPointerDown={() => {
+                isDraggingVolumeRef.current = true;
+              }}
+              onChange={(e) => handleVolumeInput(Number(e.target.value))}
+              onPointerUp={handleVolumeCommit}
+              onKeyUp={(e) => {
+                if (
+                  e.key === 'ArrowLeft' ||
+                  e.key === 'ArrowRight' ||
+                  e.key === 'ArrowUp' ||
+                  e.key === 'ArrowDown' ||
+                  e.key === 'Home' ||
+                  e.key === 'End' ||
+                  e.key === 'PageUp' ||
+                  e.key === 'PageDown'
+                ) {
+                  handleVolumeCommit();
+                }
+              }}
+              onBlur={() => {
+                if (isDraggingVolumeRef.current || pendingVolumeRef.current !== null) {
+                  handleVolumeCommit();
+                }
+              }}
+            />
+          </div>
+
+          <div className={`tray-group-row tray-audio-sub-row ${!soundEnabled ? 'is-disabled' : ''}`}>
+            <div className="tray-group-copy">
+              <div className="tray-group-label">Clipboard Sync Sound</div>
+              <div className="tray-group-sub">Soft tick on clipboard sync</div>
+            </div>
+            <MonochromeSwitch
+              checked={clipboardSoundEnabled}
+              disabled={!soundEnabled}
+              label="Clipboard Sync Sound"
+              onToggle={onToggleClipboardSoundEnabled}
+            />
           </div>
         </div>
 

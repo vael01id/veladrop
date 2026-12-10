@@ -833,6 +833,9 @@ pub struct DesktopStateSnapshot {
     pub app_version: String,
     pub platform: String,
     pub auto_check_updates: bool,
+    pub sound_enabled: bool,
+    pub sound_volume: u8,
+    pub clipboard_sound_enabled: bool,
     pub update_state: UpdateStateSnapshot,
 }
 

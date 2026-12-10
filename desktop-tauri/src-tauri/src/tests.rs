@@ -44,6 +44,9 @@ fn make_test_config(dir: &PathBuf) -> DesktopConfig {
         start_on_login: false,
         start_on_login_configured: true,
         auto_check_updates: true,
+        sound_enabled: true,
+        sound_volume: 40,
+        clipboard_sound_enabled: false,
         last_update_check_at: None,
         dismissed_update_version: None,
         active_target_id: None,
@@ -1848,6 +1851,105 @@ fn copy_item_suppress_sync_only_blocks_echo_not_local_copy() {
         assert!(g.last_incoming_clip_hash.is_empty());
         assert_eq!(g.last_incoming_clip_at, 0);
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sound_config_backward_compat_defaults_and_clamping() {
+    use crate::config::{clamp_sound_volume, resolve_sound_volume, DEFAULT_SOUND_VOLUME};
+
+    assert_eq!(DEFAULT_SOUND_VOLUME, 40);
+    assert_eq!(clamp_sound_volume(0), 0);
+    assert_eq!(clamp_sound_volume(40), 40);
+    assert_eq!(clamp_sound_volume(100), 100);
+    assert_eq!(clamp_sound_volume(180), 100);
+    assert_eq!(clamp_sound_volume(250), 100);
+    assert_eq!(clamp_sound_volume(255), 100);
+
+    // Old config.json missing all 3 sound fields must deserialize cleanly and resolve defaults.
+    let legacy_json = r#"{
+        "deviceId": "pc-legacy01",
+        "name": "LegacyPC",
+        "autoClipboardSync": true
+    }"#;
+    let legacy: StoredConfig = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(legacy.sound_enabled, None);
+    assert_eq!(legacy.sound_volume, None);
+    assert_eq!(legacy.clipboard_sound_enabled, None);
+    assert!(legacy.sound_enabled.unwrap_or(true));
+    assert_eq!(resolve_sound_volume(legacy.sound_volume), 40);
+    assert!(!legacy.clipboard_sound_enabled.unwrap_or(false));
+
+    // Out-of-range stored soundVolume (e.g. 250) must clamp to 100 without failing parse.
+    let high_vol: StoredConfig =
+        serde_json::from_str(r#"{"soundVolume": 250, "soundEnabled": false}"#).unwrap();
+    assert_eq!(high_vol.sound_enabled, Some(false));
+    assert_eq!(high_vol.sound_volume, Some(100));
+    assert_eq!(resolve_sound_volume(high_vol.sound_volume), 100);
+
+    let overflow_vol: StoredConfig = serde_json::from_str(r#"{"soundVolume": 999}"#).unwrap();
+    assert_eq!(resolve_sound_volume(overflow_vol.sound_volume), 100);
+
+    let neg_vol: StoredConfig = serde_json::from_str(r#"{"soundVolume": -12}"#).unwrap();
+    assert_eq!(resolve_sound_volume(neg_vol.sound_volume), 0);
+
+    let zero_vol: StoredConfig = serde_json::from_str(r#"{"soundVolume": 0}"#).unwrap();
+    assert_eq!(resolve_sound_volume(zero_vol.sound_volume), 0);
+}
+
+#[test]
+fn sound_core_setters_clamp_persist_and_reflect_in_snapshot() {
+    use crate::core::VelaCore;
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("sound-prefs");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = VelaCore::initialize_from_config(cfg.clone());
+
+    let snap0 = core.get_snapshot();
+    assert!(snap0.sound_enabled);
+    assert_eq!(snap0.sound_volume, 40);
+    assert!(!snap0.clipboard_sound_enabled);
+
+    let snap0_json = serde_json::to_value(&snap0).unwrap();
+    assert_eq!(snap0_json["soundEnabled"], serde_json::json!(true));
+    assert_eq!(snap0_json["soundVolume"], serde_json::json!(40));
+    assert_eq!(snap0_json["clipboardSoundEnabled"], serde_json::json!(false));
+
+    assert!(!core.set_sound_enabled(false));
+    assert_eq!(core.set_sound_volume(180), 100);
+    assert!(core.set_clipboard_sound_enabled(true));
+
+    let snap1 = core.get_snapshot();
+    assert!(!snap1.sound_enabled);
+    assert_eq!(snap1.sound_volume, 100);
+    assert!(snap1.clipboard_sound_enabled);
+
+    let saved_raw = fs::read_to_string(&cfg.config_path).unwrap();
+    let saved_val: serde_json::Value = serde_json::from_str(&saved_raw).unwrap();
+    assert_eq!(saved_val["soundEnabled"], serde_json::json!(false));
+    assert_eq!(saved_val["soundVolume"], serde_json::json!(100));
+    assert_eq!(saved_val["clipboardSoundEnabled"], serde_json::json!(true));
+
+    let parsed: StoredConfig = serde_json::from_str(&saved_raw).unwrap();
+    assert_eq!(parsed.sound_enabled, Some(false));
+    assert_eq!(parsed.sound_volume, Some(100));
+    assert_eq!(parsed.clipboard_sound_enabled, Some(true));
+
+    // Normal in-range updates persist cleanly without clobbering sibling keys.
+    assert!(core.set_sound_enabled(true));
+    assert_eq!(core.set_sound_volume(65), 65);
+    let snap2 = core.get_snapshot();
+    assert!(snap2.sound_enabled);
+    assert_eq!(snap2.sound_volume, 65);
+    assert!(snap2.clipboard_sound_enabled);
+
+    let parsed2: StoredConfig =
+        serde_json::from_str(&fs::read_to_string(&cfg.config_path).unwrap()).unwrap();
+    assert_eq!(parsed2.sound_enabled, Some(true));
+    assert_eq!(parsed2.sound_volume, Some(65));
+    assert_eq!(parsed2.clipboard_sound_enabled, Some(true));
 
     let _ = fs::remove_dir_all(&dir);
 }

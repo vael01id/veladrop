@@ -1,9 +1,8 @@
-import type { VelaApi } from '../shared/ipc';
-
-declare global {
-  interface Window {
-    vela: VelaApi;
-  }
+interface Window {
+  vela: import('../shared/ipc').VelaApi;
 }
 
-export {};
+declare module '*.wav' {
+  const src: string;
+  export default src;
+}

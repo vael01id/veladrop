@@ -72,9 +72,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.veladrop.app.VelaApp
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.ui.haptics.VelaHaptics
+import com.veladrop.app.util.CelestialSfx
 import com.veladrop.app.ui.shaders.PORTAL_CANVAS_HEIGHT_DP
 import com.veladrop.app.ui.shaders.computePortalArchMetrics
 import com.veladrop.app.ui.shaders.portalBackdropWarp
@@ -175,6 +177,7 @@ fun QuickDragBeamHost(
     content: @Composable (DragPortalState) -> Unit,
 ) {
     val palette = HmosTheme.colors
+    val sfxContext = LocalContext.current
     val density = LocalDensity.current.density
     val state = remember { DragPortalState() }
     val suctionProgress = remember { Animatable(0f) }
@@ -184,6 +187,11 @@ fun QuickDragBeamHost(
     var portalHoldActive by remember { mutableStateOf(false) }
 
     val isDragging = state.draggedItem != null
+    LaunchedEffect(isDragging) {
+        if (isDragging) {
+            (sfxContext.applicationContext as? VelaApp)?.sfxPlayer?.play(CelestialSfx.PORTAL_OPEN)
+        }
+    }
     val isIngesting = ingestAnim.value > 0.002f && ingestAnim.value < 0.998f
     val dragProx = if (state.suctionAnim != null || isIngesting || portalHoldActive) 1f else state.dragProximity()
     val portalVisible = (isDragging && dragProx > 0.01f) || state.suctionAnim != null || isIngesting || portalHoldActive
@@ -254,6 +262,7 @@ fun QuickDragBeamHost(
     LaunchedEffect(state.suctionAnim) {
         val anim = state.suctionAnim
         if (anim != null) {
+            (sfxContext.applicationContext as? VelaApp)?.sfxPlayer?.play(CelestialSfx.PORTAL_SWALLOW)
             ingestKey += 1
             suctionProgress.snapTo(0f)
             suctionProgress.animateTo(

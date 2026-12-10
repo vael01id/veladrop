@@ -701,6 +701,45 @@ async fn vela_set_auto_check_updates(
 }
 
 #[tauri::command]
+async fn vela_set_sound_enabled(
+    client: State<'_, Arc<UiBridgeClient>>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_sound_enabled",
+            serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_set_sound_volume(
+    client: State<'_, Arc<UiBridgeClient>>,
+    volume: u8,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_sound_volume",
+            serde_json::json!({ "volume": volume }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_set_clipboard_sound_enabled(
+    client: State<'_, Arc<UiBridgeClient>>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_clipboard_sound_enabled",
+            serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+}
+
+#[tauri::command]
 async fn vela_check_for_updates(
     client: State<'_, Arc<UiBridgeClient>>,
     force: Option<bool>,
@@ -1053,6 +1092,9 @@ fn main() {
             vela_set_ble_proximity_enabled,
             vela_set_start_on_login,
             vela_set_auto_check_updates,
+            vela_set_sound_enabled,
+            vela_set_sound_volume,
+            vela_set_clipboard_sound_enabled,
             vela_check_for_updates,
             vela_install_update,
             vela_dismiss_update,

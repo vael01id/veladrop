@@ -455,6 +455,7 @@ class VelaService : Service() {
         app.discoveryManager.stop()
         app.httpReceiver.stop()
         app.wsClient.stop()
+        app.releaseSfxIfInitialized()
         serviceScope.cancel()
         super.onDestroy()
     }

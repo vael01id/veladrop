@@ -251,6 +251,9 @@ export interface DesktopStateSnapshot {
   platform?: 'windows' | 'linux' | 'macos' | string;
   autoCheckUpdates?: boolean;
   updateState?: UpdateStateSnapshot;
+  soundEnabled?: boolean;
+  soundVolume?: number;
+  clipboardSoundEnabled?: boolean;
 }
 
 export interface VelaApi {
@@ -299,6 +302,9 @@ export interface VelaApi {
   setBleProximityEnabled: (enabled: boolean) => Promise<boolean>;
   setStartOnLogin: (enabled: boolean) => Promise<boolean>;
   setAutoCheckUpdates: (enabled: boolean) => Promise<boolean>;
+  setSoundEnabled: (enabled: boolean) => Promise<boolean>;
+  setSoundVolume: (volume: number) => Promise<number>;
+  setClipboardSoundEnabled: (enabled: boolean) => Promise<boolean>;
   checkForUpdates: (force?: boolean) => Promise<UpdateStateSnapshot>;
   installUpdate: () => Promise<{ ok: boolean; error?: string }>;
   dismissUpdate: (version: string) => Promise<{ ok: boolean }>;

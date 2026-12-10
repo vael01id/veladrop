@@ -25,7 +25,10 @@ import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -47,6 +51,7 @@ import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.data.UpdatePhase
 import com.veladrop.app.data.UpdateUiState
+import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcStatus
@@ -61,6 +66,7 @@ import com.veladrop.app.ui.components.QuietGlassButton
 import com.veladrop.app.ui.components.celestialIslandSurface
 import com.veladrop.app.ui.haptics.VelaHaptics
 import com.veladrop.app.ui.theme.HmosTheme
+import kotlin.math.roundToInt
 
 @Composable
 internal fun GuidedPermissionDialog(
@@ -290,6 +296,13 @@ internal fun HomeSettingsDialog(
     currentTsServer: String,
     permissions: List<PermissionStatusItem>,
     updateState: UpdateUiState = UpdateUiState(),
+    soundEnabled: Boolean = VelaConfig.DEFAULT_SOUND_ENABLED,
+    soundVolume: Int = VelaConfig.DEFAULT_SOUND_VOLUME,
+    clipboardSoundEnabled: Boolean = VelaConfig.DEFAULT_CLIPBOARD_SOUND_ENABLED,
+    onToggleSoundEnabled: (Boolean) -> Unit = {},
+    onChangeSoundVolume: (Int) -> Unit = {},
+    onPreviewSoundVolume: (Int) -> Unit = {},
+    onToggleClipboardSound: (Boolean) -> Unit = {},
     onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
     onCheckForUpdates: () -> Unit = {},
     onDownloadOrInstallUpdate: () -> Unit = {},
@@ -368,6 +381,158 @@ internal fun HomeSettingsDialog(
                     }
                 }
             }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Audio",
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.4.sp,
+                modifier = Modifier.padding(start = 2.dp),
+            )
+            val audioCardShape = RoundedCornerShape(12.dp)
+            val clampedVolume = VelaConfig.clampSoundVolume(soundVolume)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(audioCardShape)
+                    .background(palette.backgroundElevated)
+                    .border(0.75.dp, palette.hairline, audioCardShape),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleSoundEnabled(!soundEnabled) }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Portal Sounds",
+                            color = palette.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "Tactile chimes for portals and transfers",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 2,
+                        )
+                    }
+                    CelestialSwitch(
+                        checked = soundEnabled,
+                        onCheckedChange = onToggleSoundEnabled,
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    thickness = 0.6.dp,
+                    color = palette.hairline,
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (soundEnabled) 1f else 0.42f)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Volume",
+                            color = palette.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "$clampedVolume%",
+                            color = palette.textSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = clampedVolume.toFloat(),
+                        onValueChange = { raw ->
+                            val next = VelaConfig.clampSoundVolume(raw.roundToInt())
+                            if (next != clampedVolume) {
+                                onChangeSoundVolume(next)
+                            }
+                        },
+                        onValueChangeFinished = {
+                            if (soundEnabled) {
+                                onPreviewSoundVolume(clampedVolume)
+                            }
+                        },
+                        valueRange = 0f..100f,
+                        enabled = soundEnabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.pearlBg,
+                            activeTrackColor = palette.pearlBg,
+                            inactiveTrackColor = Color(0xFF2B3140),
+                            activeTickColor = Color.Transparent,
+                            inactiveTickColor = Color.Transparent,
+                            disabledThumbColor = palette.textMuted,
+                            disabledActiveTrackColor = palette.textMuted,
+                            disabledInactiveTrackColor = Color(0xFF1E2330),
+                            disabledActiveTickColor = Color.Transparent,
+                            disabledInactiveTickColor = Color.Transparent,
+                        ),
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    thickness = 0.6.dp,
+                    color = palette.hairline,
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (soundEnabled) 1f else 0.42f)
+                        .clickable(enabled = soundEnabled) {
+                            onToggleClipboardSound(!clipboardSoundEnabled)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Clipboard Sync Sound",
+                            color = palette.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "Soft tick on clipboard sync",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 2,
+                        )
+                    }
+                    CelestialSwitch(
+                        checked = clipboardSoundEnabled,
+                        onCheckedChange = onToggleClipboardSound,
+                        enabled = soundEnabled,
+                    )
+                }
+            }
+
             Spacer(Modifier.height(2.dp))
             val updateRowShape = RoundedCornerShape(12.dp)
             Row(

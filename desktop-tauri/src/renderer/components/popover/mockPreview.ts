@@ -232,6 +232,9 @@ export function buildMockPreviewState(
     appVersion: currentVersion,
     platform: mockPlatform,
     autoCheckUpdates: base.autoCheckUpdates ?? true,
+    soundEnabled: base.soundEnabled ?? true,
+    soundVolume: base.soundVolume ?? 40,
+    clipboardSoundEnabled: base.clipboardSoundEnabled ?? false,
     updateState: mockUpdateState,
   };
 }

@@ -1,6 +1,6 @@
 use crate::ble::{compute_device_id_hash_hex, BleEvent, BleService, EncodeBleBeaconOptions};
 use crate::config::{
-    detect_local_ips, is_tailscale_ip, load_config, load_paired_devices,
+    clamp_sound_volume, detect_local_ips, is_tailscale_ip, load_config, load_paired_devices,
     remove_user_preference_key, save_paired_devices, save_user_preference, validate_writable_dir,
     DesktopConfig, StoredConfig,
 };
@@ -305,6 +305,9 @@ impl VelaCore {
             ble_proximity_enabled: config.ble_proximity_enabled,
             start_on_login: config.start_on_login,
             auto_check_updates: config.auto_check_updates,
+            sound_enabled: config.sound_enabled,
+            sound_volume: clamp_sound_volume(config.sound_volume),
+            clipboard_sound_enabled: config.clipboard_sound_enabled,
             update_state: UpdateStateSnapshot::initial(
                 env!("CARGO_PKG_VERSION").to_string(),
                 config.last_update_check_at,
@@ -3271,6 +3274,46 @@ impl VelaCore {
             &self.config.config_path,
             StoredConfig {
                 auto_check_updates: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.broadcast_state();
+        enabled
+    }
+
+    pub fn set_sound_enabled(&self, enabled: bool) -> bool {
+        self.state.write().unwrap().sound_enabled = enabled;
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                sound_enabled: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.broadcast_state();
+        enabled
+    }
+
+    pub fn set_sound_volume(&self, volume: u8) -> u8 {
+        let clamped = clamp_sound_volume(volume);
+        self.state.write().unwrap().sound_volume = clamped;
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                sound_volume: Some(clamped),
+                ..Default::default()
+            },
+        );
+        self.broadcast_state();
+        clamped
+    }
+
+    pub fn set_clipboard_sound_enabled(&self, enabled: bool) -> bool {
+        self.state.write().unwrap().clipboard_sound_enabled = enabled;
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                clipboard_sound_enabled: Some(enabled),
                 ..Default::default()
             },
         );

@@ -29,6 +29,7 @@ import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.service.VelaService
 import com.veladrop.app.ui.screens.SharePortalOverlayScreen
 import com.veladrop.app.ui.theme.VelaTheme
+import com.veladrop.app.util.CelestialSfx
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -65,6 +66,7 @@ class ShareBeamActivity : ComponentActivity() {
             finish()
             return
         }
+        app.sfxPlayer.play(CelestialSfx.PORTAL_OPEN)
 
         val (title, subtitle, isClip) = when {
             sharedUris.size == 1 -> {
@@ -126,6 +128,7 @@ class ShareBeamActivity : ComponentActivity() {
                         devices = peers,
                         haptics = app.haptics,
                         onSelectTarget = { target ->
+                            app.sfxPlayer.play(CelestialSfx.PORTAL_SWALLOW)
                             when {
                                 sharedUris.isNotEmpty() -> app.beamUris(sharedUris, target)
                                 sharedText != null -> app.beamClipboard(sharedText, target)

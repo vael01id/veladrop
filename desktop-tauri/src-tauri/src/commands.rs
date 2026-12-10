@@ -598,6 +598,21 @@ pub fn vela_set_auto_check_updates(core: State<'_, Arc<VelaCore>>, enabled: bool
 }
 
 #[tauri::command]
+pub fn vela_set_sound_enabled(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_sound_enabled(enabled)
+}
+
+#[tauri::command]
+pub fn vela_set_sound_volume(core: State<'_, Arc<VelaCore>>, volume: u8) -> u8 {
+    core.set_sound_volume(volume)
+}
+
+#[tauri::command]
+pub fn vela_set_clipboard_sound_enabled(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_clipboard_sound_enabled(enabled)
+}
+
+#[tauri::command]
 pub async fn vela_check_for_updates(
     core: State<'_, Arc<VelaCore>>,
     force: Option<bool>,

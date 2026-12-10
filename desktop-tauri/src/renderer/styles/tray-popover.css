@@ -40,6 +40,12 @@
   --tray-update-bg: linear-gradient(180deg, rgba(26, 30, 40, 0.96) 0%, rgba(20, 23, 30, 0.94) 100%);
   --tray-update-border: rgba(255, 255, 255, 0.11);
   --tray-update-highlight: rgba(255, 255, 255, 0.05);
+  --tray-slider-track: #2b3140;
+  --tray-slider-fill: #f5f7fa;
+  --tray-slider-thumb: #f5f7fa;
+  --tray-slider-thumb-ring: rgba(11, 13, 18, 0.72);
+  --tray-slider-halo: rgba(245, 247, 250, 0.14);
+  --tray-sub-guide: rgba(255, 255, 255, 0.1);
 
   position: relative;
   width: 100%;
@@ -97,6 +103,12 @@
   --tray-update-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 249, 251, 0.94) 100%);
   --tray-update-border: rgba(17, 20, 27, 0.11);
   --tray-update-highlight: rgba(255, 255, 255, 0.8);
+  --tray-slider-track: #d5dbe6;
+  --tray-slider-fill: #11141b;
+  --tray-slider-thumb: #11141b;
+  --tray-slider-thumb-ring: rgba(255, 255, 255, 0.92);
+  --tray-slider-halo: rgba(17, 20, 27, 0.12);
+  --tray-sub-guide: rgba(17, 20, 27, 0.12);
 }
 
 .tray-shell.is-drop-active {
@@ -1414,4 +1426,127 @@
 .tray-update-linux-note {
   font-size: 11px;
   color: var(--tray-text-muted);
+}
+
+/* Settings Audio Controls (Cool Slate-Obsidian Monochrome) */
+.tray-audio-volume-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-top: 8px;
+  padding-bottom: 10px;
+  transition: opacity 150ms ease;
+}
+
+.tray-audio-volume-row.is-disabled {
+  opacity: 0.42;
+}
+
+.tray-audio-volume-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tray-audio-volume-val {
+  font-size: 11.5px;
+  color: var(--tray-text-sec);
+  font-variant-numeric: tabular-nums;
+}
+
+.tray-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--tray-slider-fill) 0%,
+    var(--tray-slider-fill) var(--slider-pct, 40%),
+    var(--tray-slider-track) var(--slider-pct, 40%),
+    var(--tray-slider-track) 100%
+  );
+  outline: none;
+  cursor: pointer;
+  margin: 4px 0 2px;
+}
+
+.tray-range:disabled {
+  cursor: not-allowed;
+}
+
+.tray-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.tray-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  margin-top: -5px;
+  background: var(--tray-slider-thumb);
+  border: 1.5px solid var(--tray-slider-thumb-ring);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 130ms ease, box-shadow 130ms ease;
+}
+
+.tray-range:not(:disabled):hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.4), 0 0 0 3px var(--tray-slider-halo);
+}
+
+.tray-range:not(:disabled):active::-webkit-slider-thumb,
+.tray-range:not(:disabled):focus-visible::-webkit-slider-thumb {
+  transform: scale(1.1);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45), 0 0 0 4px var(--tray-slider-halo);
+}
+
+.tray-range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--tray-slider-track);
+}
+
+.tray-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--tray-slider-fill);
+}
+
+.tray-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--tray-slider-thumb);
+  border: 1.5px solid var(--tray-slider-thumb-ring);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 130ms ease, box-shadow 130ms ease;
+}
+
+.tray-audio-sub-row {
+  position: relative;
+  padding-left: 24px;
+}
+
+.tray-audio-sub-row::before {
+  content: '';
+  position: absolute;
+  left: 13px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--tray-sub-guide);
+}
+
+.tray-audio-sub-row.is-disabled .tray-group-copy {
+  opacity: 0.45;
+  transition: opacity 150ms ease;
 }

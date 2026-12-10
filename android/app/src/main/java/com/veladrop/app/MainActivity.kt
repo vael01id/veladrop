@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.net.NetworkUtils
@@ -144,6 +145,9 @@ class MainActivity : ComponentActivity() {
                 var sortByCategory by remember { mutableStateOf(app.config.sortByCategory) }
                 var bleProximityEnabled by remember { mutableStateOf(app.config.bleProximityEnabled) }
                 var wifiDirectEnabled by remember { mutableStateOf(app.config.wifiDirectEnabled) }
+                var soundEnabled by remember { mutableStateOf(app.config.soundEnabled) }
+                var soundVolume by remember { mutableIntStateOf(app.config.soundVolume) }
+                var clipboardSoundEnabled by remember { mutableStateOf(app.config.clipboardSoundEnabled) }
 
                 val pairedPeers = remember(allDevices, activeTargetId) {
                     val sorted = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
@@ -225,6 +229,30 @@ class MainActivity : ComponentActivity() {
                     wifiDirectEnabled = wifiDirectEnabled,
                     wifiDirectState = wifiDirectState,
                     updateState = updateState,
+                    soundEnabled = soundEnabled,
+                    soundVolume = soundVolume,
+                    clipboardSoundEnabled = clipboardSoundEnabled,
+                    onToggleSoundEnabled = { enabled ->
+                        soundEnabled = enabled
+                        app.config.soundEnabled = enabled
+                        if (!enabled) {
+                            app.releaseSfxIfInitialized()
+                        }
+                    },
+                    onChangeSoundVolume = { vol ->
+                        val clamped = VelaConfig.clampSoundVolume(vol)
+                        soundVolume = clamped
+                        app.config.soundVolume = clamped
+                        app.sfxPlayer.playVolumePreview(clamped, isFinal = false)
+                    },
+                    onPreviewSoundVolume = { vol ->
+                        val clamped = VelaConfig.clampSoundVolume(vol)
+                        app.sfxPlayer.playVolumePreview(clamped, isFinal = true)
+                    },
+                    onToggleClipboardSound = { enabled ->
+                        clipboardSoundEnabled = enabled
+                        app.config.clipboardSoundEnabled = enabled
+                    },
                     onPassiveUpdateCheck = { app.repository.checkForUpdates(force = false) },
                     onToggleAutoCheckUpdates = { enabled -> app.repository.setAutoCheckUpdates(enabled) },
                     onCheckForUpdates = { app.repository.checkForUpdates(force = true) },

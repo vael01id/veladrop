@@ -325,6 +325,9 @@ const api: VelaApi = {
           appVersion: '2.1.8',
           platform: 'windows',
           autoCheckUpdates: true,
+          soundEnabled: true,
+          soundVolume: 40,
+          clipboardSoundEnabled: false,
           updateState: {
             status: 'idle',
             currentVersion: '2.1.8',
@@ -455,6 +458,22 @@ const api: VelaApi = {
   setAutoCheckUpdates: (enabled: boolean) => {
     if (!isTauriRuntime()) return Promise.resolve(enabled);
     return invoke('vela_set_auto_check_updates', { enabled });
+  },
+
+  setSoundEnabled: (enabled: boolean) => {
+    if (!isTauriRuntime()) return Promise.resolve(enabled);
+    return invoke<boolean>('vela_set_sound_enabled', { enabled });
+  },
+
+  setSoundVolume: (volume: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+    if (!isTauriRuntime()) return Promise.resolve(clamped);
+    return invoke<number>('vela_set_sound_volume', { volume: clamped });
+  },
+
+  setClipboardSoundEnabled: (enabled: boolean) => {
+    if (!isTauriRuntime()) return Promise.resolve(enabled);
+    return invoke<boolean>('vela_set_clipboard_sound_enabled', { enabled });
   },
 
   checkForUpdates: (force?: boolean) => {
