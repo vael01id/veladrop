@@ -1,353 +1,32 @@
 import {
-  ArrowLeft,
-  Check,
-  ChevronRight,
   Clipboard,
-  Copy,
-  CornerDownLeft,
-  FileText,
-  Folder,
   FolderOpen,
   History,
-  Image as ImageIcon,
-  Laptop,
   Link2,
-  Plus,
   QrCode,
   RefreshCw,
-  Settings,
-  Smartphone,
   Target,
-  Trash2,
   Unlink,
   Upload,
-  Video,
-  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopStateSnapshot, EnrichedDevice, TransferHistoryItem } from '../../shared/ipc';
-import { formatBytes, formatRelativeTime } from '../utils/format';
-
-type TrayView = 'main' | 'settings' | 'connect' | 'activity';
-type AppearancePref = 'auto' | 'dark' | 'light';
-
-interface NavRow {
-  key: string;
-  kind: 'paired-online' | 'nearby' | 'quick-files' | 'quick-clipboard' | 'quick-downloads';
-  device?: EnrichedDevice;
-}
-
-interface ActionMenuItem {
-  id: string;
-  label: string;
-  icon: React.ReactNode;
-  badge?: string;
-  dividerBefore?: boolean;
-  onSelect: () => void;
-}
-
-const APPEARANCE_STORAGE_KEY = 'vela.tray.appearance';
-
-function readUrlQueryParam(name: string): string | null {
-  try {
-    const searchParams = new URLSearchParams(window.location.search);
-    const fromSearch = searchParams.get(name);
-    if (fromSearch !== null) return fromSearch;
-    const hash = window.location.hash || '';
-    const qIdx = hash.indexOf('?');
-    if (qIdx >= 0) {
-      return new URLSearchParams(hash.slice(qIdx + 1)).get(name);
-    }
-  } catch {
-    // Ignore malformed query
-  }
-  return null;
-}
-
-function readStoredAppearance(): AppearancePref {
-  try {
-    const raw = window.localStorage.getItem(APPEARANCE_STORAGE_KEY);
-    if (raw === 'auto' || raw === 'dark' || raw === 'light') return raw;
-  } catch {
-    // Ignore storage restriction
-  }
-  return 'dark';
-}
-
-function normalizeFsPath(p?: string | null): string {
-  return (p || '')
-    .trim()
-    .replace(/[\\/]+/g, '\\')
-    .replace(/\\+$/, '')
-    .toLowerCase();
-}
-
-function formatCompactDropDir(fullPath?: string | null): string {
-  const clean = (fullPath || '').trim().replace(/[\\/]+$/, '');
-  if (!clean) return 'Downloads\\Vela';
-  const userMatch = clean.match(/^[A-Za-z]:\\Users\\[^\\]+\\(.+)$/i);
-  if (userMatch && userMatch[1]) {
-    return userMatch[1];
-  }
-  if (clean.length <= 28) return clean;
-  const parts = clean.split(/[\\/]/).filter(Boolean);
-  if (parts.length >= 3) {
-    return `${parts[0]}\\…\\${parts[parts.length - 2]}\\${parts[parts.length - 1]}`;
-  }
-  return clean;
-}
-
-function formatCountdown(expiresAt: number | null, nowMs: number): string | null {
-  if (!expiresAt) return null;
-  const sec = Math.max(0, Math.ceil((expiresAt - nowMs) / 1000));
-  if (sec <= 0) return null;
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
-
-function buildMockPreviewQrSvg(): string {
-  // Deterministic 21x21 offline SVG pattern strictly for ?preview=mock QA visual capture
-  const cells = [
-    '111111101010101111111',
-    '100000100101001000001',
-    '101110101100101011101',
-    '101110100011001011101',
-    '101110101010101011101',
-    '100000100100101000001',
-    '111111101010101111111',
-    '000000001101000000000',
-    '101101110010110110101',
-    '010010001101001001010',
-    '110101101011010110011',
-    '001010010100101001100',
-    '101110101101011010110',
-    '000000001010100101001',
-    '111111100101101011010',
-    '100000101010010100101',
-    '101110101101101110110',
-    '101110100010010001001',
-    '101110101110101101101',
-    '100000100101010010010',
-    '111111101011001101011',
-  ];
-  const parts: string[] = [];
-  for (let r = 0; r < cells.length; r += 1) {
-    for (let c = 0; c < cells[r].length; c += 1) {
-      if (cells[r][c] === '1') {
-        parts.push(`M${c + 2},${r + 2}h1v1h-1z`);
-      }
-    }
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25" shape-rendering="crispEdges"><rect width="25" height="25" fill="#F5F7FA"/><path fill="#14171E" d="${parts.join('')}"/></svg>`;
-}
-
-function buildMockPreviewState(
-  base: DesktopStateSnapshot,
-  webDropActive: boolean
-): DesktopStateSnapshot {
-  const now = Date.now();
-  return {
-    ...base,
-    connectionState: 'connected',
-    discoveryActive: true,
-    selfDevice: {
-      deviceId: 'mock-pc-self',
-      name: 'MyBookHypeAMD',
-      kind: 'pc',
-      lanIp: '192.168.1.42',
-      tailscaleIp: '100.91.173.67',
-      httpPort: 3102,
-      httpsPort: 3112,
-      online: true,
-      rttMs: 0,
-      lastSeen: now,
-      accentColor: '#CBD5E1',
-    },
-    devices: [
-      {
-        deviceId: 'mock-xiaomi',
-        name: 'Xiaomi CPH2585',
-        kind: 'phone',
-        lanIp: '192.168.1.11',
-        tailscaleIp: '100.105.204.104',
-        httpPort: 3103,
-        httpsPort: 3113,
-        online: true,
-        paired: true,
-        rttMs: 4,
-        lastSeen: now,
-        accentColor: '#CBD5E1',
-        route: 'lan',
-        probeRttMs: 4,
-      },
-      {
-        deviceId: 'mock-arch',
-        name: 'Arch-Syid',
-        kind: 'pc',
-        lanIp: '192.168.1.58',
-        tailscaleIp: '',
-        httpPort: 3102,
-        httpsPort: 3112,
-        online: false,
-        paired: true,
-        rttMs: null,
-        lastSeen: now - 3600_000,
-        accentColor: '#8B95A5',
-        route: 'offline',
-        probeRttMs: null,
-      },
-      {
-        deviceId: 'mock-vivo',
-        name: 'Vivo V2322',
-        kind: 'phone',
-        lanIp: '192.168.1.74',
-        tailscaleIp: '',
-        httpPort: 3103,
-        httpsPort: 3113,
-        online: true,
-        paired: false,
-        rttMs: 9,
-        lastSeen: now,
-        accentColor: '#CBD5E1',
-        route: 'lan',
-        probeRttMs: 9,
-      },
-    ],
-    pairedDeviceIds: ['mock-xiaomi', 'mock-arch'],
-    activeTargetId: 'mock-xiaomi',
-    pendingPairRequest: null,
-    pendingGuestRequest: null,
-    activeIncoming: null,
-    activeIncomingBatch: null,
-    activeOutgoing: null,
-    activeOutgoingBatch: null,
-    autoClipboardSync: true,
-    autoOpenReceived: false,
-    sortByCategory: true,
-    bleProximityEnabled: true,
-    startOnLogin: false,
-    bleStatus: 'available',
-    guestModeExpiresAt: null,
-    webDrop: {
-      active: webDropActive,
-      url: 'http://192.168.1.42:3102/drop?pin=482910',
-      pin: '482910',
-      qrSvg: buildMockPreviewQrSvg(),
-      expiresAt: now + 14 * 60 * 1000 + 38 * 1000,
-      sharedFiles: [
-        {
-          id: 'mock-f1',
-          name: 'Vela_Brand_Deck.pdf',
-          sizeBytes: 3_420_000,
-          mime: 'application/pdf',
-        },
-      ],
-    },
-    history: [
-      {
-        id: 'mock-h1',
-        direction: 'in',
-        peerId: 'mock-xiaomi',
-        peerName: 'Xiaomi CPH2585',
-        kind: 'image',
-        filename: 'IMG_20261209_0814.jpg',
-        sizeBytes: 3_460_000,
-        via: 'direct_lan',
-        savedPath: 'C:\\Users\\User\\Downloads\\Vela\\Images\\IMG_20261209_0814.jpg',
-        savedFolder: 'Images',
-        ok: true,
-        timestamp: now - 120_000,
-      },
-      {
-        id: 'mock-h2',
-        direction: 'in',
-        peerId: 'mock-xiaomi',
-        peerName: 'Xiaomi CPH2585',
-        kind: 'clipboard',
-        filename: 'Clipboard text',
-        textPreview: 'https://github.com/vael01id/veladrop',
-        sizeBytes: 36,
-        via: 'direct_lan',
-        ok: true,
-        timestamp: now - 420_000,
-      },
-    ],
-    dropDir: base.dropDir || 'C:\\Users\\User\\Downloads\\Vela',
-    defaultDropDir: base.defaultDropDir || 'C:\\Users\\User\\Downloads\\Vela',
-  };
-}
-
-function VelaMark({ size = 20 }: { size?: number }) {
-  return (
-    <svg
-      viewBox="8 24 84 60"
-      width={size}
-      height={Math.round((size * 60) / 84)}
-      className="tray-mark-svg"
-      fill="none"
-      aria-hidden="true"
-    >
-      <path
-        fill="var(--tray-mark-wing-right)"
-        d="M 86.4 31.0 C 81.4 40.4, 75.6 50.0, 69.2 56.6 C 63.6 61.6, 56.8 61.2, 51.4 54.4 C 56.8 43.4, 65.4 31.4, 79.0 31.0 Z"
-      />
-      <path
-        fill="var(--tray-mark-wing-left)"
-        d="M 13.6 31.0 C 27.6 30.8, 36.2 35.0, 44.2 48.2 C 49.6 57.0, 55.2 65.0, 65.8 63.4 C 67.6 63.1, 69.2 62.4, 70.6 61.4 C 65.0 70.6, 58.6 78.6, 49.8 78.8 C 41.6 79.0, 36.8 73.4, 31.2 63.4 C 25.0 52.2, 19.2 41.2, 13.6 31.0 Z"
-      />
-    </svg>
-  );
-}
-
-function MonochromeSwitch({
-  checked,
-  disabled,
-  size = 'md',
-  label,
-  onToggle,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  size?: 'sm' | 'md';
-  label: string;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      className={`tray-switch tray-switch-${size} ${checked ? 'is-on' : ''}`}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (!disabled) onToggle();
-      }}
-    >
-      <span className="tray-switch-knob" />
-    </button>
-  );
-}
-
-function HistoryGlyph({ item }: { item: TransferHistoryItem }) {
-  if (item.thumbBase64) {
-    return (
-      <img
-        className="tray-hist-thumb"
-        src={`data:image/jpeg;base64,${item.thumbBase64}`}
-        alt=""
-      />
-    );
-  }
-  if (item.kind === 'clipboard') return <Clipboard size={15} />;
-  if (item.kind === 'image') return <ImageIcon size={15} />;
-  if (/\.(mp4|mkv|mov|webm|avi|m4v|mts|m2ts|mxf)$/i.test(item.filename)) {
-    return <Video size={15} />;
-  }
-  return <FileText size={15} />;
-}
+import { buildMockPreviewState } from './popover/mockPreview';
+import {
+  APPEARANCE_STORAGE_KEY,
+  type ActionMenuItem,
+  type AppearancePref,
+  type NavRow,
+  type TrayView,
+  formatCountdown,
+  normalizeFsPath,
+  readStoredAppearance,
+  readUrlQueryParam,
+} from './popover/popoverUtils';
+import { TrayActivityView } from './popover/TrayActivityView';
+import { TrayConnectView } from './popover/TrayConnectView';
+import { TrayMainView } from './popover/TrayMainView';
+import { TraySettingsView } from './popover/TraySettingsView';
 
 export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }) {
   const isMockPreview = useMemo(() => readUrlQueryParam('preview') === 'mock', []);
@@ -629,7 +308,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   );
 
   const handlePairByIp = useCallback(
-    async (e?: React.FormEvent) => {
+    async (e?: FormEvent) => {
       e?.preventDefault();
       const addr = manualIp.trim();
       if (!addr || manualBusy) return;
@@ -672,6 +351,19 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     setCopiedIp(true);
     window.setTimeout(() => setCopiedIp(false), 1800);
   }, [state.selfDevice.lanIp, state.selfDevice.tailscaleIp]);
+
+  const handleCopyWebDropUrl = useCallback(async (url: string) => {
+    const ok = await window.vela.copyItem({ kind: 'clipboard', text: url });
+    if (!ok) {
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        // ignore
+      }
+    }
+    setCopiedWebDrop(true);
+    window.setTimeout(() => setCopiedWebDrop(false), 1800);
+  }, []);
 
   const handleCopyHistory = useCallback(async (item: TransferHistoryItem) => {
     const ok = await window.vela.copyItem({
@@ -1105,890 +797,112 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
       }}
       onDrop={(e) => void handleDropAnywhere(e)}
     >
-      {/* ==================== VIEW 1: MAIN TRAY ==================== */}
       {view === 'main' && (
-        <>
-          <header className="tray-header">
-            <div className="tray-brand-icon" title="Vela">
-              <VelaMark size={20} />
-            </div>
-            <input
-              ref={searchInputRef}
-              type="text"
-              className="tray-search-input"
-              placeholder="Drop files or search devices..."
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSelectedIdx(0);
-              }}
-              spellCheck={false}
-              aria-label="Drop files or search devices"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="tray-icon-btn"
-                title="Clear search"
-                onClick={() => setSearchQuery('')}
-              >
-                <X size={14} />
-              </button>
-            )}
-            <div className="tray-header-icons">
-              <button
-                type="button"
-                className={`tray-icon-btn ${state.webDrop?.active ? 'is-live' : ''}`}
-                title="Web Drop / QR"
-                onClick={() => openSubView('connect')}
-              >
-                <QrCode size={16} />
-              </button>
-              <button
-                type="button"
-                className="tray-icon-btn"
-                title="Settings (Ctrl+,)"
-                onClick={() => {
-                  setActionsOpen(false);
-                  setReturnView('main');
-                  setView('settings');
-                }}
-              >
-                <Settings size={16} />
-              </button>
-            </div>
-          </header>
-
-          <main className="tray-body">
-            {/* Pending incoming pair or guest request */}
-            {incomingPair && (
-              <div className="tray-inline-banner">
-                <div className="tray-banner-copy">
-                  <div className="tray-banner-title">Pair with {incomingPair.peerName}?</div>
-                  <div className="tray-banner-sub">
-                    Verify code <span className="tray-mono">{incomingPair.code}</span>
-                  </div>
-                </div>
-                <div className="tray-banner-actions">
-                  <button
-                    type="button"
-                    className="tray-pill-btn"
-                    onClick={() => void window.vela.respondPair(incomingPair.requestId, false)}
-                  >
-                    Decline
-                  </button>
-                  <button
-                    type="button"
-                    className="tray-pill-btn is-primary"
-                    onClick={() => void window.vela.respondPair(incomingPair.requestId, true)}
-                  >
-                    Accept
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {incomingGuest && (
-              <div className="tray-inline-banner">
-                <div className="tray-banner-copy">
-                  <div className="tray-banner-title">Guest file from {incomingGuest.fromName}</div>
-                  <div className="tray-banner-sub">
-                    {incomingGuest.fileName} · {formatBytes(incomingGuest.fileSize)}
-                  </div>
-                </div>
-                <div className="tray-banner-actions">
-                  <button
-                    type="button"
-                    className="tray-pill-btn"
-                    onClick={() =>
-                      void window.vela.respondGuestRequest(incomingGuest.requestId, false)
-                    }
-                  >
-                    Decline
-                  </button>
-                  <button
-                    type="button"
-                    className="tray-pill-btn is-primary"
-                    onClick={() =>
-                      void window.vela.respondGuestRequest(incomingGuest.requestId, true)
-                    }
-                  >
-                    Accept
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Active Transfer Banner */}
-            {activeTransferBanner && (
-              <div className="tray-transfer-banner">
-                <div className="tray-transfer-top">
-                  <span className="tray-transfer-label">{activeTransferBanner.label}</span>
-                  <span className="tray-transfer-pct">{activeTransferBanner.pct}%</span>
-                  <button
-                    type="button"
-                    className="tray-icon-btn tray-icon-xs"
-                    title="Cancel transfer"
-                    onClick={activeTransferBanner.onCancel}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-                <div className="tray-transfer-track">
-                  <div
-                    className="tray-transfer-fill"
-                    style={{ width: `${Math.max(4, Math.min(100, activeTransferBanner.pct))}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* DEVICES SECTION */}
-            <section className="tray-section">
-              <div className="tray-section-title">DEVICES</div>
-              {pairedOnline.length === 0 && pairedOffline.length === 0 ? (
-                <div className="tray-empty-row">
-                  {queryNorm
-                    ? 'No matching paired devices'
-                    : 'No paired devices yet — pair below or press Ctrl+K'}
-                </div>
-              ) : (
-                <div className="tray-list">
-                  {pairedOnline.map((dev) => {
-                    const rowKey = `paired:${dev.deviceId}`;
-                    const idx = navRows.findIndex((r) => r.key === rowKey);
-                    const isSelected = idx === selectedIdx;
-                    const isPortal = dev.deviceId === portalTargetId;
-                    const routeLabel = dev.route === 'tailscale' ? 'Tailscale' : 'LAN';
-
-                    return (
-                      <div
-                        key={dev.deviceId}
-                        ref={registerRowRef(rowKey)}
-                        role="button"
-                        tabIndex={0}
-                        className={`tray-row tray-device-row ${isSelected ? 'is-selected' : ''}`}
-                        onClick={() => {
-                          if (idx >= 0) setSelectedIdx(idx);
-                          if (dev.deviceId !== state.activeTargetId) {
-                            void window.vela.setActiveTarget(dev.deviceId);
-                          }
-                        }}
-                        onDoubleClick={() => void handleSendFiles(dev)}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          if (idx >= 0) setSelectedIdx(idx);
-                          setActionTargetId(dev.deviceId);
-                          setActionIdx(0);
-                          setActionsOpen(true);
-                        }}
-                      >
-                        <span className="tray-row-icon">
-                          {dev.kind === 'phone' ? (
-                            <Smartphone size={17} strokeWidth={1.7} />
-                          ) : (
-                            <Laptop size={17} strokeWidth={1.7} />
-                          )}
-                        </span>
-                        <div className="tray-row-copy">
-                          <div className="tray-row-name">{dev.name}</div>
-                          <div className="tray-row-meta">
-                            <span className="tray-online-dot" />
-                            <span>{routeLabel}</span>
-                          </div>
-                        </div>
-                        {isPortal && <span className="tray-portal-badge">Portal</span>}
-                      </div>
-                    );
-                  })}
-
-                  {pairedOffline.map((dev) => (
-                    <div
-                      key={dev.deviceId}
-                      className="tray-row tray-device-row is-offline"
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setActionTargetId(dev.deviceId);
-                        setActionIdx(0);
-                        setActionsOpen(true);
-                      }}
-                    >
-                      <span className="tray-row-icon">
-                        {dev.kind === 'phone' ? (
-                          <Smartphone size={17} strokeWidth={1.7} />
-                        ) : (
-                          <Laptop size={17} strokeWidth={1.7} />
-                        )}
-                      </span>
-                      <div className="tray-row-copy">
-                        <div className="tray-row-name">{dev.name}</div>
-                      </div>
-                      <span className="tray-offline-label">Offline</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* NEARBY SECTION (only rendered when unpaired nearby devices exist) */}
-            {nearbyDevices.length > 0 && (
-              <section className="tray-section">
-                <div className="tray-section-title">NEARBY</div>
-                <div className="tray-list">
-                  {nearbyDevices.map((dev) => {
-                    const rowKey = `nearby:${dev.deviceId}`;
-                    const idx = navRows.findIndex((r) => r.key === rowKey);
-                    const isSelected = idx === selectedIdx;
-
-                    return (
-                      <div
-                        key={dev.deviceId}
-                        ref={registerRowRef(rowKey)}
-                        role="button"
-                        tabIndex={0}
-                        className={`tray-row tray-device-row ${isSelected ? 'is-selected' : ''}`}
-                        onClick={() => {
-                          if (idx >= 0) setSelectedIdx(idx);
-                        }}
-                        onDoubleClick={() => void handlePairNearby(dev)}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          if (idx >= 0) setSelectedIdx(idx);
-                          setActionTargetId(dev.deviceId);
-                          setActionIdx(0);
-                          setActionsOpen(true);
-                        }}
-                      >
-                        <span className="tray-row-icon">
-                          {dev.kind === 'phone' ? (
-                            <Smartphone size={17} strokeWidth={1.7} />
-                          ) : (
-                            <Laptop size={17} strokeWidth={1.7} />
-                          )}
-                        </span>
-                        <div className="tray-row-copy">
-                          <div className="tray-row-name">{dev.name}</div>
-                          <div className="tray-row-meta">
-                            {dev.guestMode ? (
-                              <>
-                                <span className="tray-online-dot" />
-                                <span>Guest</span>
-                              </>
-                            ) : (
-                              <span>Nearby</span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="tray-nearby-actions">
-                          {dev.guestMode && (
-                            <button
-                              type="button"
-                              className="tray-pill-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleGuestSend(dev);
-                              }}
-                            >
-                              Guest
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="tray-pill-btn"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handlePairNearby(dev);
-                            }}
-                          >
-                            Pair
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {/* QUICK ACTIONS SECTION */}
-            <section className="tray-section">
-              <div className="tray-section-title">QUICK ACTIONS</div>
-              <div className="tray-list">
-                {(
-                  [
-                    {
-                      key: 'quick:files',
-                      icon: <Upload size={15} strokeWidth={1.75} />,
-                      label: 'Choose Files to Send',
-                      right: (
-                        <span className="tray-quick-target">
-                          {effectiveTarget?.name || 'No device'}
-                        </span>
-                      ),
-                      onClick: () => void handleSendFiles(effectiveTarget),
-                    },
-                    {
-                      key: 'quick:clipboard',
-                      icon: <Clipboard size={15} strokeWidth={1.75} />,
-                      label: 'Send Clipboard',
-                      right: (
-                        <span className="tray-keycaps">
-                          <kbd>Ctrl</kbd>
-                          <kbd aria-label="Shift">⇧</kbd>
-                          <kbd>V</kbd>
-                        </span>
-                      ),
-                      onClick: () => void handleSendClipboard(effectiveTarget),
-                    },
-                    {
-                      key: 'quick:downloads',
-                      icon: <Folder size={15} strokeWidth={1.75} />,
-                      label: 'Open Downloads',
-                      right: (
-                        <span className="tray-keycaps">
-                          <kbd>Ctrl</kbd>
-                          <kbd>D</kbd>
-                        </span>
-                      ),
-                      onClick: () => void window.vela.openDropFolder(),
-                    },
-                  ] as const
-                ).map((item) => {
-                  const idx = navRows.findIndex((r) => r.key === item.key);
-                  const isSelected = idx === selectedIdx;
-                  return (
-                    <button
-                      key={item.key}
-                      ref={registerRowRef(item.key)}
-                      type="button"
-                      className={`tray-row tray-quick-row ${isSelected ? 'is-selected' : ''}`}
-                      onMouseEnter={() => {
-                        if (idx >= 0) setSelectedIdx(idx);
-                      }}
-                      onClick={item.onClick}
-                    >
-                      <span className="tray-row-icon">{item.icon}</span>
-                      <span className="tray-quick-label">{item.label}</span>
-                      <span className="tray-quick-right">{item.right}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          </main>
-
-          {/* Subtle status toast */}
-          {notice && <div className="tray-toast">{notice}</div>}
-
-          {/* Contextual Actions [Ctrl K] Popover */}
-          {actionsOpen && (
-            <>
-              <div
-                className="tray-menu-backdrop"
-                onClick={() => {
-                  setActionsOpen(false);
-                  setActionTargetId(null);
-                }}
-              />
-              <div className="tray-actions-menu" role="menu" aria-label="Actions">
-                {actionMenuItems.map((item, i) => (
-                  <div key={item.id}>
-                    {item.dividerBefore && <div className="tray-menu-divider" />}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={`tray-menu-item ${i === actionIdx ? 'is-selected' : ''}`}
-                      onMouseEnter={() => setActionIdx(i)}
-                      onClick={() => {
-                        setActionsOpen(false);
-                        setActionTargetId(null);
-                        item.onSelect();
-                      }}
-                    >
-                      <span className="tray-menu-icon">{item.icon}</span>
-                      <span className="tray-menu-label">{item.label}</span>
-                      {item.badge && <span className="tray-menu-badge">{item.badge}</span>}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-
-          {/* PINNED MAIN FOOTER */}
-          <footer className="tray-footer">
-            <div className="tray-footer-left">
-              <span className="tray-footer-guest-label">
-                {guestActive ? `Everyone · ${guestCountdown}` : 'Everyone (10m)'}
-              </span>
-              <MonochromeSwitch
-                size="sm"
-                checked={guestActive}
-                label="Everyone for 10 minutes"
-                onToggle={() => {
-                  void window.vela.setGuestMode(!guestActive);
-                }}
-              />
-            </div>
-
-            <div className="tray-footer-right">
-              <button
-                type="button"
-                className="tray-footer-cmd"
-                onClick={() => executeNavRow(activeNavRow)}
-              >
-                <span className="tray-footer-cmd-primary">Send</span>
-                <kbd className="tray-kbd-sm">
-                  <CornerDownLeft size={10} strokeWidth={2.2} />
-                </kbd>
-              </button>
-              <span className="tray-footer-sep" />
-              <button
-                type="button"
-                className={`tray-footer-cmd ${actionsOpen ? 'is-open' : ''}`}
-                onClick={() => {
-                  setActionsOpen((prev) => {
-                    const next = !prev;
-                    if (next) setActionIdx(0);
-                    else setActionTargetId(null);
-                    return next;
-                  });
-                }}
-              >
-                <span>Actions</span>
-                <span className="tray-keycaps">
-                  <kbd>Ctrl</kbd>
-                  <kbd>K</kbd>
-                </span>
-              </button>
-            </div>
-          </footer>
-        </>
+        <TrayMainView
+          state={state}
+          searchInputRef={searchInputRef}
+          searchQuery={searchQuery}
+          onSearchChange={(q) => {
+            setSearchQuery(q);
+            setSelectedIdx(0);
+          }}
+          onClearSearch={() => setSearchQuery('')}
+          openSubView={openSubView}
+          onOpenSettings={() => {
+            setActionsOpen(false);
+            setReturnView('main');
+            setView('settings');
+          }}
+          incomingPair={incomingPair}
+          incomingGuest={incomingGuest}
+          activeTransferBanner={activeTransferBanner}
+          pairedOnline={pairedOnline}
+          pairedOffline={pairedOffline}
+          nearbyDevices={nearbyDevices}
+          queryNorm={queryNorm}
+          navRows={navRows}
+          selectedIdx={selectedIdx}
+          onSelectIdx={setSelectedIdx}
+          portalTargetId={portalTargetId}
+          effectiveTarget={effectiveTarget}
+          registerRowRef={registerRowRef}
+          onSendFiles={(dev) => void handleSendFiles(dev)}
+          onSendClipboard={(dev) => void handleSendClipboard(dev)}
+          onPairNearby={(dev) => void handlePairNearby(dev)}
+          onGuestSend={(dev) => void handleGuestSend(dev)}
+          onOpenContextMenu={(deviceId, idx) => {
+            if (idx >= 0) setSelectedIdx(idx);
+            setActionTargetId(deviceId);
+            setActionIdx(0);
+            setActionsOpen(true);
+          }}
+          notice={notice}
+          actionsOpen={actionsOpen}
+          actionIdx={actionIdx}
+          setActionIdx={setActionIdx}
+          onCloseActions={() => {
+            setActionsOpen(false);
+            setActionTargetId(null);
+          }}
+          onToggleActions={() => {
+            setActionsOpen((prev) => {
+              const next = !prev;
+              if (next) setActionIdx(0);
+              else setActionTargetId(null);
+              return next;
+            });
+          }}
+          actionMenuItems={actionMenuItems}
+          guestActive={guestActive}
+          guestCountdown={guestCountdown}
+          activeNavRow={activeNavRow}
+          executeNavRow={executeNavRow}
+        />
       )}
 
-      {/* ==================== VIEW 2: SETTINGS ==================== */}
       {view === 'settings' && (
-        <>
-          <header className="tray-header tray-sub-header">
-            <button type="button" className="tray-back-btn" onClick={handleBack}>
-              <ArrowLeft size={16} strokeWidth={1.85} />
-              <span>Settings</span>
-            </button>
-            <button type="button" className="tray-esc-btn" onClick={handleBack}>
-              <kbd>Esc</kbd>
-            </button>
-          </header>
-
-          <main className="tray-body tray-settings-body">
-            <div className="tray-group-card">
-              <div className="tray-group-row">
-                <div className="tray-group-copy">
-                  <div className="tray-group-label">Auto Clipboard</div>
-                  <div className="tray-group-sub">Sync copied text &amp; images</div>
-                </div>
-                <MonochromeSwitch
-                  checked={state.autoClipboardSync}
-                  label="Auto Clipboard"
-                  onToggle={() => void window.vela.setAutoClipboardSync(!state.autoClipboardSync)}
-                />
-              </div>
-
-              <div className="tray-group-row">
-                <div className="tray-group-copy">
-                  <div className="tray-group-label">Auto-Open Folder</div>
-                </div>
-                <MonochromeSwitch
-                  checked={state.autoOpenReceived}
-                  label="Auto-Open Folder"
-                  onToggle={() => void window.vela.setAutoOpenReceived(!state.autoOpenReceived)}
-                />
-              </div>
-
-              <div className="tray-group-row">
-                <div className="tray-group-copy">
-                  <div className="tray-group-label">Sort by Category</div>
-                </div>
-                <MonochromeSwitch
-                  checked={state.sortByCategory}
-                  label="Sort by Category"
-                  onToggle={() => void window.vela.setSortByCategory(!state.sortByCategory)}
-                />
-              </div>
-
-              <div className="tray-group-row tray-save-folder-row">
-                <button
-                  type="button"
-                  className="tray-save-folder-trigger"
-                  title={effectiveDropDir || 'Downloads\\Vela'}
-                  disabled={dropDirBusy}
-                  onClick={() => void handlePickDropDir()}
-                >
-                  <div className="tray-group-label">Save Folder</div>
-                  <div className="tray-group-sub tray-mono tray-save-folder-path">
-                    {formatCompactDropDir(effectiveDropDir)}
-                  </div>
-                  {dropDirError && <div className="tray-inline-error">{dropDirError}</div>}
-                </button>
-                <div className="tray-save-folder-actions">
-                  {isCustomDropDir && (
-                    <button
-                      type="button"
-                      className="tray-ghost-link"
-                      disabled={dropDirBusy}
-                      onClick={() => void handleResetDropDir()}
-                    >
-                      Reset
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="tray-pill-btn"
-                    disabled={dropDirBusy}
-                    onClick={() => void handlePickDropDir()}
-                  >
-                    Change
-                  </button>
-                </div>
-              </div>
-
-              <div className="tray-group-row">
-                <div className="tray-group-copy">
-                  <div className="tray-group-label">BLE Proximity</div>
-                </div>
-                <MonochromeSwitch
-                  checked={state.bleProximityEnabled}
-                  disabled={state.bleStatus === 'unavailable'}
-                  label="BLE Proximity"
-                  onToggle={() =>
-                    void window.vela.setBleProximityEnabled(!state.bleProximityEnabled)
-                  }
-                />
-              </div>
-
-              <div className="tray-group-row">
-                <div className="tray-group-copy">
-                  <div className="tray-group-label">Start on Login</div>
-                </div>
-                <MonochromeSwitch
-                  checked={state.startOnLogin}
-                  label="Start on Login"
-                  onToggle={() => void window.vela.setStartOnLogin(!state.startOnLogin)}
-                />
-              </div>
-
-              <div className="tray-group-row">
-                <div className="tray-group-copy">
-                  <div className="tray-group-label">Appearance</div>
-                </div>
-                <div className="tray-segmented" role="radiogroup" aria-label="Appearance">
-                  {(['auto', 'dark', 'light'] as const).map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      role="radio"
-                      aria-checked={appearance === opt}
-                      className={`tray-seg-btn ${appearance === opt ? 'is-active' : ''}`}
-                      onClick={() => setAppearancePref(opt)}
-                    >
-                      {opt === 'auto' ? 'Auto' : opt === 'dark' ? 'Dark' : 'Light'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="tray-section-title tray-settings-sec-title">THIS DEVICE</div>
-            <div className="tray-group-card">
-              <div className="tray-group-row">
-                <span className="tray-group-label">Device</span>
-                <span className="tray-group-val">{state.selfDevice.name}</span>
-              </div>
-
-              <div className="tray-group-row">
-                <span className="tray-group-label">{primaryIpLabel}</span>
-                <div className="tray-ip-wrap">
-                  <span className="tray-mono tray-ip-val">{primaryIpValue}</span>
-                  <button
-                    type="button"
-                    className={`tray-icon-btn tray-icon-xs ${copiedIp ? 'is-copied' : ''}`}
-                    title={`Copy ${primaryIpLabel}`}
-                    onClick={() => void handleCopyLocalIp()}
-                  >
-                    {copiedIp ? <Check size={13} /> : <Copy size={13} />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="tray-group-row is-clickable"
-                onClick={() => openSubView('connect')}
-              >
-                <span className="tray-group-label">Connect Manually</span>
-                <span className="tray-group-link">
-                  <span>QR / IP</span>
-                  <ChevronRight size={14} />
-                </span>
-              </button>
-            </div>
-          </main>
-
-          <footer className="tray-footer">
-            <div className="tray-footer-brand">
-              <VelaMark size={14} />
-              <span>Vela 2.1</span>
-            </div>
-            <button type="button" className="tray-footer-cmd" onClick={handleBack}>
-              <span>Back</span>
-              <kbd>Esc</kbd>
-            </button>
-          </footer>
-        </>
+        <TraySettingsView
+          state={state}
+          handleBack={handleBack}
+          effectiveDropDir={effectiveDropDir}
+          isCustomDropDir={isCustomDropDir}
+          dropDirBusy={dropDirBusy}
+          dropDirError={dropDirError}
+          onPickDropDir={() => void handlePickDropDir()}
+          onResetDropDir={() => void handleResetDropDir()}
+          appearance={appearance}
+          onSetAppearance={setAppearancePref}
+          primaryIpLabel={primaryIpLabel}
+          primaryIpValue={primaryIpValue}
+          copiedIp={copiedIp}
+          onCopyLocalIp={() => void handleCopyLocalIp()}
+          onOpenConnect={() => openSubView('connect')}
+        />
       )}
 
-      {/* ==================== VIEW 3: CONNECT & WEB DROP ==================== */}
       {view === 'connect' && (
-        <>
-          <header className="tray-header tray-sub-header">
-            <button type="button" className="tray-back-btn" onClick={handleBack}>
-              <ArrowLeft size={16} strokeWidth={1.85} />
-              <span>Connect &amp; Web Drop</span>
-            </button>
-            <button type="button" className="tray-esc-btn" onClick={handleBack}>
-              <kbd>Esc</kbd>
-            </button>
-          </header>
-
-          <main className="tray-body tray-settings-body">
-            <div className="tray-section-title tray-first-sec-title">WEB DROP (OFFLINE BROWSER)</div>
-            <div className="tray-group-card">
-              <div className="tray-group-row">
-                <div className="tray-group-copy">
-                  <div className="tray-group-label">
-                    {state.webDrop?.active && webDropCountdown
-                      ? `Session Active · ${webDropCountdown}`
-                      : 'Web Drop / QR'}
-                  </div>
-                  <div className="tray-group-sub">
-                    Scan from any phone browser on the same Wi-Fi
-                  </div>
-                </div>
-                <MonochromeSwitch
-                  checked={Boolean(state.webDrop?.active)}
-                  label="Toggle Web Drop session"
-                  onToggle={() => {
-                    if (state.webDrop?.active) {
-                      void window.vela.stopWebDrop();
-                    } else {
-                      void window.vela.startWebDrop();
-                    }
-                  }}
-                />
-              </div>
-
-              {state.webDrop?.active && (
-                <>
-                  <div className="tray-webdrop-body">
-                    {state.webDrop.qrSvg && (
-                      <div
-                        className="tray-qr-frame"
-                        dangerouslySetInnerHTML={{ __html: state.webDrop.qrSvg }}
-                      />
-                    )}
-                    <div className="tray-webdrop-meta">
-                      <div className="tray-webdrop-pin-row">
-                        <span className="tray-group-sub">PIN</span>
-                        <span className="tray-mono tray-pin-digits">{state.webDrop.pin}</span>
-                      </div>
-                      <div className="tray-webdrop-url-row">
-                        <span className="tray-mono tray-url-text" title={state.webDrop.url}>
-                          {state.webDrop.url.replace(/\?pin=.+$/, '')}
-                        </span>
-                        <button
-                          type="button"
-                          className={`tray-icon-btn tray-icon-xs ${copiedWebDrop ? 'is-copied' : ''}`}
-                          title="Copy Web Drop URL"
-                          onClick={async () => {
-                            const ok = await window.vela.copyItem({
-                              kind: 'clipboard',
-                              text: state.webDrop.url,
-                            });
-                            if (!ok) {
-                              try {
-                                await navigator.clipboard.writeText(state.webDrop.url);
-                              } catch {
-                                // ignore
-                              }
-                            }
-                            setCopiedWebDrop(true);
-                            window.setTimeout(() => setCopiedWebDrop(false), 1800);
-                          }}
-                        >
-                          {copiedWebDrop ? <Check size={13} /> : <Copy size={13} />}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        className="tray-pill-btn tray-share-btn"
-                        onClick={() => void window.vela.pickWebDropFiles()}
-                      >
-                        <Plus size={12} />
-                        <span>Share File to Browser</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {state.webDrop.sharedFiles.length > 0 && (
-                    <div className="tray-webdrop-files">
-                      {state.webDrop.sharedFiles.map((f) => (
-                        <div key={f.id} className="tray-webdrop-file-row">
-                          <span className="tray-webdrop-file-name" title={f.name}>
-                            {f.name}
-                          </span>
-                          <span className="tray-webdrop-file-size">
-                            {formatBytes(f.sizeBytes)}
-                          </span>
-                          <button
-                            type="button"
-                            className="tray-icon-btn tray-icon-xs"
-                            title="Remove shared file"
-                            onClick={() => void window.vela.removeWebDropFile(f.id)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-
-            <div className="tray-section-title tray-settings-sec-title">PAIR VIA IP / TAILSCALE</div>
-            <div className="tray-group-card">
-              <form className="tray-manual-form" onSubmit={(e) => void handlePairByIp(e)}>
-                <input
-                  ref={manualIpRef}
-                  type="text"
-                  className="tray-manual-input tray-mono"
-                  placeholder="100.x.y.z or 192.168.x.x"
-                  value={manualIp}
-                  onChange={(e) => setManualIp(e.target.value)}
-                  spellCheck={false}
-                />
-                <button
-                  type="submit"
-                  className="tray-pill-btn is-primary"
-                  disabled={!manualIp.trim() || manualBusy}
-                >
-                  {manualBusy ? 'Connecting...' : 'Connect'}
-                </button>
-              </form>
-              {manualStatus && <div className="tray-manual-status">{manualStatus}</div>}
-            </div>
-          </main>
-
-          <footer className="tray-footer">
-            <div className="tray-footer-brand">
-              <VelaMark size={14} />
-              <span>Vela 2.1</span>
-            </div>
-            <button type="button" className="tray-footer-cmd" onClick={handleBack}>
-              <span>Back</span>
-              <kbd>Esc</kbd>
-            </button>
-          </footer>
-        </>
+        <TrayConnectView
+          state={state}
+          handleBack={handleBack}
+          webDropCountdown={webDropCountdown}
+          copiedWebDrop={copiedWebDrop}
+          onCopyWebDropUrl={(url) => void handleCopyWebDropUrl(url)}
+          manualIpRef={manualIpRef}
+          manualIp={manualIp}
+          onManualIpChange={setManualIp}
+          manualBusy={manualBusy}
+          manualStatus={manualStatus}
+          onPairByIp={(e) => void handlePairByIp(e)}
+        />
       )}
 
-      {/* ==================== VIEW 4: RECENT ACTIVITY ==================== */}
       {view === 'activity' && (
-        <>
-          <header className="tray-header tray-sub-header">
-            <button type="button" className="tray-back-btn" onClick={handleBack}>
-              <ArrowLeft size={16} strokeWidth={1.85} />
-              <span>Recent Activity</span>
-            </button>
-            <button type="button" className="tray-esc-btn" onClick={handleBack}>
-              <kbd>Esc</kbd>
-            </button>
-          </header>
-
-          <main className="tray-body tray-settings-body">
-            {state.history.length === 0 ? (
-              <div className="tray-empty-row">No recent transfers yet.</div>
-            ) : (
-              <div className="tray-group-card">
-                {state.history.slice(0, 15).map((item) => {
-                  const isCopied = copiedId === item.id;
-                  const title =
-                    item.kind === 'clipboard' && item.textPreview
-                      ? item.textPreview
-                      : item.filename;
-                  return (
-                    <div key={item.id} className="tray-hist-row">
-                      <div className="tray-hist-glyph">
-                        <HistoryGlyph item={item} />
-                      </div>
-                      <div className="tray-hist-copy">
-                        <div className="tray-hist-title" title={title}>
-                          {title}
-                        </div>
-                        <div className={`tray-hist-meta ${isCopied ? 'is-copied' : ''}`}>
-                          {isCopied
-                            ? 'Copied · Ctrl+V'
-                            : `${item.peerName} · ${formatBytes(item.sizeBytes)} · ${formatRelativeTime(item.timestamp)}`}
-                        </div>
-                      </div>
-                      <div className="tray-hist-actions">
-                        {item.savedPath && (
-                          <button
-                            type="button"
-                            className="tray-pill-btn"
-                            onClick={() => void window.vela.openPath(item.savedPath!)}
-                          >
-                            Open
-                          </button>
-                        )}
-                        {(item.savedPath || item.textPreview) && (
-                          <button
-                            type="button"
-                            className={`tray-icon-btn tray-icon-xs ${isCopied ? 'is-copied' : ''}`}
-                            title="Copy"
-                            onClick={() => void handleCopyHistory(item)}
-                          >
-                            {isCopied ? <Check size={13} /> : <Copy size={13} />}
-                          </button>
-                        )}
-                        {item.savedPath && (
-                          <button
-                            type="button"
-                            className="tray-icon-btn tray-icon-xs"
-                            title="Show in Folder"
-                            onClick={() => void window.vela.revealInFolder(item.savedPath!)}
-                          >
-                            <Folder size={13} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </main>
-
-          <footer className="tray-footer">
-            <div className="tray-footer-brand">
-              <VelaMark size={14} />
-              <span>Vela 2.1</span>
-            </div>
-            <button type="button" className="tray-footer-cmd" onClick={handleBack}>
-              <span>Back</span>
-              <kbd>Esc</kbd>
-            </button>
-          </footer>
-        </>
+        <TrayActivityView
+          history={state.history}
+          copiedId={copiedId}
+          handleBack={handleBack}
+          onCopyHistory={(item) => void handleCopyHistory(item)}
+        />
       )}
     </div>
   );
