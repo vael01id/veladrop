@@ -375,7 +375,11 @@ impl LinuxUiBridge {
         };
         let service = ksni::TrayService::new(tray);
         let handle = service.handle();
-        service.spawn();
+        if std::env::var_os("FLATPAK_ID").is_some() {
+            service.spawn_without_dbus_name();
+        } else {
+            service.spawn();
+        }
         *self.tray_handle.lock().unwrap() = Some(handle);
     }
 

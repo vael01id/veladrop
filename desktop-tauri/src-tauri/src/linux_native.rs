@@ -522,6 +522,17 @@ pub fn reveal_in_folder(path: &str) -> Result<(), String> {
 
 pub fn refresh_explorer(_folder_path: &str) {}
 
+fn is_flatpak() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some()
+}
+
+fn flatpak_autostart_marker_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("veladrop")
+        .join("flatpak-autostart.enabled")
+}
+
 fn autostart_desktop_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -530,6 +541,46 @@ fn autostart_desktop_path() -> PathBuf {
 }
 
 pub fn set_start_on_login(enabled: bool, exe_path: &str) -> Result<(), String> {
+    if is_flatpak() {
+        let options = format!(
+            "{{'reason': <'Run Vela in background for instant file and clipboard transfers'>, 'autostart': <{enabled}>, 'background': <true>, 'commandline': <['veladrop', '--background']>, 'dbus-activatable': <false>}}"
+        );
+        let status = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.portal.Desktop",
+                "--object-path",
+                "/org/freedesktop/portal/desktop",
+                "--method",
+                "org.freedesktop.portal.Background.RequestBackground",
+                "",
+                &options,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("Failed to invoke Background portal: {e}"))?;
+        if !status.status.success() {
+            let err = String::from_utf8_lossy(&status.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "Background portal RequestBackground failed".to_string()
+            } else {
+                err
+            });
+        }
+        let marker = flatpak_autostart_marker_path();
+        if enabled {
+            if let Some(parent) = marker.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&marker, b"1\n").map_err(|e| e.to_string())?;
+        } else if marker.exists() {
+            let _ = std::fs::remove_file(&marker);
+        }
+        return Ok(());
+    }
     let path = autostart_desktop_path();
     if enabled {
         if let Some(parent) = path.parent() {
@@ -546,6 +597,9 @@ pub fn set_start_on_login(enabled: bool, exe_path: &str) -> Result<(), String> {
 }
 
 pub fn is_start_on_login_enabled() -> bool {
+    if is_flatpak() {
+        return flatpak_autostart_marker_path().exists();
+    }
     autostart_desktop_path().exists()
 }
 

@@ -15,6 +15,15 @@ pub fn ipc_socket_path() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
+            if let Ok(flatpak_id) = std::env::var("FLATPAK_ID") {
+                let app_id = flatpak_id.trim();
+                if !app_id.is_empty() {
+                    return PathBuf::from(trimmed)
+                        .join("app")
+                        .join(app_id)
+                        .join("veladrop-ipc.sock");
+                }
+            }
             return PathBuf::from(trimmed).join("veladrop-ipc.sock");
         }
     }
