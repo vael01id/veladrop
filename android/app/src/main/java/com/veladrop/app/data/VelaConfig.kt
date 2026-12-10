@@ -1,6 +1,5 @@
 package com.veladrop.app.data
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
@@ -9,6 +8,7 @@ import com.veladrop.app.protocol.PairedDeviceRecord
 import com.veladrop.app.protocol.ProtocolConstants
 import kotlinx.serialization.encodeToString
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class VelaConfig(context: Context) {
     private val appContext = context.applicationContext
@@ -26,17 +26,14 @@ class VelaConfig(context: Context) {
         }
 
     var deviceName: String
-        get() {
-            val saved = prefs.getString(KEY_DEVICE_NAME, null)?.takeIf { it.isNotBlank() }
-            if (saved != null) {
-                if (prefs.getBoolean(KEY_DEVICE_NAME_CUSTOM, false)) return saved
-                val legacy = formatLegacyManufacturerModel(Build.MANUFACTURER, Build.MODEL)
-                if (!saved.equals(legacy, ignoreCase = true) && !saved.equals(Build.MODEL?.trim(), ignoreCase = true)) {
-                    return saved
-                }
-            }
-            return cachedDefaultDeviceName
-        }
+        get() = resolveSavedOrDefaultDeviceName(
+            saved = prefs.getString(KEY_DEVICE_NAME, null),
+            isCustom = prefs.getBoolean(KEY_DEVICE_NAME_CUSTOM, false),
+            defaultResolved = cachedDefaultDeviceName,
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            device = Build.DEVICE,
+        )
         set(value) {
             val cleaned = value.trim().take(48)
             prefs.edit()
@@ -160,27 +157,85 @@ class VelaConfig(context: Context) {
 
     private fun computeDefaultDeviceName(): String {
         val resolver = appContext.contentResolver
+        val mfg = Build.MANUFACTURER.orEmpty()
+        val mdl = Build.MODEL.orEmpty()
+        val dev = Build.DEVICE.orEmpty()
+
         val globalName = runCatching {
             Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME)
         }.getOrNull()
-        val marketProps = MARKET_NAME_SYSTEM_PROPS.map { readSystemProperty(it) }
+        val miuiName = runCatching {
+            Settings.System.getString(resolver, "miui_device_name")
+        }.getOrNull()
+
+        // Fast path: if Layer 1 already has a human-readable name, skip /system/bin/getprop entirely!
+        val layer1 = listOfNotNull(
+            globalName?.trim()?.takeIf { it.isNotEmpty() },
+            miuiName?.trim()?.takeIf { it.isNotEmpty() },
+        ).firstOrNull { !isRawModelName(it, mfg, mdl, dev) }
+        if (layer1 != null) {
+            return layer1.take(42)
+        }
+
+        val marketName = loadCachedOrQueryMarketName(mfg, mdl, dev)
         val bluetoothName = runCatching {
             Settings.Secure.getString(resolver, "bluetooth_name")
         }.getOrNull()
         return resolveFriendlyDeviceName(
             globalDeviceName = globalName,
-            marketProps = marketProps,
+            marketProps = listOf(marketName),
             bluetoothName = bluetoothName,
-            manufacturer = Build.MANUFACTURER,
-            model = Build.MODEL,
+            manufacturer = mfg,
+            model = mdl,
+            miuiDeviceName = miuiName,
+            device = dev,
         )
     }
 
-    @SuppressLint("PrivateApi")
-    private fun readSystemProperty(key: String): String? = runCatching {
-        val cls = Class.forName("android.os.SystemProperties")
-        val get = cls.getMethod("get", String::class.java, String::class.java)
-        (get.invoke(null, key, "") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    private fun loadCachedOrQueryMarketName(manufacturer: String, model: String, device: String): String? {
+        val fp = Build.FINGERPRINT?.trim().orEmpty()
+        if (fp.isNotEmpty() && prefs.getString(KEY_CACHED_MARKET_FP, null) == fp && prefs.contains(KEY_CACHED_MARKET_NAME)) {
+            return prefs.getString(KEY_CACHED_MARKET_NAME, null)?.takeIf { it.isNotBlank() }
+        }
+        var fallbackProp: String? = null
+        var bestClean: String? = null
+        for (key in MARKET_NAME_SYSTEM_PROPS) {
+            val value = readSystemPropertyViaGetprop(key) ?: continue
+            if (!isRawModelName(value, manufacturer, model, device)) {
+                bestClean = value
+                break
+            } else if (fallbackProp == null) {
+                fallbackProp = value
+            }
+        }
+        val resolved = bestClean ?: fallbackProp
+        if (fp.isNotEmpty()) {
+            prefs.edit()
+                .putString(KEY_CACHED_MARKET_FP, fp)
+                .putString(KEY_CACHED_MARKET_NAME, resolved.orEmpty())
+                .apply()
+        }
+        return resolved
+    }
+
+    private fun readSystemPropertyViaGetprop(key: String): String? = runCatching {
+        val proc = ProcessBuilder("/system/bin/getprop", key)
+            .redirectErrorStream(true)
+            .start()
+        try {
+            val finished = proc.waitFor(GETPROP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return@runCatching null
+            }
+            proc.inputStream.bufferedReader().use { it.readText() }
+                .lineSequence()
+                .firstOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        } finally {
+            runCatching { proc.destroy() }
+        }
     }.getOrNull()
 
     companion object {
@@ -188,6 +243,9 @@ class VelaConfig(context: Context) {
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_DEVICE_NAME_CUSTOM = "device_name_custom"
+        private const val KEY_CACHED_MARKET_FP = "cached_market_name_fingerprint"
+        private const val KEY_CACHED_MARKET_NAME = "cached_market_name_value"
+        private const val GETPROP_TIMEOUT_MS = 400L
         private const val KEY_TOKEN = "token"
         private const val KEY_LAN_SERVER = "lan_server"
         private const val KEY_TS_SERVER = "ts_server"
@@ -209,6 +267,8 @@ class VelaConfig(context: Context) {
             "ro.product.marketname",
             "ro.product.odm.marketname",
             "ro.product.vendor.marketname",
+            "ro.product.system.marketname",
+            "ro.product.vendor_dlkm.marketname",
             "ro.vendor.oplus.market.name",
             "ro.oppo.market.name",
             "ro.vivo.market.name",
@@ -220,19 +280,47 @@ class VelaConfig(context: Context) {
             RegexOption.IGNORE_CASE,
         )
 
-        internal fun isRawModelName(candidate: String, manufacturer: String, model: String): Boolean {
+        internal fun isRawModelName(
+            candidate: String,
+            manufacturer: String,
+            model: String,
+            device: String = "",
+        ): Boolean {
             val c = candidate.trim()
             if (c.isEmpty()) return true
             val m = model.trim()
             if (m.isNotEmpty() && c.equals(m, ignoreCase = true)) return true
             val mfg = manufacturer.trim()
             if (mfg.isNotEmpty() && m.isNotEmpty() && c.equals("$mfg $m", ignoreCase = true)) return true
+            val dev = device.trim()
+            if (dev.isNotEmpty()) {
+                if (c.equals(dev, ignoreCase = true)) return true
+                if (mfg.isNotEmpty() && c.equals("$mfg $dev", ignoreCase = true)) return true
+            }
             if (' ' !in c && RAW_MODEL_CODE_REGEX.matches(c)) return true
             if (mfg.isNotEmpty() && c.startsWith("$mfg ", ignoreCase = true)) {
                 val rest = c.substring(mfg.length).trim()
                 if (rest.isNotEmpty() && ' ' !in rest && RAW_MODEL_CODE_REGEX.matches(rest)) return true
             }
             return false
+        }
+
+        internal fun resolveSavedOrDefaultDeviceName(
+            saved: String?,
+            isCustom: Boolean,
+            defaultResolved: String,
+            manufacturer: String?,
+            model: String?,
+            device: String? = null,
+        ): String {
+            val trimmed = saved?.trim().orEmpty()
+            if (trimmed.isNotEmpty()) {
+                if (isCustom) return trimmed
+                if (!isRawModelName(trimmed, manufacturer.orEmpty(), model.orEmpty(), device.orEmpty())) {
+                    return trimmed
+                }
+            }
+            return defaultResolved
         }
 
         internal fun formatLegacyManufacturerModel(manufacturer: String?, model: String?): String {
@@ -252,33 +340,43 @@ class VelaConfig(context: Context) {
             bluetoothName: String?,
             manufacturer: String?,
             model: String?,
+            miuiDeviceName: String? = null,
+            device: String? = null,
         ): String {
             val mfg = manufacturer?.trim().orEmpty()
             val mdl = model?.trim().orEmpty()
+            val dev = device?.trim().orEmpty()
             val global = globalDeviceName?.trim().orEmpty()
+            val miui = miuiDeviceName?.trim().orEmpty()
             val bt = bluetoothName?.trim().orEmpty()
 
-            // Layer 1: User-customized or human-readable Settings.Global.DEVICE_NAME
-            if (global.isNotEmpty() && !isRawModelName(global, mfg, mdl)) {
+            // Layer 1: User-customized or human-readable DEVICE_NAME / MIUI miui_device_name
+            if (global.isNotEmpty() && !isRawModelName(global, mfg, mdl, dev)) {
                 return global.take(42)
             }
+            if (miui.isNotEmpty() && !isRawModelName(miui, mfg, mdl, dev)) {
+                return miui.take(42)
+            }
 
-            // Layer 2: Read-only OEM marketing name system properties
+            // Layer 2: Read-only OEM marketing name system properties (via /system/bin/getprop)
             val nonBlankMarket = marketProps.mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
-            val cleanMarket = nonBlankMarket.firstOrNull { !isRawModelName(it, mfg, mdl) }
+            val cleanMarket = nonBlankMarket.firstOrNull { !isRawModelName(it, mfg, mdl, dev) }
                 ?: nonBlankMarket.firstOrNull()
             if (!cleanMarket.isNullOrBlank()) {
                 return cleanMarket.take(42)
             }
 
             // Layer 3: Bluetooth device name fallback (Android 8-11)
-            if (bt.isNotEmpty() && !isRawModelName(bt, mfg, mdl)) {
+            if (bt.isNotEmpty() && !isRawModelName(bt, mfg, mdl, dev)) {
                 return bt.take(42)
             }
 
             // Layer 4: Final fallback
             if (global.isNotEmpty()) {
                 return global.take(42)
+            }
+            if (miui.isNotEmpty()) {
+                return miui.take(42)
             }
             return formatLegacyManufacturerModel(mfg, mdl)
         }

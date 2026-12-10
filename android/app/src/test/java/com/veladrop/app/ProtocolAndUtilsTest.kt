@@ -2545,5 +2545,66 @@ class ProtocolAndUtilsTest {
                 model = "",
             ),
         )
+
+        // 7. Redmi 9 codename ("lancelot" / "Xiaomi M2004J19G") upgraded via miui_device_name or getprop marketname
+        assertEquals(
+            "Redmi 9",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "lancelot",
+                marketProps = emptyList(),
+                bluetoothName = "lancelot",
+                manufacturer = "Xiaomi",
+                model = "M2004J19G",
+                miuiDeviceName = "Redmi 9",
+                device = "lancelot",
+            ),
+        )
+        assertEquals(
+            "Redmi 9",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "Xiaomi lancelot",
+                marketProps = listOf("Redmi 9"),
+                bluetoothName = "M2004J19G",
+                manufacturer = "Xiaomi",
+                model = "M2004J19G",
+                miuiDeviceName = "Xiaomi M2004J19G",
+                device = "lancelot",
+            ),
+        )
+
+        // 8. Non-custom saved raw model ("Xiaomi CPH2585") auto-upgrades; custom user rename always preserved
+        assertEquals(
+            "Redmi Note 13 Pro 5G",
+            VelaConfig.resolveSavedOrDefaultDeviceName(
+                saved = "Xiaomi CPH2585",
+                isCustom = false,
+                defaultResolved = "Redmi Note 13 Pro 5G",
+                manufacturer = "Xiaomi",
+                model = "2312DRA50G",
+                device = "garnet",
+            ),
+        )
+        assertEquals(
+            "Redmi 9",
+            VelaConfig.resolveSavedOrDefaultDeviceName(
+                saved = "lancelot",
+                isCustom = false,
+                defaultResolved = "Redmi 9",
+                manufacturer = "Xiaomi",
+                model = "M2004J19G",
+                device = "lancelot",
+            ),
+        )
+        assertEquals(
+            "V",
+            VelaConfig.resolveSavedOrDefaultDeviceName(
+                saved = "V",
+                isCustom = true,
+                defaultResolved = "Redmi 9",
+                manufacturer = "Xiaomi",
+                model = "M2004J19G",
+                device = "lancelot",
+            ),
+        )
     }
 }
