@@ -980,3 +980,52 @@ async fn new_upload_or_batch_during_swallow_cancels_stale_560ms_timer() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn paired_peer_live_name_sync_persists_to_paired_json() {
+    use crate::config::{load_paired_devices, save_paired_devices};
+    use crate::core::VelaCore;
+    use crate::protocol::{DeviceKind, PairedDeviceRecord};
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("paired-name-sync");
+    let cfg = make_test_config(&dir);
+    let initial = PairedDeviceRecord {
+        device_id: "android-garnet-1".to_string(),
+        name: "Xiaomi CPH2585".to_string(),
+        kind: DeviceKind::Phone,
+        shared_secret: "secret-123".to_string(),
+        lan_ip: "192.168.1.24".to_string(),
+        tailscale_ip: "100.64.0.12".to_string(),
+        http_port: 3102,
+        https_port: Some(3112),
+        cert_fingerprint: None,
+        accent_color: "#0A59F7".to_string(),
+        paired_at: 1_700_000_000_000,
+    };
+    save_paired_devices(&cfg.paired_path, &[initial]);
+
+    let (core, _rx) = VelaCore::initialize_from_config(cfg.clone());
+    assert_eq!(
+        core.state.read().unwrap().paired_map["android-garnet-1"].name,
+        "Xiaomi CPH2585"
+    );
+
+    // Live discovered friendly name updates in-memory paired_map and persists to paired.json
+    assert!(core.sync_paired_peer_name("android-garnet-1", "  Redmi Note 13 Pro 5G  "));
+    assert_eq!(
+        core.state.read().unwrap().paired_map["android-garnet-1"].name,
+        "Redmi Note 13 Pro 5G"
+    );
+    let persisted = load_paired_devices(&cfg.paired_path);
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].name, "Redmi Note 13 Pro 5G");
+
+    // Idempotent when unchanged; ignores blank, device_id fallback, and unknown peers
+    assert!(!core.sync_paired_peer_name("android-garnet-1", "Redmi Note 13 Pro 5G"));
+    assert!(!core.sync_paired_peer_name("android-garnet-1", "   "));
+    assert!(!core.sync_paired_peer_name("android-garnet-1", "android-garnet-1"));
+    assert!(!core.sync_paired_peer_name("unknown-peer", "Pixel 9 Pro"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

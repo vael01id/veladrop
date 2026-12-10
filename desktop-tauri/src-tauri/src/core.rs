@@ -490,6 +490,10 @@ impl VelaCore {
                 core_disc.tls_identity.cert_fingerprint.clone(),
                 move || st_guest.read().unwrap().guest_status(),
                 move |peers, active| {
+                    let discovered_names: Vec<(String, String)> = peers
+                        .iter()
+                        .map(|p| (p.device_id.clone(), p.name.clone()))
+                        .collect();
                     {
                         let mut g = core_disc_cb.state.write().unwrap();
                         g.discovery_active = active;
@@ -497,6 +501,9 @@ impl VelaCore {
                         for p in peers {
                             g.discovered_peers.insert(p.device_id.clone(), p);
                         }
+                    }
+                    for (id, name) in discovered_names {
+                        core_disc_cb.sync_paired_peer_name(&id, &name);
                     }
                     core_disc_cb.recompute_devices();
                     let c = core_disc_cb.clone();
@@ -1056,6 +1063,32 @@ impl VelaCore {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         list
+    }
+
+    pub(crate) fn sync_paired_peer_name(&self, device_id: &str, live_name: &str) -> bool {
+        let trimmed = live_name.trim();
+        if device_id.is_empty() || trimmed.is_empty() || trimmed == device_id {
+            return false;
+        }
+        let clean: String = trimmed.chars().take(48).collect();
+        let list_to_save: Option<Vec<PairedDeviceRecord>> = {
+            let mut g = self.state.write().unwrap();
+            if let Some(p) = g.paired_map.get_mut(device_id) {
+                if p.name != clean {
+                    p.name = clean;
+                    Some(g.paired_map.values().cloned().collect())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(list) = list_to_save {
+            save_paired_devices(&self.config.paired_path, &list);
+            return true;
+        }
+        false
     }
 
     pub fn recompute_devices(&self) {
@@ -2617,6 +2650,10 @@ impl VelaCore {
         let already = {
             let mut g = self.state.write().unwrap();
             if let Some(existing) = g.paired_map.get_mut(&dev_id) {
+                let live_name = dev_name.trim();
+                if !live_name.is_empty() && live_name != dev_id {
+                    existing.name = live_name.chars().take(48).collect();
+                }
                 if !lan_ip.is_empty() {
                     existing.lan_ip = lan_ip.clone();
                 }
@@ -3121,7 +3158,7 @@ impl VelaCore {
                 DeviceKind::Pc
             };
 
-            let should_open_popover = {
+            let (is_paired, should_open_popover) = {
                 let mut g = core.state.write().unwrap();
                 let is_paired = g.paired_map.contains_key(&dev_id);
                 g.discovered_peers.insert(
@@ -3145,13 +3182,17 @@ impl VelaCore {
                         accent_color: "#0A59F7".to_string(),
                     },
                 );
-                if open_popover_if_unpaired && !is_paired {
+                let open = if open_popover_if_unpaired && !is_paired {
                     g.proximity_locked_device_id = Some(dev_id.clone());
                     g.pending_pair.is_none()
                 } else {
                     false
-                }
+                };
+                (is_paired, open)
             };
+            if is_paired {
+                core.sync_paired_peer_name(&dev_id, &dev_name);
+            }
 
             core.recompute_devices();
             if should_open_popover {
