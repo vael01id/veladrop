@@ -359,7 +359,7 @@ export function DesktopTrayReplica() {
                 </div>
               </header>
 
-              <main className="tray-body">
+              <div className="tray-body">
                 {/* DEVICES SECTION */}
                 <section className="tray-section">
                   <div className="tray-section-title">DEVICES</div>
@@ -517,7 +517,7 @@ export function DesktopTrayReplica() {
                     </button>
                   </div>
                 </section>
-              </main>
+              </div>
 
               {notice && <div className="tray-toast">{notice}</div>}
 
@@ -641,7 +641,7 @@ export function DesktopTrayReplica() {
                 </button>
               </header>
 
-              <main className="tray-body tray-settings-body">
+              <div className="tray-body tray-settings-body">
                 <div className="tray-group-card">
                   <div className="tray-group-row">
                     <div className="tray-group-copy">
@@ -772,7 +772,7 @@ export function DesktopTrayReplica() {
                     </span>
                   </button>
                 </div>
-              </main>
+              </div>
 
               {notice && <div className="tray-toast">{notice}</div>}
 
@@ -817,7 +817,7 @@ export function DesktopTrayReplica() {
                 </button>
               </header>
 
-              <main className="tray-body tray-settings-body">
+              <div className="tray-body tray-settings-body">
                 <div className="tray-group-card">
                   {DEMO_ACTIVITY.map((item) => {
                     const isCopied = copiedHistoryId === item.id
@@ -877,7 +877,7 @@ export function DesktopTrayReplica() {
                     )
                   })}
                 </div>
-              </main>
+              </div>
 
               {notice && <div className="tray-toast">{notice}</div>}
 

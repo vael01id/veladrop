@@ -479,8 +479,8 @@
   --tray-keycap-text: #8b95a5;
   --tray-text: #f5f7fa;
   --tray-text-sec: #8b95a5;
-  --tray-text-muted: #555e70;
-  --tray-section: #6e788a;
+  --tray-text-muted: #7f8a9d;
+  --tray-section: #828da0;
   --tray-icon: #9aa5b6;
   --tray-online: #f5f7fa;
   --tray-toggle-on-bg: #f5f7fa;
@@ -537,8 +537,8 @@
   --tray-keycap-text: #5b6475;
   --tray-text: #11141b;
   --tray-text-sec: #5b6475;
-  --tray-text-muted: #98a1b2;
-  --tray-section: #6c7587;
+  --tray-text-muted: #626b7c;
+  --tray-section: #5e6778;
   --tray-icon: #5b6475;
   --tray-online: #111827;
   --tray-toggle-on-bg: #11141b;
@@ -779,11 +779,18 @@
   min-height: 36px;
   padding-top: 6px;
   padding-bottom: 6px;
-  opacity: 0.48;
 }
 
 .vela-replica .tray-device-row.is-offline:hover {
   background: transparent;
+}
+
+.vela-replica .tray-device-row.is-offline .tray-row-icon {
+  opacity: 0.55;
+}
+
+.vela-replica .tray-device-row.is-offline .tray-row-name {
+  color: var(--tray-text-sec);
 }
 
 .vela-replica .tray-row-icon {

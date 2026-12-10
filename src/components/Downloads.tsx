@@ -292,7 +292,7 @@ export function Downloads({
               }`}
             />
             <span className="font-mono text-[#d6dde8]">{displayVersion}</span>
-            {isLoading && <span className="text-[#6d778a]">Checking...</span>}
+            {isLoading && <span className="text-[#828da0]">Checking...</span>}
             <ArrowUpRight className="h-3.5 w-3.5 text-[#6d778a]" />
           </a>
         </div>
@@ -586,7 +586,7 @@ export function Downloads({
                       <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#8b95a5] sm:text-[14px]">
                         {primaryOption.description}
                       </p>
-                      <p className="mt-2.5 truncate font-mono text-[11.5px] text-[#5a6475]">
+                      <p className="mt-2.5 truncate font-mono text-[11.5px] text-[#828da0]">
                         {primaryOption.fileName} · {primaryOption.size}
                       </p>
                     </div>
@@ -624,7 +624,7 @@ export function Downloads({
                             </div>
 
                             <div className="flex shrink-0 items-center gap-3 sm:gap-5">
-                              <span className="font-mono text-[11.5px] tabular-nums text-[#6d778a] sm:text-[12px]">
+                              <span className="font-mono text-[11.5px] tabular-nums text-[#828da0] sm:text-[12px]">
                                 {option.size}
                               </span>
                               <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#d6dde8] transition-colors group-hover:text-[#f5f7fa] sm:text-[13px]">
@@ -651,7 +651,7 @@ export function Downloads({
                             {option.fileName}
                           </span>
                           <div className="flex shrink-0 items-center gap-3 sm:gap-5">
-                            <span className="font-mono text-[11.5px] tabular-nums text-[#6d778a] sm:text-[12px]">
+                            <span className="font-mono text-[11.5px] tabular-nums text-[#828da0] sm:text-[12px]">
                               {option.size}
                             </span>
                             <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#d6dde8] group-hover:text-[#f5f7fa] sm:text-[13px]">
@@ -706,7 +706,7 @@ export function Downloads({
                       {/* Copyable AppImage CLI bar */}
                         <div className="flex items-center justify-between gap-3 rounded-xl border border-[#232836] bg-[#14171e]/90 px-4 py-2.5 backdrop-blur-md">
                           <div className="min-w-0 flex-1">
-                            <span className="block font-mono text-[10.5px] text-[#6d778a]">
+                            <span className="block font-mono text-[10.5px] text-[#828da0]">
                               Quick run
                             </span>
                             <code className="mt-0.5 block truncate font-mono text-[11.5px] text-[#d6dde8] sm:text-[12px]">
@@ -759,7 +759,7 @@ export function Downloads({
                 SHA256SUMS.txt
               </a>
             ) : (
-              <span className="text-[#5a6475]">
+              <span className="text-[#828da0]">
                 Verified builds from GitHub Releases
               </span>
             )}

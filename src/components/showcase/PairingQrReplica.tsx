@@ -199,7 +199,7 @@ export function PairingQrReplica() {
 
         {/* Exact .tray-body.tray-settings-body */}
         <div className="flex flex-1 flex-col px-[14px] py-[12px]">
-          <div className="px-[2px] pt-[2px] pb-[7px] text-[10.5px] font-semibold uppercase tracking-[0.065em] text-[#6e788a]">
+          <div className="px-[2px] pt-[2px] pb-[7px] text-[10.5px] font-semibold uppercase tracking-[0.065em] text-[#828da0]">
             WEB DROP (OFFLINE BROWSER)
           </div>
 
@@ -334,7 +334,7 @@ export function PairingQrReplica() {
           </div>
 
           {/* Exact PAIR VIA IP / TAILSCALE section */}
-          <div className="px-[2px] pt-[14px] pb-[7px] text-[10.5px] font-semibold uppercase tracking-[0.065em] text-[#6e788a]">
+          <div className="px-[2px] pt-[14px] pb-[7px] text-[10.5px] font-semibold uppercase tracking-[0.065em] text-[#828da0]">
             PAIR VIA IP / TAILSCALE
           </div>
 
@@ -350,7 +350,7 @@ export function PairingQrReplica() {
                 placeholder="100.x.y.z or 192.168.x.x"
                 spellCheck={false}
                 aria-label="Peer IP or Tailscale address"
-                className="h-[30px] min-w-0 flex-1 rounded-[7px] border border-[#232836] bg-[#12151c] px-[10px] font-mono text-[12px] text-[#f5f7fa] placeholder:text-[#555e70] focus:border-[#8b95a5] focus:outline-none"
+                className="h-[30px] min-w-0 flex-1 rounded-[7px] border border-[#232836] bg-[#12151c] px-[10px] font-mono text-[12px] text-[#f5f7fa] placeholder:text-[#828da0] focus:border-[#8b95a5] focus:outline-none"
               />
               <button
                 type="submit"
@@ -547,7 +547,7 @@ export function PairingQrReplica() {
         </AnimatePresence>
 
         {/* Subtle quiet caption inside dark desktop frame */}
-        <p className="relative z-10 mt-6 text-center text-[11.5px] text-[#6d778a]">
+        <p className="relative z-10 mt-6 text-center text-[11.5px] text-[#828da0]">
           One-tap pairing prompt on desktop
         </p>
       </div>

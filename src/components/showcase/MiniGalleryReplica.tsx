@@ -356,7 +356,7 @@ export function MiniGalleryReplica() {
                   {chip.count !== undefined && (
                     <span
                       className={`text-[10px] font-medium tabular-nums ${
-                        isSelected ? 'text-[#d6dde8]' : 'text-[#555e70]'
+                        isSelected ? 'text-[#d6dde8]' : 'text-[#828da0]'
                       }`}
                     >
                       {chip.count}

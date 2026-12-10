@@ -140,7 +140,7 @@ function PeerPathVisual() {
         </div>
       </div>
 
-      <span className="mt-1 font-mono text-[10px] tracking-[0.04em] text-[#5a6475]">
+      <span className="mt-1 font-mono text-[10px] tracking-[0.04em] text-[#828da0]">
         Zero cloud relay · Zero size limits
       </span>
     </div>
@@ -177,7 +177,7 @@ function FolderFanVisual({ fanned }: { fanned: boolean }) {
                 <div className="text-[11.5px] font-medium tracking-[-0.01em] text-[#f5f7fa]">
                   {folder.name}
                 </div>
-                <div className="mt-0.5 font-mono text-[9.5px] text-[#6d778a]">
+                <div className="mt-0.5 font-mono text-[9.5px] text-[#828da0]">
                   Vela/{folder.name}
                 </div>
               </div>
@@ -263,7 +263,7 @@ function FootprintStatVisual() {
       </dl>
 
       <div className="mt-5 h-[1px] w-full max-w-[260px] bg-gradient-to-r from-transparent via-white/[0.16] to-transparent" />
-      <p className="mt-2.5 font-mono text-[10.5px] text-[#6d778a]">
+      <p className="mt-2.5 font-mono text-[10.5px] text-[#828da0]">
         Native per OS · Open source GPL-3.0
       </p>
     </div>
