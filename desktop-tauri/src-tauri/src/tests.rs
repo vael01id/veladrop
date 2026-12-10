@@ -988,8 +988,8 @@ async fn new_upload_or_batch_during_swallow_cancels_stale_560ms_timer() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn paired_peer_live_name_sync_persists_to_paired_json() {
+#[tokio::test]
+async fn paired_peer_live_name_sync_persists_to_paired_json() {
     use crate::config::{load_paired_devices, save_paired_devices};
     use crate::core::VelaCore;
     use crate::protocol::{DeviceKind, PairedDeviceRecord};
@@ -1822,8 +1822,8 @@ async fn web_drop_streaming_zip_download_all_and_dedupe_structure() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn copy_item_suppress_sync_only_blocks_echo_not_local_copy() {
+#[tokio::test]
+async fn copy_item_suppress_sync_only_blocks_echo_not_local_copy() {
     use crate::core::VelaCore;
     use crate::tls::sha256_hex;
 
@@ -1898,8 +1898,8 @@ fn sound_config_backward_compat_defaults_and_clamping() {
     assert_eq!(resolve_sound_volume(zero_vol.sound_volume), 0);
 }
 
-#[test]
-fn sound_core_setters_clamp_persist_and_reflect_in_snapshot() {
+#[tokio::test]
+async fn sound_core_setters_clamp_persist_and_reflect_in_snapshot() {
     use crate::core::VelaCore;
 
     crate::tls::init_crypto_provider();
