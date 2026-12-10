@@ -12,16 +12,16 @@
 
 ## Overview
 
-Vela moves files, folders, and clipboard content directly between your devices over LAN or Tailscale — without accounts, cloud relays, root access, or bloated background processes.
+Vela moves files, folders, and clipboard content directly between your devices over LAN or Tailscale, without accounts, cloud relays, root access, or bloated background processes.
 
 ### Core Capabilities
 
 - **Celestial Drag-to-Portal**: Drag files or folders to the top edge of your screen on Windows, Android, or Linux (Wayland/Hyprland) to drop them straight onto your target device.
 - **Quick Beam Mini-Gallery & Direct Share (Android)**: Pull from the edge pill in any app to browse albums (`All`, `Photos`, `Videos`, `Camera`, `Screenshots`, etc.), scroll older media with pagination, multi-select into a single drag stack, or open the `Files` / `Folder` picker, plus native Android Direct Share targets for 1-tap sending straight to paired devices.
 - **Two-Way Clipboard Sync & Text Selection Beam**: Sync copied text and images automatically across paired devices, push manually with a shortcut, or select any text on Android and tap **Vela** in the text-selection menu (`PROCESS_TEXT`) for 1-tap clipboard beaming.
-- **Flexible Pairing & Guest Sharing** — Automatic LAN discovery, BLE proximity detection, Android NFC HCE tap-to-pair, manual IP/Tailscale pairing, `Everyone (10m)` guest mode, and **Web Drop QR** so any device with a browser can send or receive without installing the app.
-- **Smart Incoming Organization & Custom Save Folder** — Optional auto-sorting into `Images`, `Videos`, `Documents`, and `Archives`, live custom **Save Folder** selection on Windows (across drives without restart), and drag-out support directly from incoming cards.
-- **Keyboard-First Desktop Tray** — Compact slate-obsidian tray launcher with live device filtering, quick actions, and full keyboard navigation.
+- **Flexible Pairing & Guest Sharing**: Automatic LAN discovery, BLE proximity detection, Android NFC HCE tap-to-pair, manual IP/Tailscale pairing, `Everyone (10m)` guest mode, and **Web Drop QR** so any device with a browser can send or receive without installing the app.
+- **Smart Incoming Organization & Custom Save Folder**: Optional auto-sorting into `Images`, `Videos`, `Documents`, and `Archives`, live custom **Save Folder** selection on Windows (across drives without restart), and drag-out support directly from incoming cards.
+- **Keyboard-First Desktop Tray**: Compact slate-obsidian tray launcher with live device filtering, quick actions, and full keyboard navigation.
 
 ---
 
@@ -81,9 +81,9 @@ For APT, DNF, AUR, Flatpak, and Linux CLI flags (`--background`, `--toggle-popov
 
 ## Security & Privacy
 
-- **Zero Cloud, Zero Telemetry** — All discovery, pairing, file transfers, and clipboard sync occur directly between your devices over LAN or your private Tailscale network.
-- **Encrypted Transport** — Paired transfers run over HTTPS (TLS) with per-device self-signed certificate fingerprint pinning and exchanged shared secrets.
-- **Explicit Guest Boundaries** — Unpaired access is disabled by default; `Everyone (10m)` automatically expires after 10 minutes and requires manual confirmation.
+- **Zero Cloud, Zero Telemetry**: All discovery, pairing, file transfers, and clipboard sync occur directly between your devices over LAN or your private Tailscale network.
+- **Encrypted Transport**: Paired transfers run over HTTPS (TLS) with per-device self-signed certificate fingerprint pinning and exchanged shared secrets.
+- **Explicit Guest Boundaries**: Unpaired access is disabled by default; `Everyone (10m)` automatically expires after 10 minutes and requires manual confirmation.
 
 ---
 

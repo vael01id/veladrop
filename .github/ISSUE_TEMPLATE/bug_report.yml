@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a bug in Vela on Windows, Linux, or Android
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows (10 / 11)
+        - Android (8.0+)
+        - Linux (Wayland / X11)
+        - Cross-platform (PC <-> Android)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Vela Version
+      placeholder: "e.g., v2.1.6"
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: OS & Device Details
+      placeholder: "e.g., Windows 11 24H2 / Android 15 / Arch Linux (Hyprland)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly and concisely.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Vela on ...
+        2. Drag / send ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots
+      description: Optional console output, logcat snippet, or screenshots (scrub personal IPs/names).
