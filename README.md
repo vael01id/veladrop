@@ -57,6 +57,9 @@ Prebuilt `.AppImage`, `.deb`, `.rpm`, and `.pkg.tar.zst` artifacts are published
 chmod +x Vela-<version>-linux-x86_64.AppImage
 ./Vela-<version>-linux-x86_64.AppImage
 
+# Debian / Ubuntu (one-line GPG-verified APT repo setup & install — auto-updates via apt upgrade)
+curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/apt.sh | bash
+
 # Arch Linux (one-line GPG-verified repo setup & install — auto-updates via pacman -Syu)
 curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/arch.sh | bash
 

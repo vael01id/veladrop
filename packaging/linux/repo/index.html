@@ -41,9 +41,17 @@
   <p class="lead">Native Wayland &amp; X11 P2P file &amp; clipboard bridge — APT, DNF, AUR, AppImage, and Flatpak.</p>
 
   <section>
-    <h2>Debian / Ubuntu (APT)</h2>
-    <pre>curl -fsSL https://vael01id.github.io/veladrop/apt/veladrop.gpg | sudo tee /usr/share/keyrings/veladrop.gpg &gt;/dev/null
-echo "deb [signed-by=/usr/share/keyrings/veladrop.gpg] https://vael01id.github.io/veladrop/apt stable main" | sudo tee /etc/apt/sources.list.d/veladrop.list
+    <h2>Debian / Ubuntu (One-Line Installer &amp; GPG-Signed APT)</h2>
+    <pre># One-line GPG-verified APT repo setup &amp; install:
+curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/apt.sh | bash
+
+# Or verify &amp; add manually (10135DB148B06CB7379941480D86D8BDD53DF8B4):
+curl -fsSL https://usevela.pages.dev/apt/veladrop.asc -o veladrop.asc
+gpg --with-colons --import-options show-only --import veladrop.asc \
+  | awk -F: '$1=="fpr" &amp;&amp; $10=="10135DB148B06CB7379941480D86D8BDD53DF8B4" {found=1} END{exit !found}' \
+  &amp;&amp; gpg --dearmor &lt; veladrop.asc | sudo tee /usr/share/keyrings/veladrop.gpg &gt;/dev/null
+rm -f veladrop.asc
+echo "deb [signed-by=/usr/share/keyrings/veladrop.gpg] https://usevela.pages.dev/apt stable main" | sudo tee /etc/apt/sources.list.d/veladrop.list
 sudo apt update &amp;&amp; sudo apt install veladrop</pre>
   </section>
 

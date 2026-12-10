@@ -314,17 +314,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist-artifacts
-      - name: Publish Arch Pacman repo metadata to web branch (usevela.pages.dev)
+      - name: Publish Arch & APT repo metadata to web branch (usevela.pages.dev)
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          mkdir -p /tmp/arch-pkgs
+          mkdir -p /tmp/arch-pkgs /tmp/apt-debs
           rm -rf /tmp/web-site
           cp dist-artifacts/linux-release-x86_64/*.pkg.tar.zst dist-artifacts/linux-release-aarch64/*.pkg.tar.zst /tmp/arch-pkgs/
+          cp dist-artifacts/linux-release-x86_64/*.deb dist-artifacts/linux-release-aarch64/*.deb /tmp/apt-debs/
 
           GPG_KEY_ID=""
           if [ -n "$GPG_PRIVATE_KEY" ]; then
+            sudo apt-get update
+            sudo apt-get install -y dpkg-dev apt-utils
             printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
             GPG_KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')
           fi
@@ -333,13 +336,16 @@ jobs:
           git worktree add /tmp/web-site web
 
           ./packaging/linux/repo/build-arch-repo.sh /tmp/arch-pkgs /tmp/web-site/public "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$GPG_KEY_ID" "$GPG_PASSPHRASE"
+          if [ -n "$GPG_KEY_ID" ]; then
+            ./packaging/linux/repo/build-apt-repo.sh /tmp/apt-debs /tmp/web-site/public "$GPG_KEY_ID" "$GPG_PASSPHRASE" "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+          fi
 
           cd /tmp/web-site
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/linux public/_redirects public/404.html
+          git add public/linux public/apt public/_redirects public/404.html
           if ! git diff --cached --quiet; then
-            git commit -m "chore(arch-repo): publish Pacman repo metadata for ${GITHUB_REF_NAME}"
+            git commit -m "chore(linux-repo): publish Pacman & APT repo metadata for ${GITHUB_REF_NAME}"
             git push origin web
           fi
 
