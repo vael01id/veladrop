@@ -57,8 +57,10 @@ Prebuilt `.AppImage`, `.deb`, `.rpm`, and `.pkg.tar.zst` artifacts are published
 chmod +x Vela-<version>-linux-x86_64.AppImage
 ./Vela-<version>-linux-x86_64.AppImage
 
-# Arch Linux (Pacman repository — auto-updates via pacman -Syu)
-# Add to /etc/pacman.conf:
+# Arch Linux (one-line repo setup & install — auto-updates via pacman -Syu)
+curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/arch.sh | bash
+
+# Arch Linux (manual /etc/pacman.conf setup)
 #   [veladrop]
 #   SigLevel = Optional TrustAll
 #   Server = https://usevela.pages.dev/linux/$arch
