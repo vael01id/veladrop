@@ -50,17 +50,16 @@ const LINUX_MODE_OPTIONS: { id: LinuxInstallMode; label: string }[] = [
 const LINUX_REPO_OPTIONS: {
   id: LinuxDistroId
   label: string
-  mobileLabel: string
-  subtitle: string
+  manager: string
+  updateCmd: string
   command: string
   scriptUrl: string
 }[] = [
   {
     id: 'debian',
     label: 'Debian / Ubuntu',
-    mobileLabel: 'Debian',
-    subtitle:
-      'GPG-verified APT repository with automatic updates via apt upgrade.',
+    manager: 'APT',
+    updateCmd: 'apt upgrade',
     command:
       'curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/apt.sh | bash',
     scriptUrl: `${GITHUB_REPO_URL}/blob/main/packaging/linux/apt.sh`,
@@ -68,9 +67,8 @@ const LINUX_REPO_OPTIONS: {
   {
     id: 'fedora',
     label: 'Fedora / RHEL',
-    mobileLabel: 'Fedora',
-    subtitle:
-      'GPG-verified DNF repository with automatic updates via dnf upgrade.',
+    manager: 'DNF',
+    updateCmd: 'dnf upgrade',
     command:
       'curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/rpm.sh | bash',
     scriptUrl: `${GITHUB_REPO_URL}/blob/main/packaging/linux/rpm.sh`,
@@ -78,9 +76,8 @@ const LINUX_REPO_OPTIONS: {
   {
     id: 'arch',
     label: 'Arch Linux',
-    mobileLabel: 'Arch',
-    subtitle:
-      'GPG-verified Pacman repository with automatic updates via pacman -Syu.',
+    manager: 'Pacman',
+    updateCmd: 'pacman -Syu',
     command:
       'curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/arch.sh | bash',
     scriptUrl: `${GITHUB_REPO_URL}/blob/main/packaging/linux/arch.sh`,
@@ -105,14 +102,12 @@ export function Downloads({
   const [selectedPlatform, setSelectedPlatform] =
     useState<PlatformId>(initialPlatform)
   const [linuxMode, setLinuxMode] = useState<LinuxInstallMode>('repo')
-  const [selectedLinuxDistro, setSelectedLinuxDistro] =
-    useState<LinuxDistroId>('debian')
   const [selectedLinuxArch, setSelectedLinuxArch] = useState<LinuxArch>(() =>
     detectVisitorLinuxArch(),
   )
-  const [copiedTarget, setCopiedTarget] = useState<'repo' | 'appimage' | null>(
-    null,
-  )
+  const [copiedTarget, setCopiedTarget] = useState<
+    LinuxDistroId | 'appimage' | null
+  >(null)
   const copyTimerRef = useRef<number | null>(null)
   const horizonUid = useId().replace(/:/g, '')
 
@@ -175,10 +170,6 @@ export function Downloads({
       : fallbackAppImageName
   const linuxQuickRunCmd = `chmod +x ${activeAppImageName} && ./${activeAppImageName}`
 
-  const activeLinuxRepo =
-    LINUX_REPO_OPTIONS.find((item) => item.id === selectedLinuxDistro) ??
-    LINUX_REPO_OPTIONS[0]
-
   const clearCopied = () => {
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current)
@@ -187,7 +178,10 @@ export function Downloads({
     setCopiedTarget(null)
   }
 
-  const handleCopyCommand = (target: 'repo' | 'appimage', command: string) => {
+  const handleCopyCommand = (
+    target: LinuxDistroId | 'appimage',
+    command: string,
+  ) => {
     navigator.clipboard?.writeText(command).catch(() => {})
     setCopiedTarget(target)
     if (copyTimerRef.current !== null) {
@@ -417,119 +411,89 @@ export function Downloads({
             >
               {activeTab.id === 'linux' && linuxMode === 'repo' ? (
                 <div className="space-y-3">
-                  {/* Zone 1: Package Manager Install Card */}
-                  <div className="rounded-2xl border border-white/[0.10] bg-[#14171e]/92 p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_20px_52px_-20px_rgba(0,0,0,0.8)] backdrop-blur-md sm:p-6">
-                    <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                      <div className="min-w-0">
-                        <h3 className="text-[16.5px] font-semibold tracking-[-0.02em] text-[#f5f7fa] sm:text-[17px]">
-                          Install via Package Manager
-                        </h3>
-                        <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#8b95a5] sm:text-[14px]">
-                          {activeLinuxRepo.subtitle}
-                        </p>
-                      </div>
+                  {/* Zone 1: Package Manager Install List */}
+                  <div className="overflow-hidden rounded-2xl border border-white/[0.10] bg-[#14171e]/92 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_20px_52px_-20px_rgba(0,0,0,0.8)] backdrop-blur-md">
+                    <div className="border-b border-white/[0.07] px-5 py-4 sm:px-6">
+                      <h3 className="text-[16.5px] font-semibold tracking-[-0.02em] text-[#f5f7fa] sm:text-[17px]">
+                        Install via Package Manager
+                      </h3>
+                      <p className="mt-1 text-[13px] leading-relaxed text-[#8b95a5] sm:text-[13.5px]">
+                        GPG-verified repositories with automatic updates ·
+                        auto-detects x64 &amp; ARM64.
+                      </p>
+                    </div>
 
-                      <div
-                        role="group"
-                        aria-label="Linux distribution"
-                        className="grid w-full shrink-0 grid-cols-3 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0b0d12]/75 p-1 sm:inline-flex sm:w-auto"
-                      >
-                        {LINUX_REPO_OPTIONS.map((distro) => {
-                          const isActive = selectedLinuxDistro === distro.id
-                          return (
-                            <button
-                              key={distro.id}
-                              type="button"
-                              aria-pressed={isActive}
-                              onClick={() => {
-                                clearCopied()
-                                setSelectedLinuxDistro(distro.id)
-                              }}
-                              className="relative cursor-pointer rounded-lg px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors sm:px-3"
-                            >
-                              {isActive && (
-                                <motion.span
-                                  layoutId="downloads-linux-distro-slider"
-                                  transition={{
-                                    type: 'spring',
-                                    stiffness: 450,
-                                    damping: 34,
-                                  }}
-                                  className="absolute inset-0 rounded-lg border border-white/[0.1] bg-[#1e2330]"
-                                />
-                              )}
-                              <span
-                                className={`relative z-10 ${
-                                  isActive
-                                    ? 'text-[#f5f7fa]'
-                                    : 'text-[#8b95a5] hover:text-[#d6dde8]'
+                    <div className="divide-y divide-white/[0.07]">
+                      {LINUX_REPO_OPTIONS.map((repo) => {
+                        const isCopied = copiedTarget === repo.id
+                        return (
+                          <div key={repo.id} className="px-5 py-4 sm:px-6">
+                            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                                <span className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#f5f7fa]">
+                                  {repo.label}
+                                </span>
+                                <span className="text-[12px] text-[#8b95a5]">
+                                  {repo.manager} · updates via{' '}
+                                  <code className="font-mono text-[11.5px] text-[#a6b0c0]">
+                                    {repo.updateCmd}
+                                  </code>
+                                </span>
+                              </div>
+
+                              <a
+                                href={repo.scriptUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[12px] text-[#8b95a5] transition-colors hover:text-[#f5f7fa]"
+                              >
+                                Inspect script
+                                <ArrowUpRight className="h-3.5 w-3.5 text-[#6d778a]" />
+                              </a>
+                            </div>
+
+                            <div className="mt-2.5 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                              <div className="min-w-0 flex-1 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b0d12]/85 px-3.5 py-2.5">
+                                <div className="flex items-center gap-2 font-mono text-[12px] whitespace-nowrap sm:text-[12.5px]">
+                                  <span
+                                    aria-hidden="true"
+                                    className="select-none text-[#5a6475]"
+                                  >
+                                    $
+                                  </span>
+                                  <code className="select-all text-[#e6ecf5]">
+                                    {repo.command}
+                                  </code>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopyCommand(repo.id, repo.command)
+                                }
+                                className={`inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-[12.5px] font-medium transition-colors sm:w-auto ${
+                                  isCopied
+                                    ? 'border-white/[0.22] bg-[#f5f7fa] text-[#0b0d12]'
+                                    : 'border-white/[0.12] bg-[#1e2330] text-[#f5f7fa] hover:border-white/[0.22] hover:bg-[#262c3b]'
                                 }`}
                               >
-                                <span className="sm:hidden">
-                                  {distro.mobileLabel}
-                                </span>
-                                <span className="hidden sm:inline">
-                                  {distro.label}
-                                </span>
-                              </span>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
-                      <div className="min-w-0 flex-1 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b0d12]/85 px-3.5 py-2.5">
-                        <div className="flex items-center gap-2 font-mono text-[12px] whitespace-nowrap sm:text-[12.5px]">
-                          <span
-                            aria-hidden="true"
-                            className="select-none text-[#5a6475]"
-                          >
-                            $
-                          </span>
-                          <code className="select-all text-[#e6ecf5]">
-                            {activeLinuxRepo.command}
-                          </code>
-                        </div>
-                      </div>
-
-                      <motion.button
-                        type="button"
-                        onClick={() =>
-                          handleCopyCommand('repo', activeLinuxRepo.command)
-                        }
-                        whileHover={{ scale: 1.01 }}
-                        whileTap={{ scale: 0.99 }}
-                        className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#f5f7fa] px-5 py-2.5 text-[13.5px] font-semibold text-[#0b0d12] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_8px_24px_rgba(0,0,0,0.45)] transition-colors hover:bg-white sm:w-auto"
-                      >
-                        {copiedTarget === 'repo' ? (
-                          <>
-                            <Check className="h-4 w-4 shrink-0" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-4 w-4 shrink-0" />
-                            Copy command
-                          </>
-                        )}
-                      </motion.button>
-                    </div>
-
-                    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[12px] text-[#6d778a]">
-                      <span>
-                        Auto-detects x64 &amp; ARM64 · Verified with GPG signing
-                        key
-                      </span>
-                      <a
-                        href={activeLinuxRepo.scriptUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-[#8b95a5] transition-colors hover:text-[#f5f7fa]"
-                      >
-                        Inspect script
-                        <ArrowUpRight className="h-3.5 w-3.5 text-[#6d778a]" />
-                      </a>
+                                {isCopied ? (
+                                  <>
+                                    <Check className="h-3.5 w-3.5 shrink-0" />
+                                    Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3.5 w-3.5 shrink-0" />
+                                    Copy
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
                     </div>
                   </div>
 
