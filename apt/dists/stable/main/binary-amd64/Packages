@@ -1,0 +1,18 @@
+Package: veladrop
+Version: 2.2.0
+Architecture: amd64
+Maintainer: Vela Contributors <vael01id@users.noreply.github.com>
+Installed-Size: 10432
+Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libgtk-layer-shell0, libc6
+Filename: pool/main/v/veladrop/veladrop_2.2.0_amd64.deb
+Size: 3693144
+MD5sum: a8ff38d5491d6df3d64e6d1c785330b9
+SHA1: b20c93a6c79d7ae2a0235617cf75274e0360d9ff
+SHA256: 46d22266e5613c5114f5936ff22f845da16123d666ea613201e69391128ab958
+Section: net
+Priority: optional
+Homepage: https://github.com/vael01id/veladrop
+Description: Celestial P2P file and clipboard bridge for Linux and Android
+ Vela is a native Wayland and X11 peer-to-peer file and clipboard bridge
+ written in Rust and GTK4/libadwaita, compatible with Vela Android and Desktop.
+

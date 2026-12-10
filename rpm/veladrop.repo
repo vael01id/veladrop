@@ -1,0 +1,7 @@
+[veladrop]
+name=Vela Linux Repository
+baseurl=https://vael01id.github.io/veladrop/rpm/$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://vael01id.github.io/veladrop/gpg.key
