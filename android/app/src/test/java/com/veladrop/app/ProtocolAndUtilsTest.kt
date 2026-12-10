@@ -2674,4 +2674,33 @@ class ProtocolAndUtilsTest {
             ),
         )
     }
+
+    @Test
+    fun apkDetectionMimeGuessAndStagedCachePruneWork() {
+        assertTrue(NetworkUtils.isApkFile("Vela-2.1.8-android.apk", null))
+        assertTrue(NetworkUtils.isApkFile("app-release.APK", "application/octet-stream"))
+        assertTrue(NetworkUtils.isApkFile("download", NetworkUtils.APK_MIME))
+        assertFalse(NetworkUtils.isApkFile("photo.jpg", "image/jpeg"))
+        assertEquals(NetworkUtils.APK_MIME, NetworkUtils.guessMimeFromName("Vela-2.1.8-android.apk"))
+
+        val root = java.nio.file.Files.createTempDirectory("vela-apk-cache-test").toFile()
+        try {
+            val apkDir = java.io.File(root, CacheHygiene.APK_INSTALL_DIR).apply { mkdirs() }
+            val now = 10_000_000L
+            val stale = java.io.File(apkDir, "old.apk").apply {
+                writeBytes(byteArrayOf(1, 2, 3))
+                setLastModified(now - CacheHygiene.APK_INSTALL_MAX_AGE_MS - 1_000L)
+            }
+            val fresh = java.io.File(apkDir, "fresh.apk").apply {
+                writeBytes(byteArrayOf(4, 5, 6))
+                setLastModified(now - 5_000L)
+            }
+            val stats = CacheHygiene.pruneStartupCache(root, nowMs = now)
+            assertEquals(1, stats.apkInstallDeleted)
+            assertFalse(stale.exists())
+            assertTrue(fresh.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

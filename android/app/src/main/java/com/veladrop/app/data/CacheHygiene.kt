@@ -6,6 +6,7 @@ data class CachePruneStats(
     val dropStageDeleted: Int = 0,
     val partialDeleted: Int = 0,
     val clipSyncDeleted: Int = 0,
+    val apkInstallDeleted: Int = 0,
 )
 
 /**
@@ -18,9 +19,11 @@ object CacheHygiene {
     const val DROP_STAGE_DIR = "drop_stage"
     const val PARTIAL_DIR = "vela-partial"
     const val CLIP_SYNC_DIR = "clip_sync"
+    const val APK_INSTALL_DIR = "apk_install"
 
     const val DROP_STAGE_MAX_AGE_MS = 5L * 60L * 1000L
     const val PARTIAL_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+    const val APK_INSTALL_MAX_AGE_MS = 60L * 60L * 1000L
     const val CLIP_SYNC_MAX_FILES = 10
 
     fun cleanupStagedDropFiles(cacheDir: File, files: List<File>): Int {
@@ -97,10 +100,24 @@ object CacheHygiene {
             }
         }
 
+        var apkDeleted = 0
+        val apkDir = File(cacheDir, APK_INSTALL_DIR)
+        if (apkDir.exists()) {
+            val cutoff = nowMs - APK_INSTALL_MAX_AGE_MS
+            apkDir.listFiles()?.forEach { child ->
+                if (child.lastModified() < cutoff) {
+                    if (runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                        apkDeleted++
+                    }
+                }
+            }
+        }
+
         return CachePruneStats(
             dropStageDeleted = dropDeleted,
             partialDeleted = partialDeleted,
             clipSyncDeleted = clipDeleted,
+            apkInstallDeleted = apkDeleted,
         )
     }
 }

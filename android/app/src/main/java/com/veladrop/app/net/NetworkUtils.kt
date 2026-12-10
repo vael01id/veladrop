@@ -647,9 +647,18 @@ object NetworkUtils {
         return Triple(sanitizeFilename(name), mime, max(0L, size))
     }
 
+    const val APK_MIME = "application/vnd.android.package-archive"
+
+    fun isApkFile(filename: String?, mime: String?): Boolean {
+        if (mime != null && mime.trim().equals(APK_MIME, ignoreCase = true)) return true
+        val cleanName = filename?.trim()?.lowercase(Locale.US).orEmpty()
+        return cleanName.endsWith(".apk")
+    }
+
     fun guessMimeFromName(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
         if (ext.isEmpty()) return "application/octet-stream"
+        if (ext == "apk") return APK_MIME
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 

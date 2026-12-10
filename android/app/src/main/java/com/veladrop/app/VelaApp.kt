@@ -2,6 +2,7 @@ package com.veladrop.app
 
 import android.app.Application
 import android.app.DownloadManager
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -11,6 +12,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -1362,17 +1364,111 @@ class VelaApp : Application() {
             return
         }
         val (uri, name) = resolved
+        val cleanMime = mime?.takeIf {
+            it.isNotBlank() && it != "*/*" && !it.equals("application/octet-stream", ignoreCase = true)
+        }
+        val resolverMime = runCatching { contentResolver.getType(uri) }.getOrNull()?.takeIf {
+            it.isNotBlank() && it != "*/*" && !it.equals("application/octet-stream", ignoreCase = true)
+        }
+        val resolvedMime = when {
+            NetworkUtils.isApkFile(name, cleanMime) || NetworkUtils.isApkFile(name, resolverMime) ->
+                NetworkUtils.APK_MIME
+            cleanMime != null -> cleanMime
+            resolverMime != null -> resolverMime
+            else -> NetworkUtils.guessMimeFromName(name)
+        }
+        if (resolvedMime == NetworkUtils.APK_MIME) {
+            openApkInstaller(path, uri, name)
+            return
+        }
         runCatching {
-            val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "*/*" }
-                ?: contentResolver.getType(uri)
-                ?: NetworkUtils.guessMimeFromName(name)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, resolvedMime)
+                clipData = ClipData.newRawUri(name, uri)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(intent)
         }.onFailure {
             showToast("No app to open $name")
+        }
+    }
+
+    private fun openApkInstaller(rawPath: String, sourceUri: Uri, displayName: String) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            showToast("Allow Install unknown apps for Vela, then tap Open again")
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { startActivity(settingsIntent) }
+                .onFailure { showToast("Enable Install unknown apps in Settings") }
+            return
+        }
+
+        val authority = "$packageName.fileprovider"
+        val launchWithUri: (Uri) -> Unit = { apkUri ->
+            runCatching {
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, NetworkUtils.APK_MIME)
+                    clipData = ClipData.newRawUri(displayName, apkUri)
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                startActivity(installIntent)
+            }.onFailure { err ->
+                Log.w(TAG, "APK installer launch failed for $displayName: ${err.message}")
+                showToast("Cannot open installer for $displayName")
+            }
+        }
+
+        // Local File paths already resolve to FileProvider URIs; launch synchronously.
+        if (!rawPath.startsWith("content://") || sourceUri.authority == authority) {
+            launchWithUri(sourceUri)
+            return
+        }
+
+        // MediaStore content:// URIs are rejected by AOSP/MIUI/HyperOS PackageInstaller:
+        // stream into cacheDir/apk_install/ and hand PackageInstaller a FileProvider URI.
+        appScope.launch(Dispatchers.IO) {
+            val stagedFile = runCatching {
+                val stageDir = File(cacheDir, CacheHygiene.APK_INSTALL_DIR).apply { mkdirs() }
+                stageDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                val baseName = NetworkUtils.sanitizeFilename(displayName).ifBlank { "package.apk" }
+                val apkFileName = if (baseName.endsWith(".apk", ignoreCase = true)) baseName else "$baseName.apk"
+                val outFile = File(stageDir, apkFileName)
+                contentResolver.openInputStream(sourceUri)?.use { input ->
+                    outFile.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                        }
+                        output.flush()
+                    }
+                } ?: error("Cannot read APK stream")
+                if (!outFile.isFile || outFile.length() <= 0L) error("Empty APK file")
+                outFile
+            }.getOrNull()
+
+            mainHandler.post {
+                if (stagedFile == null) {
+                    showToast("Cannot prepare installer for $displayName")
+                    return@post
+                }
+                val fileProviderUri = runCatching {
+                    FileProvider.getUriForFile(this@VelaApp, authority, stagedFile)
+                }.getOrNull()
+                if (fileProviderUri == null) {
+                    showToast("Cannot prepare installer for $displayName")
+                    return@post
+                }
+                launchWithUri(fileProviderUri)
+            }
         }
     }
 
