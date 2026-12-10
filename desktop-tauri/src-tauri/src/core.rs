@@ -102,10 +102,10 @@ fn hide_overlay_slot(slot: &AppSlot) {
 }
 
 pub const OVERLAY_HEIGHT: i32 = 520;
-pub const PROBE_HEIGHT: i32 = 210;
+pub const PROBE_HEIGHT: i32 = 230;
 pub const PORTAL_PROBE_WIDTH: i32 = 720;
-pub const PORTAL_PROBE_HEIGHT: i32 = 330;
-pub const NATIVE_DROP_COMMIT_MAX_Y: f64 = 300.0;
+pub const PORTAL_PROBE_HEIGHT: i32 = 350;
+pub const NATIVE_DROP_COMMIT_MAX_Y: f64 = 320.0;
 pub const DRAG_END_GRACE_MS: u64 = 220;
 
 fn primary_cursor_css_pos() -> (f64, f64) {
@@ -144,7 +144,7 @@ fn build_native_drag_preview(paths: &[String], id: u64, x: f64, y: f64) -> Nativ
     let is_image = !is_dir
         && matches!(
             ext.as_str(),
-            "PNG" | "JPG" | "JPEG" | "WEBP" | "BMP" | "GIF"
+            "PNG" | "JPG" | "JPEG" | "WEBP" | "BMP" | "GIF" | "HEIC" | "HEIF" | "AVIF"
         );
     NativeDragPreview {
         id,
@@ -156,6 +156,30 @@ fn build_native_drag_preview(paths: &[String], id: u64, x: f64, y: f64) -> Nativ
         x,
         y,
     }
+}
+
+#[cfg(feature = "tauri-ui")]
+fn supports_shell_drag_thumb(ext: &str) -> bool {
+    matches!(
+        ext,
+        "PNG"
+            | "JPG"
+            | "JPEG"
+            | "WEBP"
+            | "BMP"
+            | "GIF"
+            | "HEIC"
+            | "HEIF"
+            | "AVIF"
+            | "MP4"
+            | "MOV"
+            | "MKV"
+            | "WEBM"
+            | "AVI"
+            | "M4V"
+            | "WMV"
+            | "PDF"
+    )
 }
 
 #[cfg(feature = "tauri-ui")]
@@ -677,8 +701,8 @@ impl VelaCore {
                 let (cx, cy) = primary_cursor_css_pos();
                 let drag_id = now_ms().wrapping_shl(12) ^ my_arm_gen;
                 let preview = build_native_drag_preview(&paths, drag_id, cx, cy);
-                let first_img_path = if preview.is_image {
-                    paths.first().cloned()
+                let first_thumb_target = if preview.ext != "DIR" {
+                    paths.first().cloned().map(|p| (p, preview.ext.clone(), preview.is_image))
                 } else {
                     None
                 };
@@ -694,36 +718,45 @@ impl VelaCore {
                     let _ = app.emit_to("overlay", "vela:native-drag-preview", &preview);
                 }
                 #[cfg(feature = "tauri-ui")]
-                if let Some(img_path) = first_img_path {
-                    let core_thumb = core_probe.clone();
-                    spawn_bg(async move {
-                        let thumb_url = tokio::task::spawn_blocking(move || {
-                            generate_drag_thumb_data_url(&img_path)
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                        if let Some(url) = thumb_url {
-                            let updated = {
-                                let mut g = core_thumb.state.write().unwrap();
-                                if let Some(ref mut cur) = g.native_drag_preview {
-                                    if cur.id == drag_id {
-                                        cur.preview_data_url = Some(url);
-                                        Some(cur.clone())
+                if let Some((thumb_path, thumb_ext, is_img)) = first_thumb_target {
+                    if supports_shell_drag_thumb(&thumb_ext) {
+                        let core_thumb = core_probe.clone();
+                        spawn_bg(async move {
+                            let thumb_url = tokio::task::spawn_blocking(move || {
+                                win32_native::extract_shell_thumbnail_jpeg(&thumb_path, 256)
+                                    .or_else(|| {
+                                        if is_img {
+                                            generate_drag_thumb_data_url(&thumb_path)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            if let Some(url) = thumb_url {
+                                let updated = {
+                                    let mut g = core_thumb.state.write().unwrap();
+                                    if let Some(ref mut cur) = g.native_drag_preview {
+                                        if cur.id == drag_id {
+                                            cur.preview_data_url = Some(url);
+                                            Some(cur.clone())
+                                        } else {
+                                            None
+                                        }
                                     } else {
                                         None
                                     }
-                                } else {
-                                    None
-                                }
-                            };
-                            if let Some(up) = updated {
-                                if let Some(app) = core_thumb.app_handle.read().unwrap().as_ref() {
-                                    let _ = app.emit_to("overlay", "vela:native-drag-preview", &up);
+                                };
+                                if let Some(up) = updated {
+                                    if let Some(app) = core_thumb.app_handle.read().unwrap().as_ref() {
+                                        let _ = app.emit_to("overlay", "vela:native-drag-preview", &up);
+                                    }
                                 }
                             }
-                        }
-                    });
+                        });
+                    }
                 }
                 #[cfg(windows)]
                 {

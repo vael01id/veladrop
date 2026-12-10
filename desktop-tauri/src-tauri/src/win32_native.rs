@@ -87,11 +87,12 @@ mod imp {
         CloseHandle, BOOL, COLORREF, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP,
         DRAGDROP_S_USEDEFAULTCURSORS, E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS,
         GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, POINTL,
-        RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM,
+        RPC_E_CHANGED_MODE, SIZE, S_FALSE, S_OK, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, BITMAPINFOHEADER, BI_BITFIELDS, BI_RGB, COLOR_WINDOW,
-        HBRUSH, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetMonitorInfoW, GetObjectW,
+        MonitorFromPoint, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_BITFIELDS, BI_RGB, COLOR_WINDOW,
+        DIB_RGB_COLORS, HBITMAP, HBRUSH, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, IDataObject, COINIT_APARTMENTTHREADED, DVASPECT_CONTENT,
@@ -129,9 +130,10 @@ mod imp {
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
         DefSubclassProc, DragQueryFileW, ILClone, ILCreateFromPathW, ILFindLastID, ILFree,
-        ILRemoveLastID, RemoveWindowSubclass, SHChangeNotify, SHCreateDataObject,
-        SHOpenFolderAndSelectItems, SetWindowSubclass, ShellExecuteW, DROPFILES, HDROP,
-        SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
+        ILRemoveLastID, IShellItemImageFactory, RemoveWindowSubclass, SHChangeNotify,
+        SHCreateDataObject, SHCreateItemFromParsingName, SHOpenFolderAndSelectItems,
+        SetWindowSubclass, ShellExecuteW, DROPFILES, HDROP, SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT,
+        SHCNF_PATHW, SIIGBF_BIGGERSIZEOK, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
@@ -335,9 +337,9 @@ mod imp {
         } else {
             1.0
         };
-        let top_y = (180.0 * s).round().max(180.0) as i32;
-        let min_upward_px = (24.0 * s).round().max(24.0) as i32;
-        let leave_y = (320.0 * s).round().max(320.0) as i32;
+        let top_y = (200.0 * s).round().max(200.0) as i32;
+        let min_upward_px = (20.0 * s).round().max(20.0) as i32;
+        let leave_y = (340.0 * s).round().max(340.0) as i32;
         let center_min_x = (primary_w as f64 * 0.15).round() as i32;
         let center_max_x = (primary_w as f64 * 0.85).round() as i32;
         (top_y, min_upward_px, leave_y, center_min_x, center_max_x)
@@ -1793,6 +1795,120 @@ mod imp {
         }
     }
 
+    /// Extracts a real Windows Explorer thumbnail (video frame, photo, HEIC, PDF) via
+    /// `IShellItemImageFactory::GetImage` in `<5ms` from Shell's thumbnail cache.
+    /// Uses `SIIGBF_THUMBNAILONLY` so generic files cleanly fall back to Vela's obsidian vector card.
+    pub fn extract_shell_thumbnail_jpeg(abs_path: &str, max_px: i32) -> Option<String> {
+        use base64::Engine;
+        let p = Path::new(abs_path);
+        if abs_path.is_empty() || !p.is_file() {
+            return None;
+        }
+        let dim = max_px.clamp(64, 512);
+        let wide = to_wide_null(abs_path);
+
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = hr.is_ok();
+            struct ComGuard(bool);
+            impl Drop for ComGuard {
+                fn drop(&mut self) {
+                    if self.0 {
+                        unsafe { CoUninitialize() };
+                    }
+                }
+            }
+            let _com_guard = ComGuard(should_uninit);
+
+            let factory: IShellItemImageFactory =
+                SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
+            let hbmp: HBITMAP = factory
+                .GetImage(
+                    SIZE { cx: dim, cy: dim },
+                    SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT,
+                )
+                .ok()?;
+            if hbmp.0.is_null() {
+                return None;
+            }
+            struct BmpGuard(HBITMAP);
+            impl Drop for BmpGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        let _ = DeleteObject(self.0);
+                    }
+                }
+            }
+            let _bmp_guard = BmpGuard(hbmp);
+
+            let mut bm: BITMAP = zeroed();
+            if GetObjectW(
+                hbmp,
+                size_of::<BITMAP>() as i32,
+                Some(&mut bm as *mut BITMAP as *mut _),
+            ) == 0
+            {
+                return None;
+            }
+            let w = bm.bmWidth;
+            let h = bm.bmHeight.abs();
+            if w <= 0 || h <= 0 || w > 2048 || h > 2048 {
+                return None;
+            }
+
+            let hdc = CreateCompatibleDC(None);
+            if hdc.0.is_null() {
+                return None;
+            }
+            struct DcGuard(windows::Win32::Graphics::Gdi::HDC);
+            impl Drop for DcGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        let _ = DeleteDC(self.0);
+                    }
+                }
+            }
+            let _dc_guard = DcGuard(hdc);
+
+            let mut bmi: BITMAPINFO = zeroed();
+            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h; // top-down DIB
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB.0;
+
+            let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+            let scanlines = GetDIBits(
+                hdc,
+                hbmp,
+                0,
+                h as u32,
+                Some(bgra.as_mut_ptr() as *mut _),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if scanlines == 0 {
+                return None;
+            }
+
+            let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+            for px in bgra.chunks_exact(4) {
+                rgb.push(px[2]);
+                rgb.push(px[1]);
+                rgb.push(px[0]);
+            }
+            let img = image::RgbImage::from_raw(w as u32, h as u32, rgb)?;
+            let mut jpeg = Vec::with_capacity(12 * 1024);
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82);
+            enc.encode_image(&img).ok()?;
+            Some(format!(
+                "data:image/jpeg;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&jpeg)
+            ))
+        }
+    }
+
     pub fn is_start_on_login_enabled() -> bool {
         unsafe {
             let mut size: u32 = 0;
@@ -1968,13 +2084,18 @@ mod imp {
         Err("Windows only".to_string())
     }
 
+    pub fn extract_shell_thumbnail_jpeg(_abs_path: &str, _max_px: i32) -> Option<String> {
+        None
+    }
+
     pub fn is_start_on_login_enabled() -> bool {
         false
     }
 }
 
 pub use imp::{
-    configure_overlay_window_styles, get_cursor_pos, hide_overlay_click_through,
+    configure_overlay_window_styles, extract_shell_thumbnail_jpeg, get_cursor_pos,
+    hide_overlay_click_through,
     install_overlay_noactivate_subclass, is_overlay_click_through, is_start_on_login_enabled,
     is_system_dark_mode, open_external_url, open_path, primary_monitor_bounds, primary_work_area,
     read_clipboard_image_png, read_clipboard_text, refresh_explorer,
@@ -1993,28 +2114,28 @@ mod tests {
     fn drag_edge_geometry_calibration_scales_with_dpi() {
         let (top_100, up_100, leave_100, min_x, max_x) =
             imp::compute_drag_edge_metrics(1920, 1.0);
-        assert_eq!(top_100, 180);
-        assert_eq!(up_100, 24);
-        assert_eq!(leave_100, 320);
+        assert_eq!(top_100, 200);
+        assert_eq!(up_100, 20);
+        assert_eq!(leave_100, 340);
         assert_eq!(min_x, 288);
         assert_eq!(max_x, 1632);
 
         let (top_150, up_150, leave_150, _, _) = imp::compute_drag_edge_metrics(2560, 1.5);
-        assert_eq!(top_150, 270);
-        assert_eq!(up_150, 36);
-        assert_eq!(leave_150, 480);
+        assert_eq!(top_150, 300);
+        assert_eq!(up_150, 30);
+        assert_eq!(leave_150, 510);
     }
 
     #[test]
     fn upward_intent_drag_trigger_arms_and_rejects_horizontal_or_downward() {
         let (top, min_up, _leave, min_x, max_x) = imp::compute_drag_edge_metrics(1920, 1.0);
-        // Grabbing from top Explorer row (y=140) and nudging up 24dp -> arms inside 180dp band
+        // Grabbing from top Explorer row (y=140) and nudging up >=20dp -> arms inside 200dp band
         assert!(imp::should_arm_upward_drag(960, 116, Some(140), top, min_up, min_x, max_x, false));
-        // Grabbing from middle of screen (y=520) and entering y=178 right below portal dome -> arms
-        assert!(imp::should_arm_upward_drag(960, 178, Some(520), top, min_up, min_x, max_x, false));
+        // Grabbing from middle of screen (y=520) and entering y=198 right below portal dome -> arms
+        assert!(imp::should_arm_upward_drag(960, 198, Some(520), top, min_up, min_x, max_x, false));
         // Horizontal drag inside top band (browser tab drag at y=20) -> MUST NOT arm
         assert!(!imp::should_arm_upward_drag(800, 20, Some(20), top, min_up, min_x, max_x, false));
-        // Tiny upward jitter (< 24dp) -> MUST NOT arm
+        // Tiny upward jitter (< 20dp) -> MUST NOT arm
         assert!(!imp::should_arm_upward_drag(960, 120, Some(135), top, min_up, min_x, max_x, false));
         // Downward drag inside top band -> MUST NOT arm
         assert!(!imp::should_arm_upward_drag(960, 140, Some(80), top, min_up, min_x, max_x, false));

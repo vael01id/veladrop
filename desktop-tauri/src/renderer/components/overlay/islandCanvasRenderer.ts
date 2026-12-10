@@ -100,6 +100,116 @@ async function loadImageSource(opts: {
   }
 }
 
+function isVideoExt(ext: string): boolean {
+  const clean = ext.replace(/^\./, '').toUpperCase();
+  return ['MP4', 'MOV', 'MKV', 'WEBM', 'AVI', 'M4V', 'WMV'].includes(clean);
+}
+
+function drawObsidianCardVectorIcon(
+  ctx: CanvasRenderingContext2D,
+  ext: string,
+  cx: number,
+  cy: number,
+  size: number
+) {
+  const clean = ext.replace(/^\./, '').toUpperCase();
+  const s = size / 32;
+  ctx.save();
+  ctx.translate(cx - size * 0.5, cy - size * 0.5);
+  ctx.scale(s, s);
+  ctx.strokeStyle = '#D6DDE8';
+  ctx.fillStyle = '#D6DDE8';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (clean === 'DIR') {
+    // Minimal monochrome folder silhouette
+    ctx.beginPath();
+    ctx.moveTo(3, 9);
+    ctx.lineTo(3, 25);
+    ctx.quadraticCurveTo(3, 27, 5, 27);
+    ctx.lineTo(27, 27);
+    ctx.quadraticCurveTo(29, 27, 29, 25);
+    ctx.lineTo(29, 12);
+    ctx.quadraticCurveTo(29, 10, 27, 10);
+    ctx.lineTo(15, 10);
+    ctx.lineTo(12.5, 7);
+    ctx.lineTo(5, 7);
+    ctx.quadraticCurveTo(3, 7, 3, 9);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (isVideoExt(clean)) {
+    // Minimal monochrome video camera glyph
+    traceRoundedRect(ctx, 3, 8, 18, 16, 3.5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(21, 13);
+    ctx.lineTo(29, 9.5);
+    ctx.lineTo(29, 22.5);
+    ctx.lineTo(21, 19);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (clean === 'CLIP' || clean === 'TXT') {
+    // Minimal monochrome clipboard / text glyph
+    traceRoundedRect(ctx, 6, 6, 20, 22, 3.5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(11, 13);
+    ctx.lineTo(21, 13);
+    ctx.moveTo(11, 18);
+    ctx.lineTo(21, 18);
+    ctx.moveTo(11, 23);
+    ctx.lineTo(17, 23);
+    ctx.stroke();
+  } else {
+    // Minimal monochrome document glyph
+    ctx.beginPath();
+    ctx.moveTo(7, 4);
+    ctx.lineTo(19, 4);
+    ctx.lineTo(25, 10);
+    ctx.lineTo(25, 28);
+    ctx.lineTo(7, 28);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(19, 4);
+    ctx.lineTo(19, 10);
+    ctx.lineTo(25, 10);
+    ctx.moveTo(11, 16);
+    ctx.lineTo(21, 16);
+    ctx.moveTo(11, 21);
+    ctx.lineTo(18, 21);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawObsidianStackBackCard(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  radius: number,
+  deg: number,
+  alpha: number
+) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(cx, cy);
+  ctx.rotate((deg * Math.PI) / 180);
+  traceRoundedRect(ctx, -size * 0.5, -size * 0.5, size, size, radius);
+  const bg = ctx.createLinearGradient(0, -size * 0.5, 0, size * 0.5);
+  bg.addColorStop(0, '#161B26');
+  bg.addColorStop(1, '#0C0F16');
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(245, 247, 250, 0.24)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
 export async function buildIngestCardCanvas(opts: {
   label: string;
   ext: string;
@@ -115,126 +225,170 @@ export async function buildIngestCardCanvas(opts: {
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  const imgAsset = opts.isImage
+  // Always load previewUrl whenever present (supports Explorer video/PDF/HEIC thumbnails too!)
+  const hasPreview = Boolean(opts.previewUrl || (opts.isImage && opts.file));
+  const imgAsset = hasPreview
     ? await loadImageSource({ file: opts.file, previewUrl: opts.previewUrl })
     : null;
 
   try {
     ctx.clearRect(0, 0, S, S);
+    const isStack = opts.count > 1;
+    const cardSize = isStack ? 196 : S - 4;
+    const cardX = isStack ? 26 : 2;
+    const cardY = isStack ? 36 : 2;
+    const cardR = isStack ? 42 : 52;
+
+    // 1:1 Android QuickDragBeamLayer tilted dark obsidian stack silhouettes
+    if (opts.count > 2) {
+      drawObsidianStackBackCard(
+        ctx,
+        cardX + cardSize * 0.5 - 14,
+        cardY + cardSize * 0.5 - 10,
+        cardSize - 8,
+        cardR - 2,
+        -7,
+        0.74
+      );
+    }
+    if (isStack) {
+      drawObsidianStackBackCard(
+        ctx,
+        cardX + cardSize * 0.5 + 13,
+        cardY + cardSize * 0.5 - 7,
+        cardSize - 4,
+        cardR - 1,
+        6,
+        0.86
+      );
+    }
+
+    // Main jewel-like dark obsidian square card
     ctx.save();
-    traceRoundedRect(ctx, 2, 2, S - 4, S - 4, 34);
+    traceRoundedRect(ctx, cardX, cardY, cardSize, cardSize, cardR);
     ctx.clip();
 
     if (imgAsset) {
-      const scale = Math.max(S / Math.max(1, imgAsset.w), S / Math.max(1, imgAsset.h));
+      const scale = Math.max(cardSize / Math.max(1, imgAsset.w), cardSize / Math.max(1, imgAsset.h));
       const dw = imgAsset.w * scale;
       const dh = imgAsset.h * scale;
-      ctx.drawImage(imgAsset.source, (S - dw) * 0.5, (S - dh) * 0.5, dw, dh);
+      ctx.drawImage(
+        imgAsset.source,
+        cardX + (cardSize - dw) * 0.5,
+        cardY + (cardSize - dh) * 0.5,
+        dw,
+        dh
+      );
 
-      // Luminous top glass specular sheen (clean full-bleed photo tile)
-      const sheen = ctx.createLinearGradient(0, 0, 0, S * 0.48);
-      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.36)');
-      sheen.addColorStop(0.52, 'rgba(235, 246, 255, 0.08)');
+      // Delicate top glass specular sheen (full-bleed photo/video tile, zero text clutter!)
+      const sheen = ctx.createLinearGradient(0, cardY, 0, cardY + cardSize * 0.36);
+      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
+      sheen.addColorStop(0.55, 'rgba(226, 232, 240, 0.05)');
       sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
       ctx.fillStyle = sheen;
-      ctx.fillRect(0, 0, S, S * 0.48);
+      ctx.fillRect(cardX, cardY, cardSize, cardSize * 0.36);
+
+      // Subtle bottom-left monochrome play badge for video thumbnails
+      if (isVideoExt(opts.ext)) {
+        const bx = cardX + 28;
+        const by = cardY + cardSize - 28;
+        ctx.beginPath();
+        ctx.arc(bx, by, 17, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(11, 13, 18, 0.72)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(245, 247, 250, 0.32)';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(bx - 4.5, by - 6.5);
+        ctx.lineTo(bx + 7, by);
+        ctx.lineTo(bx - 4.5, by + 6.5);
+        ctx.closePath();
+        ctx.fillStyle = '#F5F7FA';
+        ctx.fill();
+      }
     } else {
-      // Sleek frosted glass file card
-      const bg = ctx.createLinearGradient(0, 0, S, S);
-      bg.addColorStop(0, 'rgba(255, 255, 255, 0.97)');
-      bg.addColorStop(0.55, 'rgba(241, 247, 255, 0.95)');
-      bg.addColorStop(1, 'rgba(227, 238, 255, 0.93)');
+      // Cool Slate-Obsidian dark glass square (matches Android QuickDragBeamLayer 1:1)
+      const bg = ctx.createLinearGradient(0, cardY, 0, cardY + cardSize);
+      bg.addColorStop(0, '#181D29');
+      bg.addColorStop(0.52, '#121620');
+      bg.addColorStop(1, '#0E1118');
       ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, S, S);
+      ctx.fillRect(cardX, cardY, cardSize, cardSize);
 
-      // Soft ambient celestial top highlight
-      const glow = ctx.createRadialGradient(S * 0.3, S * 0.16, 10, S * 0.3, S * 0.2, S * 0.85);
-      glow.addColorStop(0, 'rgba(186, 224, 255, 0.36)');
-      glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, S, S);
+      // Subtle lunar top-edge glass sheen
+      const topGlow = ctx.createRadialGradient(
+        cardX + cardSize * 0.5,
+        cardY + cardSize * 0.08,
+        8,
+        cardX + cardSize * 0.5,
+        cardY + cardSize * 0.14,
+        cardSize * 0.72
+      );
+      topGlow.addColorStop(0, 'rgba(226, 232, 240, 0.12)');
+      topGlow.addColorStop(1, 'rgba(226, 232, 240, 0)');
+      ctx.fillStyle = topGlow;
+      ctx.fillRect(cardX, cardY, cardSize, cardSize);
 
-      // Slate monochrome icon tile
-      traceRoundedRect(ctx, 24, 26, 76, 76, 20);
-      ctx.fillStyle = 'rgba(20, 23, 30, 0.08)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(20, 23, 30, 0.14)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      // Centered monochrome vector icon
+      drawObsidianCardVectorIcon(
+        ctx,
+        opts.ext,
+        cardX + cardSize * 0.5,
+        cardY + cardSize * 0.42,
+        isStack ? 64 : 74
+      );
 
-      // Vector file icon glyph
-      ctx.save();
-      ctx.translate(45, 43);
-      ctx.strokeStyle = '#1e2330';
-      ctx.lineWidth = 3.2;
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(4, 2);
-      ctx.lineTo(21, 2);
-      ctx.lineTo(31, 12);
-      ctx.lineTo(31, 40);
-      ctx.lineTo(4, 40);
-      ctx.closePath();
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(20, 2);
-      ctx.lineTo(20, 13);
-      ctx.lineTo(31, 13);
-      ctx.moveTo(11, 23);
-      ctx.lineTo(24, 23);
-      ctx.moveTo(11, 31);
-      ctx.lineTo(21, 31);
-      ctx.stroke();
-      ctx.restore();
-
-      // Uppercase extension badge pill (.PDF, .MP4, .ZIP, etc.)
-      const extLabel = opts.ext.startsWith('.') ? opts.ext : `.${opts.ext}`;
-      ctx.font = '700 19px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-      const badgeW = Math.min(114, Math.max(66, ctx.measureText(extLabel).width + 26));
-      const badgeX = S - 24 - badgeW;
-      traceRoundedRect(ctx, badgeX, 34, badgeW, 38, 19);
-      ctx.fillStyle = 'rgba(20, 23, 30, 0.10)';
-      ctx.fill();
-      ctx.fillStyle = '#1e2330';
-      ctx.textBaseline = 'middle';
+      // Single clean centered truncated filename line (zero "Beam to device" / white slop)
+      ctx.font = `600 ${isStack ? 20 : 23}px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif`;
+      ctx.fillStyle = '#F5F7FA';
       ctx.textAlign = 'center';
-      ctx.fillText(extLabel, badgeX + badgeW * 0.5, 54);
-      ctx.textAlign = 'left';
-
-      // Crisp filename label
-      ctx.font = '650 22px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-      ctx.fillStyle = '#16233b';
       ctx.textBaseline = 'alphabetic';
-      drawTruncatedText(ctx, opts.label, 24, 168, S - 48);
-
-      // Secondary slate meta label
-      ctx.font = '500 16px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-      ctx.fillStyle = '#5f6b82';
-      const meta = opts.count > 1 ? `${opts.count} items · Beam to device` : 'Beam to device';
-      drawTruncatedText(ctx, meta, 24, 202, S - 48);
-    }
-
-    if (opts.count > 1) {
-      const countText = `+${opts.count - 1}`;
-      ctx.font = '700 18px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-      const cw = Math.max(46, ctx.measureText(countText).width + 20);
-      traceRoundedRect(ctx, S - cw - 16, 16, cw, 32, 16);
-      ctx.fillStyle = 'rgba(20, 23, 30, 0.92)';
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(countText, S - cw * 0.5 - 16, 33);
+      drawTruncatedText(
+        ctx,
+        opts.label,
+        cardX + cardSize * 0.5,
+        cardY + cardSize - (isStack ? 26 : 34),
+        cardSize - 32
+      );
       ctx.textAlign = 'left';
     }
+    ctx.restore();
 
-    // Crisp luminous glass border
-    traceRoundedRect(ctx, 3, 3, S - 6, S - 6, 33);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
-    ctx.lineWidth = 4;
+    // Crisp pearlescent hairline specular border around the main square
+    ctx.save();
+    traceRoundedRect(ctx, cardX + 1.5, cardY + 1.5, cardSize - 3, cardSize - 3, cardR - 1);
+    const rim = ctx.createLinearGradient(0, cardY, 0, cardY + cardSize);
+    rim.addColorStop(0, 'rgba(245, 247, 250, 0.42)');
+    rim.addColorStop(0.5, 'rgba(203, 213, 225, 0.18)');
+    rim.addColorStop(1, 'rgba(148, 163, 184, 0.14)');
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 3;
     ctx.stroke();
     ctx.restore();
+
+    // Monochrome Pearl Pill count badge at top-right (1:1 Android QuickDragBeamLayer)
+    if (isStack) {
+      const countText = opts.count <= 99 ? `${opts.count} items` : `${opts.count}`;
+      ctx.save();
+      ctx.font = '700 20px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
+      const cw = Math.min(126, Math.max(58, ctx.measureText(countText).width + 26));
+      const ch = 36;
+      const bx = S - cw - 8;
+      const by = 8;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.48)';
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetY = 4;
+      traceRoundedRect(ctx, bx, by, cw, ch, 18);
+      ctx.fillStyle = '#F1F5F9';
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = '#0E1117';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(countText, bx + cw * 0.5, by + ch * 0.5 + 1);
+      ctx.restore();
+    }
   } finally {
     imgAsset?.cleanup?.();
   }

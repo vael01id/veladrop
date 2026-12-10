@@ -714,18 +714,23 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           ? Math.round(Math.max(35, ((0.52 - initP) / Math.max(0.15, 1 - initP)) * durationMs))
           : SEND_IMPACT_DELAY_MS;
 
+      const isStack = opts.count > 1;
+      const cardDim = isStack ? 122 : 104;
+      const cardRadius = isStack ? 5 : 22;
+
       // Center portal focus so concave arch peak aligns cleanly at (0.5, archPeakY)
       setPointerX(0.5);
       // Phase 1 (0-70ms Anticipation) + Phase 2 (70-520ms Exponential Gravitational Vacuum)
-      // On live hover handoff (initP > 0), continues seamlessly from exact hoverP -> 1.0!
+      // On live hover handoff (initP >= 0.14), skips dead anticipation zone and surges straight into bottleneck!
       setIngestStage('approaching');
       setGenieCard({
         id: opts.id ?? Date.now(),
         canvas,
         startX: opts.startX,
         startY: opts.startY,
-        widthPx: opts.isImage ? 136 : 154,
-        heightPx: opts.isImage ? 136 : 132,
+        widthPx: cardDim,
+        heightPx: cardDim,
+        borderRadiusPx: cardRadius,
         durationMs,
         initialP: initP,
       });
@@ -1201,8 +1206,10 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
 
   const applyNativeDragPreview = useCallback((preview: NativeDragPreview) => {
     const key = `${preview.id}:${preview.previewDataUrl ? 'thumb' : 'meta'}`;
-    const widthPx = preview.isImage ? 136 : 154;
-    const heightPx = preview.isImage ? 136 : 132;
+    const isStack = preview.count > 1;
+    const widthPx = isStack ? 122 : 104;
+    const heightPx = isStack ? 122 : 104;
+    const borderRadiusPx = isStack ? 5 : 22;
     const prev = liveDragCardRef.current;
     if (prev && prev.id === preview.id) {
       prev.active = true;
@@ -1210,6 +1217,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       prev.targetY = preview.y;
       prev.widthPx = widthPx;
       prev.heightPx = heightPx;
+      prev.borderRadiusPx = borderRadiusPx;
     } else {
       liveDragCardRef.current = {
         id: preview.id,
@@ -1217,13 +1225,13 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         canvas: null,
         widthPx,
         heightPx,
-        borderRadiusPx: Math.round(heightPx * 0.14),
+        borderRadiusPx,
         targetX: preview.x,
         targetY: preview.y,
         version: 0,
         renderedX: preview.x,
         renderedY: preview.y,
-        renderedP: 0,
+        renderedP: 0.08,
       };
     }
 
@@ -1294,7 +1302,8 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       const hasLive = Boolean(live && live.active);
       const startX = hasLive && live ? live.renderedX : preview.x;
       const startY = hasLive && live ? live.renderedY : preview.y;
-      const initialP = hasLive && live ? live.renderedP : 0;
+      // Skip Mode 0's 0..0.1346 dead anticipation zone so release surges immediately into bottleneck melt!
+      const initialP = hasLive && live ? Math.max(0.14, Math.min(0.55, live.renderedP * 0.55)) : 0.14;
       const prebuiltCanvas = hasLive && live?.canvas ? live.canvas : undefined;
 
       clearLiveDragCard();

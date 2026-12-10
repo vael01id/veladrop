@@ -75,7 +75,7 @@ uniform float u_cardActive;
 uniform float u_cardP;
 uniform vec2 u_cardOrigin;
 uniform vec2 u_cardSize;
-uniform float u_cardDir; // 0.0 = drop out, 1.0 = island out (coupled swallow), 2.0 = island in (unfurl)
+uniform float u_cardDir; // 0.0 = drop out, 1.0 = island out (coupled swallow), 2.0 = island in (unfurl), 3.0 = live hover magnetic tension warp
 uniform float u_cardAspect; // widthPx / heightPx
 uniform float u_cardRadius; // borderRadiusPx / heightPx
 
@@ -305,7 +305,7 @@ void main() {
         lipHeatStrength = smoothstep(0.10, 0.42, vac);
         throatStrength = smoothstep(0.08, 0.58, vac) * 0.32;
       }
-    } else {
+    } else if (u_cardDir < 2.5) {
       // Mode 2: v10 Island Card IN (480ms reversed S-curve unfurl out of concave archY(x) lip)
       float u = 1.0 - pow(1.0 - p, 1.90);
       vac = clamp(1.0 - u, 0.0, 1.0);
@@ -330,6 +330,31 @@ void main() {
       rimPower = smoothstep(0.0, 0.36, vac) * 0.72;
       lipHeatStrength = smoothstep(0.06, 0.44, vac);
       throatStrength = smoothstep(0.05, 0.52, vac) * 0.30;
+    } else {
+      // Mode 3: 1:1 Android QuickDragBeamLayer live hover magnetic tension warp (zero dead zone!)
+      float w = clamp(p, 0.0, 1.0);
+      float yStartTop = u_cardOrigin.y - 0.5 * u_cardSize.y;
+      float yStartBot = u_cardOrigin.y + 0.5 * u_cardSize.y;
+
+      // Vertical magnetic stretch pulling leading top edge toward archPeakY while base tracks cursor
+      yTop = mix(yStartTop, archPeakY, w * 0.44);
+      yBot = yStartBot - w * 0.012;
+
+      // Unmistakable Cosine S-Curve teardrop bottleneck pinch
+      topWidth = mix(1.0, 0.40, w);
+      botWidth = mix(1.0, 0.88, w * w);
+
+      // Curved magnetic spine leaning toward portal center mouth
+      float dirToMouth = clamp((mouthX - u_cardOrigin.x) * aspect, -1.0, 1.0);
+      tiltShift = dirToMouth * 0.022 * w;
+      xTop = mix(u_cardOrigin.x, mouthX, w * 0.62);
+      xBot = mix(u_cardOrigin.x, mouthX, w * 0.14);
+
+      endFade = 1.0;
+      haloBoost = 0.24 + 0.54 * w;
+      rimPower = 0.34 + 0.74 * w;
+      lipHeatStrength = smoothstep(0.12, 0.68, w);
+      throatStrength = smoothstep(0.22, 0.78, w) * 0.28;
     }
 
     if (!skipCard) {
@@ -878,27 +903,27 @@ export function PortalShaderCanvas({
           liveCurY += (clampedTargetY - liveCurY) * followK;
         }
 
-        // Live gravitational proximity warp matching Android QuickDragBeamLayer feel:
-        // top edge narrows & bends toward portal archY as user nears the portal mouth.
-        const prox = Math.max(0, Math.min(1, (290 - liveCurY) / 230));
+        // Live gravitational magnetic tension warp (Mode 3, 1:1 Android QuickDragBeamLayer):
+        // smoothly ramps w = 0.08 -> 0.72 as cursor moves from y=320 -> y=70!
+        const prox = Math.max(0, Math.min(1, (320 - liveCurY) / 250));
         const smoothProx = prox * prox * (3 - 2 * prox);
-        const hoverP = smoothProx * 0.42;
+        const hoverW = 0.08 + smoothProx * 0.64;
 
         live.renderedX = liveCurX;
         live.renderedY = liveCurY;
-        live.renderedP = hoverP;
+        live.renderedP = hoverW;
 
         drawCardActive = true;
-        drawCardP = hoverP;
+        drawCardP = hoverW;
         drawOriginX = Math.max(0.08, Math.min(0.92, liveCurX / vw));
         drawOriginY = Math.max(0.04, Math.min(0.88, liveCurY / vh));
         drawSizeW = live.widthPx / vw;
         drawSizeH = live.heightPx / vh;
-        drawDirNum = 0;
+        drawDirNum = 3;
         drawAspect = live.widthPx / Math.max(1, live.heightPx);
         drawRadiusNorm = Math.max(0.04, Math.min(0.5, live.borderRadiusPx / Math.max(1, live.heightPx)));
 
-        const targetLivePull = 0.24 + smoothProx * 0.62;
+        const targetLivePull = 0.26 + smoothProx * 0.64;
         cur.pull += (Math.max(t.pull, targetLivePull) - cur.pull) * Math.min(1, dt * 11.0);
         const targetLivePtr = Math.max(0.22, Math.min(0.78, liveCurX / vw));
         cur.pointerX += (targetLivePtr - cur.pointerX) * Math.min(1, dt * 14.0);
