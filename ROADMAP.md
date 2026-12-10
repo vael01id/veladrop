@@ -101,6 +101,16 @@
 
 ---
 
+## Milestone 9.5: Celestial Tactile SFX & Audio Polish (Planned)
+- [ ] **Procedural Organic/Glass SFX Pack (100% Original GPL-3.0, `< 35 KB`)**:
+  - Dibangkitkan via script DSP prosedural original (bebas resiko lisensi/DMCA sample pack komersial, zero noise, durasi presisi `150-260 ms`, format OGG/Opus 48kHz): `portal_open` (airy glass shimmer), `portal_swallow` (soft magnetic whoosh + resonansi), `incoming_arrive` (2-note pearl chime halus), dan `cancel_dismiss` (soft muted tap).
+  - Clipboard sync secara default senyap (dengan opsi toggle terpisah agar tidak berisik saat copy cepat berulang).
+- [ ] **Kontrol Volume, Toggle OFF & Zero-Idle Hygiene (PC & Android)**:
+  - Toggle **`Portal Sounds` (ON/OFF)** + **Volume Slider (`0-100%`, default halus `40%`)** + bunyi preview langsung saat slider digeser di Settings PC & Android.
+  - Otomatis patuh mode **Silent / Vibrate / DND** Android (`RINGER_MODE_NORMAL`) dan mixer audio OS di PC; tetap **`0 MB` RAM saat idle** (Web Audio API hanya saat Overlay aktif di PC, dan lazy `SoundPool` dengan auto-release di Android).
+
+---
+
 ## Milestone 10: Vela v3.0 Continuity Suite (Planned, Target Major Release v3.0.0)
 > Seluruh 6 fitur Continuity lintas Windows, Linux, dan Android di bawah ini dirancang tetap memegang DNA inti Vela: **0 MB overhead saat idle**, **100% lokal (zero cloud)**, dan **aman dari peringatan Play Protect**. Setelah seluruh milestone v2.x (5 sampai 9) dan 6 fitur ini tuntas serta terverifikasi, versi langsung lompat ke **`v3.0.0`**.
 
