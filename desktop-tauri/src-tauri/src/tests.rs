@@ -1818,3 +1818,36 @@ async fn web_drop_streaming_zip_download_all_and_dedupe_structure() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn copy_item_suppress_sync_only_blocks_echo_not_local_copy() {
+    use crate::core::VelaCore;
+    use crate::tls::sha256_hex;
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("copy-item-sync-policy");
+    let (core, _rx) = VelaCore::initialize_from_config(make_test_config(&dir));
+    let sample_ip = "100.64.0.12";
+    let expected_hash = sha256_hex(sample_ip.as_bytes());
+
+    // Copying an incoming capsule sets suppress_sync=true -> stamps echo guard hashes
+    core.apply_copy_text_sync_policy(sample_ip, true);
+    {
+        let g = core.state.read().unwrap();
+        assert_eq!(g.last_observed_clip_hash, expected_hash);
+        assert_eq!(g.last_incoming_clip_hash, expected_hash);
+        assert!(g.last_incoming_clip_at > 0);
+    }
+
+    // Copying a local value inside Vela (e.g. Tailscale IP / Web Drop URL) uses suppress_sync=false
+    // -> clears matching suppression hashes so passive clipboard sync broadcasts immediately.
+    core.apply_copy_text_sync_policy(sample_ip, false);
+    {
+        let g = core.state.read().unwrap();
+        assert!(g.last_observed_clip_hash.is_empty());
+        assert!(g.last_incoming_clip_hash.is_empty());
+        assert_eq!(g.last_incoming_clip_at, 0);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

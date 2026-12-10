@@ -304,7 +304,12 @@ export interface VelaApi {
   dismissUpdate: (version: string) => Promise<{ ok: boolean }>;
   getClipboardPreview: () => Promise<string>;
   copyFile: (savedPath: string) => Promise<boolean>;
-  copyItem: (payload: { kind: TransferKind; savedPath?: string; text?: string }) => Promise<boolean>;
+  copyItem: (payload: {
+    kind: TransferKind;
+    savedPath?: string;
+    text?: string;
+    suppressSync?: boolean;
+  }) => Promise<boolean>;
   openPath: (savedPath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<boolean>;
   revealInFolder: (savedPath: string) => Promise<void>;

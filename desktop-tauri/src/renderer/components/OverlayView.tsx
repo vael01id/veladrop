@@ -1572,6 +1572,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       kind: inc.kind,
       savedPath: inc.savedPath,
       text: inc.fullText || inc.textPreview,
+      suppressSync: true,
     });
     if (ok) {
       copiedTimerRef.current = window.setTimeout(() => {

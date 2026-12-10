@@ -5,7 +5,6 @@ use crate::core::VelaCore;
 use crate::linux_ipc::{ipc_socket_path, ClientHello, CliReply, DaemonToUi, UiToDaemon};
 use crate::mime::{is_image_mime, render_tray_rgba};
 use crate::protocol::*;
-use crate::tls::sha256_hex;
 use crate::win32_native;
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 use ksni::Tray;
@@ -993,36 +992,7 @@ async fn dispatch_rpc(
                 payload: CopyItemPayload,
             }
             let a: A = parse_args(args)?;
-            let p = a.payload;
-            if p.kind == TransferKind::Clipboard {
-                if let Some(ref text) = p.text {
-                    let hash = sha256_hex(text.as_bytes());
-                    {
-                        let mut g = core.state.write().unwrap();
-                        g.last_incoming_clip_hash = hash.clone();
-                        g.last_observed_clip_hash = hash;
-                        g.last_incoming_clip_at = now_ms();
-                    }
-                    return Ok(serde_json::Value::Bool(win32_native::write_clipboard_text(text)));
-                }
-            }
-            if let Some(ref sp) = p.saved_path {
-                if !sp.is_empty() && Path::new(sp).exists() {
-                    if (p.kind == TransferKind::Image || is_image_mime("", sp))
-                        && win32_native::write_clipboard_image_file(sp)
-                    {
-                        return Ok(serde_json::Value::Bool(true));
-                    }
-                    if win32_native::write_clipboard_files(&[sp.clone()]) {
-                        return Ok(serde_json::Value::Bool(true));
-                    }
-                    return Ok(serde_json::Value::Bool(win32_native::write_clipboard_text(sp)));
-                }
-            }
-            if let Some(ref text) = p.text {
-                return Ok(serde_json::Value::Bool(win32_native::write_clipboard_text(text)));
-            }
-            Ok(serde_json::Value::Bool(false))
+            Ok(serde_json::Value::Bool(core.copy_item(&a.payload)))
         }
         "vela_open_path" => {
             #[derive(Deserialize)]

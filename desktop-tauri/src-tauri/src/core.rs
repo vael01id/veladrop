@@ -3982,6 +3982,69 @@ impl VelaCore {
         *self.ble_service.write().unwrap() = Some(svc);
     }
 
+    pub(crate) fn apply_copy_text_sync_policy(&self, text: &str, suppress_sync: bool) {
+        let hash = sha256_hex(text.as_bytes());
+        let mut g = self.state.write().unwrap();
+        if suppress_sync {
+            g.last_incoming_clip_hash = hash.clone();
+            g.last_observed_clip_hash = hash;
+            g.last_incoming_clip_at = now_ms();
+        } else {
+            if g.last_observed_clip_hash == hash {
+                g.last_observed_clip_hash.clear();
+            }
+            if g.last_incoming_clip_hash == hash {
+                g.last_incoming_clip_hash.clear();
+                g.last_incoming_clip_at = 0;
+            }
+        }
+    }
+
+    pub fn copy_item(self: &Arc<Self>, payload: &CopyItemPayload) -> bool {
+        if payload.kind == TransferKind::Clipboard {
+            if let Some(ref text) = payload.text {
+                if payload.suppress_sync {
+                    self.apply_copy_text_sync_policy(text, true);
+                    return win32_native::write_clipboard_text(text);
+                }
+                let ok = win32_native::write_clipboard_text(text);
+                if ok {
+                    self.apply_copy_text_sync_policy(text, false);
+                    let c = self.clone();
+                    spawn_bg(async move {
+                        c.handle_local_clipboard_change().await;
+                    });
+                }
+                return ok;
+            }
+        }
+        if let Some(ref sp) = payload.saved_path {
+            if !sp.is_empty() && Path::new(sp).exists() {
+                if (payload.kind == TransferKind::Image || is_image_mime("", sp))
+                    && win32_native::write_clipboard_image_file(sp)
+                {
+                    return true;
+                }
+                if win32_native::write_clipboard_files(&[sp.clone()]) {
+                    return true;
+                }
+                return win32_native::write_clipboard_text(sp);
+            }
+        }
+        if let Some(ref text) = payload.text {
+            let ok = win32_native::write_clipboard_text(text);
+            if ok && !payload.suppress_sync {
+                self.apply_copy_text_sync_policy(text, false);
+                let c = self.clone();
+                spawn_bg(async move {
+                    c.handle_local_clipboard_change().await;
+                });
+            }
+            return ok;
+        }
+        false
+    }
+
     async fn handle_local_clipboard_change(&self) {
         let enabled = self.state.read().unwrap().auto_clipboard_sync;
         if !enabled {

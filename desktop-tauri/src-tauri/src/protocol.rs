@@ -844,6 +844,8 @@ pub struct CopyItemPayload {
     pub saved_path: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
+    pub suppress_sync: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

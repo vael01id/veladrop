@@ -1,7 +1,6 @@
 use crate::core::VelaCore;
 use crate::mime::is_image_mime;
 use crate::protocol::*;
-use crate::tls::sha256_hex;
 use crate::win32_native;
 use std::path::Path;
 use std::sync::Arc;
@@ -367,35 +366,7 @@ pub fn vela_copy_file(saved_path: String) -> bool {
 
 #[tauri::command]
 pub fn vela_copy_item(core: State<'_, Arc<VelaCore>>, payload: CopyItemPayload) -> bool {
-    if payload.kind == TransferKind::Clipboard {
-        if let Some(ref text) = payload.text {
-            let hash = sha256_hex(text.as_bytes());
-            {
-                let mut g = core.state.write().unwrap();
-                g.last_incoming_clip_hash = hash.clone();
-                g.last_observed_clip_hash = hash;
-                g.last_incoming_clip_at = now_ms();
-            }
-            return win32_native::write_clipboard_text(text);
-        }
-    }
-    if let Some(ref sp) = payload.saved_path {
-        if !sp.is_empty() && Path::new(sp).exists() {
-            if payload.kind == TransferKind::Image || is_image_mime("", sp) {
-                if win32_native::write_clipboard_image_file(sp) {
-                    return true;
-                }
-            }
-            if win32_native::write_clipboard_files(&[sp.clone()]) {
-                return true;
-            }
-            return win32_native::write_clipboard_text(sp);
-        }
-    }
-    if let Some(ref text) = payload.text {
-        return win32_native::write_clipboard_text(text);
-    }
-    false
+    core.copy_item(&payload)
 }
 
 #[tauri::command]
