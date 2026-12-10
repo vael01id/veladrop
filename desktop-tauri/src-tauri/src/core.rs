@@ -102,7 +102,7 @@ fn hide_overlay_slot(slot: &AppSlot) {
 }
 
 pub const OVERLAY_HEIGHT: i32 = 520;
-pub const PROBE_HEIGHT: i32 = 72;
+pub const PROBE_HEIGHT: i32 = 96;
 pub const PORTAL_PROBE_WIDTH: i32 = 720;
 pub const PORTAL_PROBE_HEIGHT: i32 = 240;
 pub const DRAG_END_GRACE_MS: u64 = 220;
@@ -432,6 +432,24 @@ impl VelaCore {
 
         // Register Ctrl+Shift+B global shortcut
         let _ = app.global_shortcut().register("CommandOrControl+Shift+B");
+
+        // Fresh Windows install: enable Start on Login automatically when never explicitly configured
+        // (skip dev target/debug or target/release paths and never override explicit manual OFF).
+        #[cfg(all(windows, not(test)))]
+        if !self.config.start_on_login_configured && self.config.start_on_login {
+            if let Ok(exe) = std::env::current_exe() {
+                if !crate::config::is_dev_build_exe_path(&exe) {
+                    let _ = win32_native::set_start_on_login(true, &exe.to_string_lossy());
+                    save_user_preference(
+                        &self.config.config_path,
+                        StoredConfig {
+                            start_on_login: Some(true),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
 
         self.start_common_services(event_rx);
 

@@ -334,8 +334,8 @@ mod imp {
         } else {
             1.0
         };
-        let top_y = (32.0 * s).round().max(32.0) as i32;
-        let below_y = (56.0 * s).round().max(56.0) as i32;
+        let top_y = (76.0 * s).round().max(76.0) as i32;
+        let below_y = (96.0 * s).round().max(96.0) as i32;
         let leave_y = (230.0 * s).round().max(230.0) as i32;
         let center_min_x = (primary_w as f64 * 0.15).round() as i32;
         let center_max_x = (primary_w as f64 * 0.85).round() as i32;
@@ -1955,15 +1955,15 @@ mod tests {
     fn drag_edge_geometry_calibration_scales_with_dpi() {
         let (top_100, below_100, leave_100, min_x, max_x) =
             imp::compute_drag_edge_metrics(1920, 1.0);
-        assert_eq!(top_100, 32);
-        assert_eq!(below_100, 56);
+        assert_eq!(top_100, 76);
+        assert_eq!(below_100, 96);
         assert_eq!(leave_100, 230);
         assert_eq!(min_x, 288);
         assert_eq!(max_x, 1632);
 
         let (top_150, below_150, leave_150, _, _) = imp::compute_drag_edge_metrics(2560, 1.5);
-        assert_eq!(top_150, 48);
-        assert_eq!(below_150, 84);
+        assert_eq!(top_150, 114);
+        assert_eq!(below_150, 144);
         assert_eq!(leave_150, 345);
     }
 

@@ -26,6 +26,7 @@ pub struct DesktopConfig {
     pub sort_by_category: bool,
     pub ble_proximity_enabled: bool,
     pub start_on_login: bool,
+    pub start_on_login_configured: bool,
     pub active_target_id: Option<String>,
     pub config_path: PathBuf,
     pub paired_path: PathBuf,
@@ -68,6 +69,22 @@ pub struct StoredConfig {
     pub start_on_login: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_target_id: Option<String>,
+}
+
+pub fn resolve_start_on_login_default(stored_pref: Option<bool>) -> bool {
+    #[cfg(windows)]
+    {
+        stored_pref.unwrap_or(true)
+    }
+    #[cfg(not(windows))]
+    {
+        stored_pref.unwrap_or(false)
+    }
+}
+
+pub fn is_dev_build_exe_path(path: &Path) -> bool {
+    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    norm.contains("/target/debug/") || norm.contains("/target/release/")
 }
 
 pub fn is_tailscale_ip(ip: &str) -> bool {
@@ -357,7 +374,8 @@ pub fn load_config() -> DesktopConfig {
         auto_open_received: stored.auto_open_received.unwrap_or(true),
         sort_by_category: stored.sort_by_category.unwrap_or(true),
         ble_proximity_enabled: stored.ble_proximity_enabled.unwrap_or(true),
-        start_on_login: stored.start_on_login.unwrap_or(false),
+        start_on_login: resolve_start_on_login_default(stored.start_on_login),
+        start_on_login_configured: stored.start_on_login.is_some(),
         active_target_id: stored.active_target_id,
         config_path,
         paired_path,

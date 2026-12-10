@@ -42,6 +42,7 @@ fn make_test_config(dir: &PathBuf) -> DesktopConfig {
         sort_by_category: false,
         ble_proximity_enabled: false,
         start_on_login: false,
+        start_on_login_configured: true,
         active_target_id: None,
         config_path: dir.join("config.json"),
         paired_path: dir.join("paired.json"),
@@ -1028,4 +1029,31 @@ fn paired_peer_live_name_sync_persists_to_paired_json() {
     assert!(!core.sync_paired_peer_name("unknown-peer", "Pixel 9 Pro"));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn start_on_login_defaults_on_fresh_windows_and_respects_manual_off() {
+    use crate::config::{is_dev_build_exe_path, resolve_start_on_login_default};
+    use std::path::Path;
+
+    #[cfg(windows)]
+    assert!(resolve_start_on_login_default(None));
+    #[cfg(not(windows))]
+    assert!(!resolve_start_on_login_default(None));
+
+    assert!(!resolve_start_on_login_default(Some(false)));
+    assert!(resolve_start_on_login_default(Some(true)));
+
+    assert!(is_dev_build_exe_path(Path::new(
+        r"D:\Documents\My Project\Vela\desktop-tauri\src-tauri\target\release\vela-desktop.exe"
+    )));
+    assert!(is_dev_build_exe_path(Path::new(
+        r"D:\Documents\My Project\Vela\desktop-tauri\src-tauri\target\debug\vela-desktop.exe"
+    )));
+    assert!(!is_dev_build_exe_path(Path::new(
+        r"D:\Users\HYPE AMD\AppData\Local\Vela\vela-desktop.exe"
+    )));
+    assert!(!is_dev_build_exe_path(Path::new(
+        r"C:\Program Files\Vela\vela-desktop.exe"
+    )));
 }
