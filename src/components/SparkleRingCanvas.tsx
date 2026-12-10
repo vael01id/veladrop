@@ -310,9 +310,19 @@ export function SparkleRingCanvas({ motionRef }: SparkleRingCanvasProps) {
       stencil: false,
       premultipliedAlpha: true,
       powerPreference: 'high-performance',
+      failIfMajorPerformanceCaveat: true,
     })
 
     if (!gl || gl.isContextLost()) {
+      setUseFallback(true)
+      return () => {
+        motionQuery.removeEventListener('change', syncReducedMotion)
+      }
+    }
+
+    const renderer = String(gl.getParameter(gl.RENDERER) ?? '')
+    if (/swiftshader|llvmpipe|software|basic render/i.test(renderer)) {
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
       setUseFallback(true)
       return () => {
         motionQuery.removeEventListener('change', syncReducedMotion)

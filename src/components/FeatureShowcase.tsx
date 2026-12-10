@@ -1,12 +1,25 @@
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { Laptop, QrCode, Smartphone, Sparkles } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import '../styles/vela-replicas.css'
-import { CelestialPortalReplica } from './showcase/CelestialPortalReplica'
 import { DesktopTrayReplica } from './showcase/DesktopTrayReplica'
-import { MiniGalleryReplica } from './showcase/MiniGalleryReplica'
-import { PairingQrReplica } from './showcase/PairingQrReplica'
+
+const CelestialPortalReplica = lazy(() =>
+  import('./showcase/CelestialPortalReplica').then((m) => ({
+    default: m.CelestialPortalReplica,
+  })),
+)
+const MiniGalleryReplica = lazy(() =>
+  import('./showcase/MiniGalleryReplica').then((m) => ({
+    default: m.MiniGalleryReplica,
+  })),
+)
+const PairingQrReplica = lazy(() =>
+  import('./showcase/PairingQrReplica').then((m) => ({
+    default: m.PairingQrReplica,
+  })),
+)
 
 type StageTabId = 'tray' | 'portal' | 'android' | 'pairing'
 
@@ -113,9 +126,11 @@ export function FeatureShowcase() {
             className="flex w-full flex-col justify-center lg:min-h-[542px]"
           >
             {activeTab === 'tray' && <DesktopTrayReplica />}
-            {activeTab === 'portal' && <CelestialPortalReplica />}
-            {activeTab === 'android' && <MiniGalleryReplica />}
-            {activeTab === 'pairing' && <PairingQrReplica />}
+            <Suspense fallback={null}>
+              {activeTab === 'portal' && <CelestialPortalReplica />}
+              {activeTab === 'android' && <MiniGalleryReplica />}
+              {activeTab === 'pairing' && <PairingQrReplica />}
+            </Suspense>
           </motion.div>
         </AnimatePresence>
       </div>

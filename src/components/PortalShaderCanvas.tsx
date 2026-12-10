@@ -610,9 +610,18 @@ export function PortalShaderCanvas({
       depth: false,
       stencil: false,
       powerPreference: 'high-performance',
+      failIfMajorPerformanceCaveat: true,
     })
 
     if (!gl) {
+      motionQuery.removeEventListener('change', handleMotionChange)
+      queueMicrotask(() => setUseFallback(true))
+      return
+    }
+
+    const renderer = String(gl.getParameter(gl.RENDERER) ?? '')
+    if (/swiftshader|llvmpipe|software|basic render/i.test(renderer)) {
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
       motionQuery.removeEventListener('change', handleMotionChange)
       queueMicrotask(() => setUseFallback(true))
       return
