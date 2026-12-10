@@ -54,9 +54,17 @@ sudo dnf install veladrop</pre>
   </section>
 
   <section>
-    <h2>Arch Linux (AUR &amp; .pkg.tar.zst)</h2>
-    <pre>yay -S veladrop-bin
-# or install .pkg.tar.zst directly from GitHub Releases:
+    <h2>Arch Linux (Pacman Repo, AUR &amp; .pkg.tar.zst)</h2>
+    <pre># Add to /etc/pacman.conf:
+[veladrop]
+SigLevel = Optional TrustAll
+Server = https://usevela.pages.dev/arch/$arch
+
+# Install &amp; auto-update with pacman:
+sudo pacman -Syu veladrop-bin
+
+# Or via AUR / manual .pkg.tar.zst:
+yay -S veladrop-bin
 sudo pacman -U veladrop-bin-*-x86_64.pkg.tar.zst</pre>
   </section>
 
