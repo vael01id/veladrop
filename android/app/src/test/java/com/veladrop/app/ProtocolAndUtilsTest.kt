@@ -3,6 +3,7 @@ package com.veladrop.app
 import com.veladrop.app.data.AbortedTransferGuard
 import com.veladrop.app.data.AutoMinimizeGate
 import com.veladrop.app.data.CacheHygiene
+import com.veladrop.app.data.DeviceModelCatalog
 import com.veladrop.app.data.GuestTokenStore
 import com.veladrop.app.data.IncomingBeamState
 import com.veladrop.app.data.QuickBeamItem
@@ -2604,6 +2605,72 @@ class ProtocolAndUtilsTest {
                 manufacturer = "Xiaomi",
                 model = "M2004J19G",
                 device = "lancelot",
+            ),
+        )
+    }
+
+    @Test
+    fun offlineDeviceModelCatalogResolvesModelsAndRespectsPriority() {
+        val assetFile = listOf(
+            java.io.File("src/main/assets/${DeviceModelCatalog.ASSET_NAME}"),
+            java.io.File("app/src/main/assets/${DeviceModelCatalog.ASSET_NAME}"),
+        ).firstOrNull { it.isFile }
+        assertTrue("Expected real ${DeviceModelCatalog.ASSET_NAME} asset file to exist", assetFile != null)
+        assertTrue("Catalog gzip must stay <= 200 KB", assetFile!!.length() <= 200 * 1024L)
+
+        fun lookup(model: String): String? =
+            assetFile.inputStream().use { DeviceModelCatalog.lookupModelName(it, model) }
+
+        assertEquals("Redmi 9", lookup("M2004J19C"))
+        assertEquals("Redmi 9", lookup("m2004j19c"))
+        assertEquals("Redmi 9", lookup("M2004J19G"))
+        assertEquals("Redmi Note 13 Pro 5G", lookup("2312DRA50G"))
+        assertEquals("POCO X6 5G", lookup("23122PCD1G"))
+        assertEquals("Galaxy S24 Ultra", lookup("SM-S928B"))
+        assertNull(lookup("ZZZZ-NONEXISTENT-9999"))
+
+        // SELinux-sandboxed Redmi 9 (getprop & miui_device_name empty) resolves cleanly via Layer 2 catalog
+        assertEquals(
+            "Redmi 9",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "M2004J19C",
+                marketProps = emptyList(),
+                bluetoothName = "M2004J19C",
+                manufacturer = "Xiaomi",
+                model = "M2004J19C",
+                miuiDeviceName = null,
+                device = "galahad",
+                catalogModelName = lookup("M2004J19C"),
+            ),
+        )
+
+        // Custom user DEVICE_NAME (Layer 1) always beats Layer 2 catalog
+        assertEquals(
+            "HP Vael",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "HP Vael",
+                marketProps = emptyList(),
+                bluetoothName = null,
+                manufacturer = "Xiaomi",
+                model = "M2004J19C",
+                miuiDeviceName = null,
+                device = "galahad",
+                catalogModelName = lookup("M2004J19C"),
+            ),
+        )
+
+        // Future model absent from catalog falls through to Layer 3 getprop cleanly
+        assertEquals(
+            "Redmi Note 16 Pro",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "2601DRA99G",
+                marketProps = listOf("Redmi Note 16 Pro"),
+                bluetoothName = null,
+                manufacturer = "Xiaomi",
+                model = "2601DRA99G",
+                miuiDeviceName = null,
+                device = "future",
+                catalogModelName = lookup("2601DRA99G"),
             ),
         )
     }

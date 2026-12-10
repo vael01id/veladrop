@@ -177,45 +177,70 @@ class VelaConfig(context: Context) {
             return layer1.take(42)
         }
 
-        val marketName = loadCachedOrQueryMarketName(mfg, mdl, dev)
+        val resolvedOffline = loadCachedOrResolveOfflineModelName(mfg, mdl, dev)
         val bluetoothName = runCatching {
             Settings.Secure.getString(resolver, "bluetooth_name")
         }.getOrNull()
         return resolveFriendlyDeviceName(
             globalDeviceName = globalName,
-            marketProps = listOf(marketName),
+            marketProps = listOf(resolvedOffline.getpropName),
             bluetoothName = bluetoothName,
             manufacturer = mfg,
             model = mdl,
             miuiDeviceName = miuiName,
             device = dev,
+            catalogModelName = resolvedOffline.catalogName,
         )
     }
 
-    private fun loadCachedOrQueryMarketName(manufacturer: String, model: String, device: String): String? {
+    private data class OfflineModelLookup(
+        val catalogName: String?,
+        val getpropName: String?,
+    )
+
+    private fun loadCachedOrResolveOfflineModelName(
+        manufacturer: String,
+        model: String,
+        device: String,
+    ): OfflineModelLookup {
         val fp = Build.FINGERPRINT?.trim().orEmpty()
-        if (fp.isNotEmpty() && prefs.getString(KEY_CACHED_MARKET_FP, null) == fp && prefs.contains(KEY_CACHED_MARKET_NAME)) {
-            return prefs.getString(KEY_CACHED_MARKET_NAME, null)?.takeIf { it.isNotBlank() }
+        val cacheKey = if (fp.isNotEmpty()) "$CATALOG_CACHE_VERSION:$fp" else ""
+        if (cacheKey.isNotEmpty() &&
+            prefs.getString(KEY_CACHED_MARKET_FP, null) == cacheKey &&
+            prefs.contains(KEY_CACHED_MARKET_NAME)
+        ) {
+            val cached = prefs.getString(KEY_CACHED_MARKET_NAME, null)?.takeIf { it.isNotBlank() }
+            return OfflineModelLookup(catalogName = cached, getpropName = null)
         }
-        var fallbackProp: String? = null
-        var bestClean: String? = null
-        for (key in MARKET_NAME_SYSTEM_PROPS) {
-            val value = readSystemPropertyViaGetprop(key) ?: continue
-            if (!isRawModelName(value, manufacturer, model, device)) {
-                bestClean = value
-                break
-            } else if (fallbackProp == null) {
-                fallbackProp = value
+
+        // Layer 2: Offline Google Play Device Model Catalog (zero SELinux denials on Android 8-15)
+        val catalogHit = DeviceModelCatalog.lookup(appContext, model)
+            ?.takeIf { !isRawModelName(it, manufacturer, model, device) }
+
+        // Layer 3: /system/bin/getprop OEM marketname fallback ONLY if catalog missed
+        var getpropHit: String? = null
+        if (catalogHit == null) {
+            var fallbackProp: String? = null
+            for (key in MARKET_NAME_SYSTEM_PROPS) {
+                val value = readSystemPropertyViaGetprop(key) ?: continue
+                if (!isRawModelName(value, manufacturer, model, device)) {
+                    getpropHit = value
+                    break
+                } else if (fallbackProp == null) {
+                    fallbackProp = value
+                }
             }
+            if (getpropHit == null) getpropHit = fallbackProp
         }
-        val resolved = bestClean ?: fallbackProp
-        if (fp.isNotEmpty()) {
+
+        val resolved = catalogHit ?: getpropHit
+        if (cacheKey.isNotEmpty()) {
             prefs.edit()
-                .putString(KEY_CACHED_MARKET_FP, fp)
+                .putString(KEY_CACHED_MARKET_FP, cacheKey)
                 .putString(KEY_CACHED_MARKET_NAME, resolved.orEmpty())
                 .apply()
         }
-        return resolved
+        return OfflineModelLookup(catalogName = catalogHit, getpropName = getpropHit)
     }
 
     private fun readSystemPropertyViaGetprop(key: String): String? = runCatching {
@@ -245,6 +270,7 @@ class VelaConfig(context: Context) {
         private const val KEY_DEVICE_NAME_CUSTOM = "device_name_custom"
         private const val KEY_CACHED_MARKET_FP = "cached_market_name_fingerprint"
         private const val KEY_CACHED_MARKET_NAME = "cached_market_name_value"
+        private const val CATALOG_CACHE_VERSION = "catalog-v1"
         private const val GETPROP_TIMEOUT_MS = 400L
         private const val KEY_TOKEN = "token"
         private const val KEY_LAN_SERVER = "lan_server"
@@ -342,12 +368,14 @@ class VelaConfig(context: Context) {
             model: String?,
             miuiDeviceName: String? = null,
             device: String? = null,
+            catalogModelName: String? = null,
         ): String {
             val mfg = manufacturer?.trim().orEmpty()
             val mdl = model?.trim().orEmpty()
             val dev = device?.trim().orEmpty()
             val global = globalDeviceName?.trim().orEmpty()
             val miui = miuiDeviceName?.trim().orEmpty()
+            val catalog = catalogModelName?.trim().orEmpty()
             val bt = bluetoothName?.trim().orEmpty()
 
             // Layer 1: User-customized or human-readable DEVICE_NAME / MIUI miui_device_name
@@ -358,7 +386,12 @@ class VelaConfig(context: Context) {
                 return miui.take(42)
             }
 
-            // Layer 2: Read-only OEM marketing name system properties (via /system/bin/getprop)
+            // Layer 2: Offline Google Play Device Model Catalog
+            if (catalog.isNotEmpty() && !isRawModelName(catalog, mfg, mdl, dev)) {
+                return catalog.take(42)
+            }
+
+            // Layer 3: Read-only OEM marketing name system properties (via /system/bin/getprop)
             val nonBlankMarket = marketProps.mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
             val cleanMarket = nonBlankMarket.firstOrNull { !isRawModelName(it, mfg, mdl, dev) }
                 ?: nonBlankMarket.firstOrNull()
@@ -366,12 +399,10 @@ class VelaConfig(context: Context) {
                 return cleanMarket.take(42)
             }
 
-            // Layer 3: Bluetooth device name fallback (Android 8-11)
+            // Layer 4: Bluetooth device name fallback (Android 8-11), then raw/legacy fallback
             if (bt.isNotEmpty() && !isRawModelName(bt, mfg, mdl, dev)) {
                 return bt.take(42)
             }
-
-            // Layer 4: Final fallback
             if (global.isNotEmpty()) {
                 return global.take(42)
             }
