@@ -121,5 +121,21 @@
 - [ ] **3. Continuity Sketch & Signature-to-PC** (`0 MB` idle, `< 10 KB`): kanvas tanda tangan / sketsa ringan di Android (`Compose Canvas`) -> export PNG transparan langsung ke clipboard PC.
 - [ ] **4. On-Demand Phone Mirroring & Full Control** (`0 MB` idle, 60fps `~25-45 ms`, tanpa bundle FFmpeg): stream layar Android hardware `MediaCodec` (H.264/H.265) -> decode GPU PC (WebCodecs / DXVA2 / VAAPI) + kontrol penuh mouse/keyboard + opsi matikan layar HP, berjalan bersih & bebas flag Play Protect lewat **Milestone 6 (Permanent Wireless ADB opt-in)**.
 - [ ] **5. Real-Time Browser Tab Handoff** (`0 MB` idle, `< 20 KB`): ekstensi browser opsional ringan (Chrome/Edge/Firefox) + Android companion untuk menampilkan tab aktif sebagai 1 baris *"Continue on..."* di tray PC tanpa perlu klik Share manual.
-- [ ] **6. Universal Control (Shared Mouse & Keyboard PC -> HP/Tablet)** (`0 MB` idle): geser kursor melewati tepi layar PC untuk langsung mengontrol & mengetik di HP/tablet di sebelahnya via Wireless ADB / BLE HID (opt-in).
+- [ ] **6. Universal Control & Wireless Trackpad Remote (2-Way PC <-> HP/Tablet)** (`0 MB` idle):
+  - **PC -> HP/Tablet**: geser kursor melewati tepi layar PC untuk langsung mengontrol & mengetik di HP/tablet di sebelahnya via Wireless ADB / BLE HID (opt-in).
+  - **HP -> PC Wireless Trackpad, Keyboard & Media Remote** (`< 15 KB`, zero video stream): jadikan layar HP sebagai touchpad presisi (1-jari gerak, tap klik kiri, 2-jari scroll/klik kanan), keyboard nirkabel, dan kontrol media/volume/lock PC via Win32 `SendInput` / Linux input backend.
 - *(Sidecar Extend Display di Windows sengaja dikecualikan dari target v3.0 karena membutuhkan Windows Virtual Display Driver bertanda tangan EV/WHQL.)*
+
+---
+
+## Milestone 11: Vela Remote Desktop (PC -> HP Screen Mirroring & Remote Access, Target v3.1.0)
+> Pengganti **Chrome Remote Desktop** yang 100% privat, tanpa akun Google, zero cloud relay wajib, dan tetap **`0 MB` idle** (pipeline GPU hanya menyala saat sesi remote aktif).
+
+- [ ] **GPU Capture & Hardware Stream (`0 MB` idle, zero FFmpeg)**:
+  - **Windows**: capture GPU `DXGI Desktop Duplication` + hardware encode **Windows Media Foundation H.264/HEVC** (NVENC / AMF / QuickSync otomatis).
+  - **Linux**: PipeWire ScreenCast Portal + hardware encode VAAPI / NVENC.
+  - **Android Viewer**: hardware **`MediaCodec`** decode (`60 fps` mulus di LAN, adaptive bitrate `720p-1080p` `2-6 Mbps` saat beda jaringan).
+- [ ] **Kontrol PC Penuh dari Layar HP**: mode trackpad presisi & direct touch, pinch-to-zoom, keyboard penuh + bar tombol pintas (`Ctrl`, `Alt`, `Win`, `Esc`, `Tab`), serta opsi matikan monitor / privasi layar jika didukung.
+- [ ] **Akses Jarak Jauh Privat via LAN & Tailscale + Kunci Biometrik**:
+  - Otomatis menembus beda jaringan (HP 4G/5G di luar rumah -> PC di rumah) lewat koneksi **Tailscale WireGuard** Vela (adaptive fallback saat kena DERP).
+  - Wajib autentikasi biometrik / PIN perangkat di HP sebelum membuka sesi kontrol penuh ke PC (beserta tombol darurat putus sesi 1-klik di PC).
