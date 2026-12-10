@@ -102,9 +102,9 @@ fn hide_overlay_slot(slot: &AppSlot) {
 }
 
 pub const OVERLAY_HEIGHT: i32 = 520;
-pub const PROBE_HEIGHT: i32 = 96;
+pub const PROBE_HEIGHT: i32 = 116;
 pub const PORTAL_PROBE_WIDTH: i32 = 720;
-pub const PORTAL_PROBE_HEIGHT: i32 = 240;
+pub const PORTAL_PROBE_HEIGHT: i32 = 270;
 pub const DRAG_END_GRACE_MS: u64 = 220;
 pub const POPOVER_WIDTH: f64 = 396.0;
 pub const POPOVER_HEIGHT: f64 = 560.0;

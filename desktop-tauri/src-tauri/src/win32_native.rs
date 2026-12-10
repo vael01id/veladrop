@@ -94,8 +94,8 @@ mod imp {
         HBRUSH, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::System::Com::{
-        CoInitializeEx, CoUninitialize, IDataObject, COINIT_APARTMENTTHREADED, DVASPECT_CONTENT,
-        FORMATETC, TYMED_HGLOBAL,
+        CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -128,10 +128,10 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        DefSubclassProc, DragQueryFileW, ILClone, ILCreateFromPathW, ILFindLastID, ILFree,
-        ILRemoveLastID, RemoveWindowSubclass, SHChangeNotify, SHCreateDataObject,
-        SHOpenFolderAndSelectItems, SetWindowSubclass, ShellExecuteW, DROPFILES, HDROP,
-        SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
+        CLSID_DragDropHelper, DefSubclassProc, DragQueryFileW, IDropTargetHelper, ILClone,
+        ILCreateFromPathW, ILFindLastID, ILFree, ILRemoveLastID, RemoveWindowSubclass,
+        SHChangeNotify, SHCreateDataObject, SHOpenFolderAndSelectItems, SetWindowSubclass,
+        ShellExecuteW, DROPFILES, HDROP, SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
@@ -334,9 +334,9 @@ mod imp {
         } else {
             1.0
         };
-        let top_y = (76.0 * s).round().max(76.0) as i32;
-        let below_y = (96.0 * s).round().max(96.0) as i32;
-        let leave_y = (230.0 * s).round().max(230.0) as i32;
+        let top_y = (92.0 * s).round().max(92.0) as i32;
+        let below_y = (112.0 * s).round().max(112.0) as i32;
+        let leave_y = (260.0 * s).round().max(260.0) as i32;
         let center_min_x = (primary_w as f64 * 0.15).round() as i32;
         let center_max_x = (primary_w as f64 * 0.85).round() as i32;
         (top_y, below_y, leave_y, center_min_x, center_max_x)
@@ -871,6 +871,7 @@ mod imp {
     #[implement(IDropTarget)]
     struct NativeProbeDropTarget {
         hwnd_raw: isize,
+        drop_helper: Option<IDropTargetHelper>,
         on_event: Arc<dyn Fn(NativeProbeEvent) + Send + Sync + 'static>,
         current_is_files: AtomicBool,
         created_at: Instant,
@@ -892,6 +893,9 @@ mod imp {
                     if !pdweffect.is_null() {
                         *pdweffect = DROPEFFECT_NONE;
                     }
+                    if let Some(ref helper) = self.drop_helper {
+                        let _ = helper.DragLeave();
+                    }
                     let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
                 }
                 (self.on_event)(NativeProbeEvent::NotFiles);
@@ -906,6 +910,12 @@ mod imp {
                 if !pdweffect.is_null() {
                     *pdweffect = DROPEFFECT_COPY;
                 }
+                // Pass NULL HWND so Shell renders the Explorer ghost preview on the desktop
+                // compositing layer at full opacity instead of clipping to our alpha=1 probe HWND.
+                if let (Some(ref helper), Some(obj)) = (&self.drop_helper, pdataobj) {
+                    let pt_screen = POINT { x: pt.x, y: pt.y };
+                    let _ = helper.DragEnter(HWND::default(), obj, &pt_screen, DROPEFFECT_COPY);
+                }
             }
             (self.on_event)(NativeProbeEvent::FileEnter(paths));
             (self.on_event)(NativeProbeEvent::DragOver(pt.x, pt.y));
@@ -919,13 +929,20 @@ mod imp {
             pdweffect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
             let is_files = self.current_is_files.load(Ordering::SeqCst);
+            let effect = if is_files {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
             unsafe {
                 if !pdweffect.is_null() {
-                    *pdweffect = if is_files {
-                        DROPEFFECT_COPY
-                    } else {
-                        DROPEFFECT_NONE
-                    };
+                    *pdweffect = effect;
+                }
+                if is_files {
+                    if let Some(ref helper) = self.drop_helper {
+                        let pt_screen = POINT { x: pt.x, y: pt.y };
+                        let _ = helper.DragOver(&pt_screen, effect);
+                    }
                 }
             }
             if is_files {
@@ -942,6 +959,9 @@ mod imp {
         fn DragLeave(&self) -> windows::core::Result<()> {
             self.current_is_files.store(false, Ordering::SeqCst);
             unsafe {
+                if let Some(ref helper) = self.drop_helper {
+                    let _ = helper.DragLeave();
+                }
                 let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
             }
             (self.on_event)(NativeProbeEvent::Leave);
@@ -952,20 +972,25 @@ mod imp {
             &self,
             pdataobj: Option<&IDataObject>,
             _grfkeystate: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
             self.current_is_files.store(false, Ordering::SeqCst);
             let is_files = pdataobj.is_some_and(data_object_has_hdrop);
             let paths = pdataobj.map(extract_hdrop_paths).unwrap_or_default();
+            let effect = if is_files || !paths.is_empty() {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
             unsafe {
+                if let (Some(ref helper), Some(obj)) = (&self.drop_helper, pdataobj) {
+                    let pt_screen = POINT { x: pt.x, y: pt.y };
+                    let _ = helper.Drop(obj, &pt_screen, effect);
+                }
                 let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
                 if !pdweffect.is_null() {
-                    *pdweffect = if is_files || !paths.is_empty() {
-                        DROPEFFECT_COPY
-                    } else {
-                        DROPEFFECT_NONE
-                    };
+                    *pdweffect = effect;
                 }
             }
             if is_files || !paths.is_empty() {
@@ -1084,8 +1109,12 @@ mod imp {
                 }));
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
+                let drop_helper: Option<IDropTargetHelper> =
+                    CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
+
                 let drop_target: IDropTarget = NativeProbeDropTarget {
                     hwnd_raw: hwnd.0 as isize,
+                    drop_helper,
                     on_event,
                     current_is_files: AtomicBool::new(false),
                     created_at: Instant::now(),
@@ -1955,16 +1984,16 @@ mod tests {
     fn drag_edge_geometry_calibration_scales_with_dpi() {
         let (top_100, below_100, leave_100, min_x, max_x) =
             imp::compute_drag_edge_metrics(1920, 1.0);
-        assert_eq!(top_100, 76);
-        assert_eq!(below_100, 96);
-        assert_eq!(leave_100, 230);
+        assert_eq!(top_100, 92);
+        assert_eq!(below_100, 112);
+        assert_eq!(leave_100, 260);
         assert_eq!(min_x, 288);
         assert_eq!(max_x, 1632);
 
         let (top_150, below_150, leave_150, _, _) = imp::compute_drag_edge_metrics(2560, 1.5);
-        assert_eq!(top_150, 114);
-        assert_eq!(below_150, 144);
-        assert_eq!(leave_150, 345);
+        assert_eq!(top_150, 138);
+        assert_eq!(below_150, 168);
+        assert_eq!(leave_150, 390);
     }
 
     #[test]
