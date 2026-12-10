@@ -89,3 +89,12 @@
 - [ ] **Rust Core Split (`desktop-tauri/src-tauri/src/`)**: pecah `core.rs` dan `receiver.rs` menjadi sub-modul (`core/overlay.rs`, `core/transfer.rs`, `core/pairing.rs`, `core/clipboard.rs`) setelah koordinasi dengan maintainer Linux (`Rasyid2567`).
 - [ ] **Android Stage 2b**: pecah `TopEdgeOverlayController.kt` dan `VelaApp.kt` menjadi helper fokus tanpa perubahan perilaku.
 - [ ] **Distribusi Android Terpercaya**: publikasi ke **IzzyOnDroid / F-Droid** (gratis, GPL-3.0) dan/atau **Google Play Console** untuk menghilangkan peringatan Play Protect secara permanen.
+
+---
+
+## Milestone 9: Web Drop & QR v2.2 Upgrades (Planned)
+- [ ] **Browser Clipboard & Text Beam di `/drop`**: kotak kirim teks dan tautan langsung dari browser iPhone/Mac ke clipboard PC dan Android tanpa perlu menginstal aplikasi.
+- [ ] **Toggle QR `LAN | Tailscale`**: pilih cepat alamat QR lokal atau Tailscale langsung di bawah QR untuk perangkat tamu beda Wi-Fi.
+- [ ] **Download All (`.zip`) & Cancel Progress**: unduh banyak file sekaligus dalam satu klik di halaman `/drop` beserta tombol batalkan real-time.
+- [ ] **Branded Rounded QR**: render QR offline dengan modul membulat (Error Correction `Q`/`H`) dan ikon Obsidian Pearl V-Wing mini di tengah.
+- [ ] **Zero-Router Wi-Fi Auto-Join QR**: integrasi QR `WIFI:T:WPA;...` saat memakai hotspot lokal (terhubung dengan Milestone 5).
