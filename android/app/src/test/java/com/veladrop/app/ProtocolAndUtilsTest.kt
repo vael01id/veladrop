@@ -2461,4 +2461,89 @@ class ProtocolAndUtilsTest {
         assertFalse(cancelledOut.ok)
         assertEquals("Cancelled", cancelledOut.error)
     }
+
+    @Test
+    fun resolveFriendlyDeviceNameWaterfall() {
+        // 1. Redmi 9 raw codename in Settings.Global.DEVICE_NAME upgraded via ro.product.marketname
+        assertEquals(
+            "Redmi 9",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "M2004J19G",
+                marketProps = listOf("Redmi 9", null, null, null, null, null, null),
+                bluetoothName = "M2004J19G",
+                manufacturer = "Xiaomi",
+                model = "M2004J19G",
+            ),
+        )
+
+        // 2. Custom user DEVICE_NAME always wins over marketing props
+        assertEquals(
+            "HP Vael",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "HP Vael",
+                marketProps = listOf("Redmi 9"),
+                bluetoothName = "Redmi 9",
+                manufacturer = "Xiaomi",
+                model = "M2004J19G",
+            ),
+        )
+
+        // 3. Oppo / Oplus marketing name beats raw CPH2585
+        assertEquals(
+            "OPPO Reno11 5G",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "CPH2585",
+                marketProps = listOf("", null, null, "OPPO Reno11 5G", null, null, null),
+                bluetoothName = null,
+                manufacturer = "OPPO",
+                model = "CPH2585",
+            ),
+        )
+
+        // 4. Vivo marketing name beats raw V2322
+        assertEquals(
+            "vivo V30",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = null,
+                marketProps = listOf(null, null, null, null, null, "vivo V30", null),
+                bluetoothName = "V2322",
+                manufacturer = "vivo",
+                model = "V2322",
+            ),
+        )
+
+        // 5. Android 8-11 Bluetooth name fallback when market props absent
+        assertEquals(
+            "Galaxy S10",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = "SM-G973F",
+                marketProps = emptyList(),
+                bluetoothName = "Galaxy S10",
+                manufacturer = "samsung",
+                model = "SM-G973F",
+            ),
+        )
+
+        // 6. Final fallback to clean Manufacturer + Model (and Android Phone if model blank)
+        assertEquals(
+            "Google Pixel 8",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = null,
+                marketProps = emptyList(),
+                bluetoothName = null,
+                manufacturer = "google",
+                model = "Pixel 8",
+            ),
+        )
+        assertEquals(
+            "Android Phone",
+            VelaConfig.resolveFriendlyDeviceName(
+                globalDeviceName = null,
+                marketProps = emptyList(),
+                bluetoothName = null,
+                manufacturer = "",
+                model = "",
+            ),
+        )
+    }
 }
