@@ -701,6 +701,7 @@ impl VelaCore {
                 let (cx, cy) = primary_cursor_css_pos();
                 let drag_id = now_ms().wrapping_shl(12) ^ my_arm_gen;
                 let preview = build_native_drag_preview(&paths, drag_id, cx, cy);
+                #[cfg(feature = "tauri-ui")]
                 let first_thumb_target = if preview.ext != "DIR" {
                     paths.first().cloned().map(|p| (p, preview.ext.clone(), preview.is_image))
                 } else {

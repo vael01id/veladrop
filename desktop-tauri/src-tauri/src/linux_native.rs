@@ -1278,6 +1278,10 @@ where
     NativeDragProbeHandle { tx: Some(tx_ret) }
 }
 
+pub fn extract_shell_thumbnail_jpeg(_abs_path: &str, _max_px: i32) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
