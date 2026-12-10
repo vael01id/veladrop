@@ -17,11 +17,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
@@ -134,14 +137,17 @@ private fun rememberPortalMoteBrushes(): Pair<Brush, Brush> {
 }
 
 /**
- * 60fps Canvas fallback for API 26..32 (Android 8..12) where AGSL RuntimeShader is unavailable.
- * Draws a crisp monochrome Obsidian & Lunar Pearl twilight portal dome matching the AGSL geometry.
+ * 60fps zero-alloc Canvas fallback for API 26..32 (Android 8..12) where AGSL RuntimeShader is unavailable.
+ * Reproduces DOWNWARD_ARCH_DOME_AGSL's exact parabolic arch curve and luminous pearl/ice-sky/champagne
+ * volumetric dome so the Celestial Portal is unmistakably visible on both light and dark wallpapers.
  */
 private fun DrawScope.drawCompatPortalDome(
     expn: Float,
     focusX: Float,
     pull: Float,
     ingest: Float,
+    time: Float,
+    domeClipPath: Path,
 ) {
     val metrics = computePortalArchMetrics(
         portalHeightPx = size.height,
@@ -149,42 +155,107 @@ private fun DrawScope.drawCompatPortalDome(
         pull = pull,
         ingest = ingest,
     )
-    val fx = size.width * focusX.coerceIn(0.12f, 0.88f)
-    val domeRadius = max(size.width * 0.62f, metrics.archPeakPx * 2.15f).coerceAtLeast(1f)
-    val alphaBoost = (expn * (0.86f + 0.14f * pull + 0.14f * ingest)).coerceIn(0f, 1f)
+    val openEase = expn * expn * (3f - 2f * expn)
+    val ingestActive = if (ingest > 0.002f && ingest < 0.998f) 1f else 0f
+    val ingestPulse = sin(ingest * PI.toFloat()) * ingestActive
+    val ingestBloom = agslSmoothstep(0f, 0.26f, ingest) * agslSmoothstep(1f, 0.34f, ingest) * ingestActive
+    val breathe = 0.94f + 0.06f * sin(time * 1.15f)
 
-    // Twilight obsidian-slate atmospheric veil
-    drawRect(
-        brush = Brush.radialGradient(
-            0f to Color(0xFF283142).copy(alpha = 0.72f * alphaBoost),
-            0.42f to Color(0xFF151A24).copy(alpha = 0.56f * alphaBoost),
-            0.78f to Color(0xFF0B0E14).copy(alpha = 0.22f * alphaBoost),
-            1f to Color.Transparent,
-            center = Offset(fx, -size.height * 0.04f),
-            radius = domeRadius,
-        ),
-    )
+    val cx = size.width * (0.5f + (focusX - 0.5f) * 0.18f)
+    val hw = max(cx, size.width - cx).coerceAtLeast(1f)
+    val spanPx = max(size.width * metrics.spanFraction, 1f)
+    val edgeRatio = hw / spanPx
+    val yEdge = metrics.archPeakPx + metrics.archCurvePx * edgeRatio * edgeRatio
+    val yCtrl = 2f * metrics.archPeakPx - yEdge
+    val liftPx = 6f * density
+    val bottomY = min(size.height * 0.78f, metrics.archPeakPx + size.height * 0.62f)
 
-    // Restrained warm pearl-silver core bloom at portal mouth
-    val coreR = max(size.width * 0.34f, metrics.archPeakPx * 1.18f).coerceAtLeast(1f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to Color(0xFFF5F7FA).copy(alpha = (0.34f + 0.22f * pull + 0.20f * ingest) * expn),
-            0.45f to Color(0xFFCBD5E1).copy(alpha = (0.14f + 0.10f * pull) * expn),
-            1f to Color.Transparent,
-            center = Offset(fx, metrics.archPeakPx * 0.38f),
-            radius = coreR,
-        ),
-        radius = coreR,
-        center = Offset(fx, metrics.archPeakPx * 0.38f),
-    )
+    // Clip below the exact parabolic arch so light radiates cleanly out from underneath the top lip
+    domeClipPath.reset()
+    domeClipPath.moveTo(cx - hw, yEdge - liftPx)
+    domeClipPath.quadraticTo(cx, yCtrl - liftPx, cx + hw, yEdge - liftPx)
+    domeClipPath.lineTo(cx + hw, bottomY)
+    domeClipPath.lineTo(cx - hw, bottomY)
+    domeClipPath.close()
+
+    val pearlWhite = Color(0xFFF2FCFF)
+    val iceSky = Color(0xFFADD8FF)
+    val champagneLilac = Color(0xFFF0DFF5)
+    val twilightMist = Color(0xFF5C709E)
+
+    val outerRadius = max(
+        size.width * (0.64f + 0.09f * pull + 0.12f * ingestPulse),
+        metrics.archPeakPx * 2.45f,
+    ).coerceAtLeast(1f)
+    val coreRadius = max(
+        size.width * (0.38f + 0.08f * pull + 0.13f * ingestPulse),
+        metrics.archPeakPx * 1.55f,
+    ).coerceAtLeast(1f)
+    val shimmerOffsetX = sin(time * 0.55f) * size.width * 0.07f
+
+    clipPath(domeClipPath) {
+        // 1. Wide twilight atmospheric mist + ice-sky aura
+        val mistCenter = Offset(cx, metrics.archPeakPx + 16f * density)
+        drawRect(
+            brush = Brush.radialGradient(
+                0f to iceSky.copy(alpha = ((0.62f + 0.16f * pull + 0.18f * ingestBloom) * openEase * breathe).coerceIn(0f, 0.90f)),
+                0.38f to champagneLilac.copy(alpha = ((0.36f + 0.14f * pull + 0.20f * ingestBloom) * openEase * breathe).coerceIn(0f, 0.72f)),
+                0.70f to twilightMist.copy(alpha = ((0.38f + 0.10f * pull) * openEase).coerceIn(0f, 0.56f)),
+                1f to Color.Transparent,
+                center = mistCenter,
+                radius = outerRadius,
+            ),
+            topLeft = Offset.Zero,
+            size = Size(size.width, bottomY),
+        )
+
+        // 2. Subtle drifting champagne-lilac aurora breath
+        val shimmerCenter = Offset(cx + shimmerOffsetX, metrics.archPeakPx + 22f * density)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0f to champagneLilac.copy(alpha = ((0.24f + 0.30f * ingestBloom + 0.10f * pull) * openEase * breathe).coerceIn(0f, 0.64f)),
+                0.62f to iceSky.copy(alpha = ((0.12f + 0.14f * ingestBloom) * openEase).coerceIn(0f, 0.34f)),
+                1f to Color.Transparent,
+                center = shimmerCenter,
+                radius = coreRadius * 1.25f,
+            ),
+            radius = coreRadius * 1.25f,
+            center = shimmerCenter,
+        )
+
+        // 3. Luminous pearl-white core surge hugging the arch mouth
+        val coreCenter = Offset(cx, metrics.archPeakPx + 6f * density)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0f to pearlWhite.copy(alpha = ((0.88f + 0.08f * pull + 0.10f * ingestBloom).coerceAtMost(0.92f) * openEase * breathe).coerceIn(0f, 0.92f)),
+                0.34f to iceSky.copy(alpha = ((0.58f + 0.16f * pull + 0.18f * ingestBloom).coerceAtMost(0.84f) * openEase * breathe).coerceIn(0f, 0.84f)),
+                0.72f to champagneLilac.copy(alpha = ((0.22f + 0.18f * ingestBloom) * openEase).coerceIn(0f, 0.48f)),
+                1f to Color.Transparent,
+                center = coreCenter,
+                radius = coreRadius,
+            ),
+            radius = coreRadius,
+            center = coreCenter,
+        )
+    }
 }
 
+/**
+ * Layer 3 (IN FRONT of card neck) Canvas fallback for API 26..32:
+ * - Sculpted curved overhang eyelid strictly ABOVE archY(x) (never dims the glowing dome below)
+ * - Multi-pass luminous crescent rim along the exact quadratic Bezier arch
+ * - Concentrated piercing seam bloom at (seamX, archPeakPx) during ingest/pierce
+ */
 private fun DrawScope.drawCompatPortalLip(
     expn: Float,
     focusX: Float,
     pull: Float,
     ingest: Float,
+    pierce: Float,
+    seamCx: Float,
+    seamWidth: Float,
+    canopyPath: Path,
+    archPath: Path,
 ) {
     val metrics = computePortalArchMetrics(
         portalHeightPx = size.height,
@@ -192,38 +263,96 @@ private fun DrawScope.drawCompatPortalLip(
         pull = pull,
         ingest = ingest,
     )
-    val stripPx = min(size.height, PORTAL_LIP_STRIP_HEIGHT_DP * density)
-    val fx = size.width * focusX.coerceIn(0.12f, 0.88f)
-    val rimAlpha = ((0.38f + 0.24f * pull + 0.24f * ingest) * expn).coerceIn(0f, 0.85f)
+    val openEase = expn * expn * (3f - 2f * expn)
+    val ingestActive = if (ingest > 0.002f && ingest < 0.998f) 1f else 0f
+    val ingestPulse = sin(ingest * PI.toFloat()) * ingestActive
+    val ingestBloom = agslSmoothstep(0f, 0.26f, ingest) * agslSmoothstep(1f, 0.34f, ingest) * ingestActive
 
-    // Subtle smoked obsidian overhang canopy fading smoothly downward
-    drawRect(
+    val cx = size.width * (0.5f + (focusX - 0.5f) * 0.18f)
+    val hw = max(cx, size.width - cx).coerceAtLeast(1f)
+    val spanPx = max(size.width * metrics.spanFraction, 1f)
+    val edgeRatio = hw / spanPx
+    val yEdge = metrics.archPeakPx + metrics.archCurvePx * edgeRatio * edgeRatio
+    val yCtrl = 2f * metrics.archPeakPx - yEdge
+
+    // 1. Curved smoked obsidian overhang eyelid strictly ABOVE archY(x) so cards dive underneath it
+    canopyPath.reset()
+    canopyPath.moveTo(cx - hw, 0f)
+    canopyPath.lineTo(cx + hw, 0f)
+    canopyPath.lineTo(cx + hw, yEdge)
+    canopyPath.quadraticTo(cx, yCtrl, cx - hw, yEdge)
+    canopyPath.close()
+
+    val canopyAlpha = ((0.76f + 0.12f * pull + 0.06f * ingestPulse) * openEase).coerceIn(0f, 0.88f)
+    drawPath(
+        path = canopyPath,
         brush = Brush.verticalGradient(
-            0f to Color(0xCC0B0D12).copy(alpha = 0.82f * expn),
-            0.58f to Color(0x6614171E).copy(alpha = 0.42f * expn),
-            1f to Color.Transparent,
+            0f to Color(0xFF0E1320).copy(alpha = canopyAlpha),
+            0.62f to Color(0xFF1F2B44).copy(alpha = canopyAlpha * 0.90f),
+            1f to Color(0xFF42547A).copy(alpha = canopyAlpha * 0.72f),
             startY = 0f,
-            endY = stripPx,
+            endY = max(metrics.archPeakPx + 14f * density, 24f),
         ),
-        topLeft = Offset.Zero,
-        size = Size(size.width, stripPx),
     )
 
-    // Luminous lunar-white horizon rim arc along arch peak
-    val ovalW = size.width * 1.18f
-    val ovalH = max(metrics.archPeakPx * 2f, 24f)
-    drawOval(
+    // 2. Crisp multi-pass luminous crescent rim along exact quadratic Bezier archY(x)
+    archPath.reset()
+    archPath.moveTo(cx - hw, yEdge)
+    archPath.quadraticTo(cx, yCtrl, cx + hw, yEdge)
+
+    val rimRadius = max(size.width * (0.54f + 0.06f * pull + 0.08f * ingestPulse), 1f)
+    val outerBloomAlpha = ((0.56f + 0.20f * pull + 0.24f * ingestPulse) * openEase).coerceIn(0f, 0.92f)
+    drawPath(
+        path = archPath,
         brush = Brush.radialGradient(
-            0f to Color(0xFFF5F7FA).copy(alpha = rimAlpha),
-            0.65f to Color(0xFFCBD5E1).copy(alpha = rimAlpha * 0.48f),
+            0f to Color(0xFFADD8FF).copy(alpha = outerBloomAlpha),
+            0.52f to Color(0xFFF0DFF5).copy(alpha = outerBloomAlpha * 0.52f),
             1f to Color.Transparent,
-            center = Offset(fx, metrics.archPeakPx),
-            radius = max(size.width * 0.56f, 1f),
+            center = Offset(cx, metrics.archPeakPx),
+            radius = rimRadius,
         ),
-        topLeft = Offset((size.width - ovalW) * 0.5f, -ovalH * 0.5f),
-        size = Size(ovalW, ovalH),
-        style = Stroke(width = (1.6f + 0.7f * pull) * density),
+        style = Stroke(
+            width = (5.5f + 1.6f * pull + 2.0f * ingestPulse) * density,
+            cap = StrokeCap.Round,
+        ),
     )
+
+    val filamentAlpha = ((0.88f + 0.12f * pull + 0.12f * ingestPulse) * openEase).coerceIn(0f, 1f)
+    drawPath(
+        path = archPath,
+        brush = Brush.radialGradient(
+            0f to Color.White.copy(alpha = filamentAlpha),
+            0.46f to Color(0xFFF2FCFF).copy(alpha = filamentAlpha * 0.72f),
+            0.88f to Color(0xFFADD8FF).copy(alpha = filamentAlpha * 0.18f),
+            1f to Color.Transparent,
+            center = Offset(cx, metrics.archPeakPx),
+            radius = rimRadius * 0.92f,
+        ),
+        style = Stroke(
+            width = (2.0f + 0.55f * pull + 0.65f * ingestPulse) * density,
+            cap = StrokeCap.Round,
+        ),
+    )
+
+    // 3. Concentrated piercing seam bloom at (seamX, archPeakPx) during ingest / card throat pierce
+    val seamEnergy = max(pierce.coerceIn(0f, 1f), ingestBloom * 0.92f)
+    if (seamEnergy > 0.01f) {
+        val sx = size.width * seamCx.coerceIn(0.12f, 0.88f)
+        val seamRx = max(size.width * max(seamWidth, 0.14f) * 0.95f, 36f * density)
+        val seamCenter = Offset(sx, metrics.archPeakPx + 2f * density)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0f to Color.White.copy(alpha = (0.94f * seamEnergy * openEase).coerceIn(0f, 0.96f)),
+                0.38f to Color(0xFFA8EDFF).copy(alpha = (0.64f * seamEnergy * openEase).coerceIn(0f, 0.78f)),
+                0.76f to Color(0xFFF0DFF5).copy(alpha = (0.24f * seamEnergy * openEase).coerceIn(0f, 0.36f)),
+                1f to Color.Transparent,
+                center = seamCenter,
+                radius = seamRx,
+            ),
+            radius = seamRx,
+            center = seamCenter,
+        )
+    }
 }
 
 /**
@@ -254,10 +383,18 @@ fun WhitePearlPortalDomeCanvas(
             drawRect(brush = brush)
         }
     } else {
+        val domeClipPath = remember { Path() }
         Canvas(modifier = modifier) {
             val expn = expand.coerceIn(0f, 1f)
             if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
-            drawCompatPortalDome(expn, focusX, pull.coerceIn(0f, 1f), ingest.coerceIn(0f, 1f))
+            drawCompatPortalDome(
+                expn = expn,
+                focusX = focusX.coerceIn(0.12f, 0.88f),
+                pull = pull.coerceIn(0f, 1f),
+                ingest = ingest.coerceIn(0f, 1f),
+                time = timeProvider(),
+                domeClipPath = domeClipPath,
+            )
         }
     }
 }
@@ -317,6 +454,8 @@ fun PortalForegroundLipOverlay(
             )
         }
     } else {
+        val canopyPath = remember { Path() }
+        val archPath = remember { Path() }
         Canvas(modifier = modifier) {
             val expn = expand.coerceIn(0f, 1f)
             if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
@@ -324,7 +463,17 @@ fun PortalForegroundLipOverlay(
             val fX = focusX.coerceIn(0.12f, 0.88f)
             val p = pull.coerceIn(0f, 1f)
             val ing = ingest.coerceIn(0f, 1f)
-            drawCompatPortalLip(expn, fX, p, ing)
+            drawCompatPortalLip(
+                expn = expn,
+                focusX = fX,
+                pull = p,
+                ingest = ing,
+                pierce = pierce.coerceIn(0f, 1f),
+                seamCx = seamCx.coerceIn(0.1f, 0.9f),
+                seamWidth = seamWidth.coerceIn(0.018f, 1f),
+                canopyPath = canopyPath,
+                archPath = archPath,
+            )
             drawPortalStardustMotes(
                 expn = expn,
                 fX = fX,
@@ -401,6 +550,9 @@ fun WhitePearlPortalCanvas(
             )
         }
     } else {
+        val domeClipPath = remember { Path() }
+        val canopyPath = remember { Path() }
+        val archPath = remember { Path() }
         Canvas(modifier = modifier) {
             val expn = expand.coerceIn(0f, 1f)
             if (size.width < 2f || size.height < 2f || expn <= 0.004f) return@Canvas
@@ -408,8 +560,25 @@ fun WhitePearlPortalCanvas(
             val fX = focusX.coerceIn(0.12f, 0.88f)
             val p = pull.coerceIn(0f, 1f)
             val ing = ingest.coerceIn(0f, 1f)
-            drawCompatPortalDome(expn, fX, p, ing)
-            drawCompatPortalLip(expn, fX, p, ing)
+            drawCompatPortalDome(
+                expn = expn,
+                focusX = fX,
+                pull = p,
+                ingest = ing,
+                time = t,
+                domeClipPath = domeClipPath,
+            )
+            drawCompatPortalLip(
+                expn = expn,
+                focusX = fX,
+                pull = p,
+                ingest = ing,
+                pierce = 0f,
+                seamCx = 0.5f,
+                seamWidth = 0.16f,
+                canopyPath = canopyPath,
+                archPath = archPath,
+            )
             drawPortalStardustMotes(
                 expn = expn,
                 fX = fX,
@@ -776,12 +945,18 @@ private class PortalCardWarpNode(
                         renderEffect = null
                     }
                 } else {
-                    // Smooth 60fps graphicsLayer Genie fallback for Android 8..12 (API 26..32)
+                    // Smooth 60fps graphicsLayer elastic funnel fallback for Android 8..12 (API 26..32)
                     transformOrigin = TransformOrigin(anchorX.coerceIn(0.1f, 0.9f), 0f)
-                    scaleX = (1f - w * 0.24f).coerceIn(0.72f, 1f)
-                    scaleY = (1f - w * 0.14f).coerceIn(0.82f, 1f)
+                    val targetFunnelX = if (topWidth > 0f && botWidth > 0f) {
+                        (topWidth * 0.65f + botWidth * 0.35f).coerceIn(0.20f, 1f)
+                    } else {
+                        (1f - w * 0.42f).coerceIn(0.45f, 1f)
+                    }
+                    scaleX = (1f + (targetFunnelX - 1f) * w).coerceIn(0.22f, 1f)
+                    scaleY = (1f + w * 0.14f - (w * w) * 0.26f).coerceIn(0.78f, 1.08f)
                     translationX = sw * size.width * 0.16f
-                    alpha = (1f - w * 0.18f).coerceIn(0f, 1f)
+                    translationY = -(w * w) * 18f
+                    alpha = (1f - (w * w * w) * 0.42f).coerceIn(0f, 1f)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx > 0.75f && size.width > 4f && size.height > 4f) {
                         val br = blurPx.coerceIn(0.75f, 18f)
                         renderEffect = RenderEffect.createBlurEffect(br, br, Shader.TileMode.CLAMP).asComposeRenderEffect()
