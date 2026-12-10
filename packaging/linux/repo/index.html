@@ -56,8 +56,17 @@ sudo apt update &amp;&amp; sudo apt install veladrop</pre>
   </section>
 
   <section>
-    <h2>Fedora / RHEL (DNF)</h2>
-    <pre>sudo curl -fsSL https://vael01id.github.io/veladrop/rpm/veladrop.repo -o /etc/yum.repos.d/veladrop.repo
+    <h2>Fedora / RHEL (One-Line Installer &amp; GPG-Signed DNF)</h2>
+    <pre># One-line GPG-verified DNF repo setup &amp; install:
+curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/rpm.sh | bash
+
+# Or verify &amp; add manually (10135DB148B06CB7379941480D86D8BDD53DF8B4):
+curl -fsSL https://usevela.pages.dev/rpm/veladrop.asc -o veladrop.asc
+gpg --with-colons --import-options show-only --import veladrop.asc \
+  | awk -F: '$1=="fpr" &amp;&amp; $10=="10135DB148B06CB7379941480D86D8BDD53DF8B4" {found=1} END{exit !found}' \
+  &amp;&amp; sudo rpm --import veladrop.asc
+rm -f veladrop.asc
+sudo curl -fsSL https://usevela.pages.dev/rpm/veladrop.repo -o /etc/yum.repos.d/veladrop.repo
 sudo dnf install veladrop</pre>
   </section>
 
