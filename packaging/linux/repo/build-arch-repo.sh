@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build an Arch Linux Pacman repository (metadata only, zero binary bloat in Git)
-# for Cloudflare Pages (`usevela.pages.dev/arch/$arch`), with 302 redirects in
+# for Cloudflare Pages (`usevela.pages.dev/linux/$arch`), with 302 redirects in
 # `_redirects` pointing `.pkg.tar.zst` downloads to GitHub Releases.
 #
 # Usage:
@@ -56,7 +56,7 @@ for ARCH in x86_64 aarch64; do
     exit 1
   fi
 
-  ARCH_OUT="${PUBLIC_DIR}/arch/${ARCH}"
+  ARCH_OUT="${PUBLIC_DIR}/linux/${ARCH}"
   mkdir -p "$ARCH_OUT"
   rm -f "${ARCH_OUT}/${REPO_NAME}.db" \
         "${ARCH_OUT}/${REPO_NAME}.db.tar.gz" \
@@ -70,7 +70,7 @@ for ARCH in x86_64 aarch64; do
 
   for PKG_PATH in "${PKGS[@]}"; do
     PKG_BASE="$(basename "$PKG_PATH")"
-    REDIRECT_LINES+=("/arch/${ARCH}/${PKG_BASE} https://github.com/${GITHUB_REPO}/releases/download/${TAG}/${PKG_BASE} 302")
+    REDIRECT_LINES+=("/linux/${ARCH}/${PKG_BASE} https://github.com/${GITHUB_REPO}/releases/download/${TAG}/${PKG_BASE} 302")
   done
 done
 
@@ -137,4 +137,4 @@ if [[ ! -f "$NOT_FOUND_FILE" ]]; then
 EOF
 fi
 
-echo "Built Arch Pacman metadata in ${PUBLIC_DIR}/arch and updated ${REDIRECTS_FILE}"
+echo "Built Arch Pacman metadata in ${PUBLIC_DIR}/linux and updated ${REDIRECTS_FILE}"

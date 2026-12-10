@@ -61,7 +61,7 @@ chmod +x Vela-<version>-linux-x86_64.AppImage
 # Add to /etc/pacman.conf:
 #   [veladrop]
 #   SigLevel = Optional TrustAll
-#   Server = https://usevela.pages.dev/arch/$arch
+#   Server = https://usevela.pages.dev/linux/$arch
 sudo pacman -Syu veladrop-bin
 
 # Arch Linux (manual package install)
