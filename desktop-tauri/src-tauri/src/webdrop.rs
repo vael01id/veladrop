@@ -988,6 +988,9 @@ pub fn render_web_drop_html(device_name: &str, active: bool) -> String {
   let uploadCancelled = false;
   let activeDownloadCtrl = null;
   let currentFiles = [];
+  let lastFilesSig = null;
+  let syncTimer = null;
+  let syncInFlight = false;
 
   const authView = document.getElementById('authView');
   const dropView = document.getElementById('dropView');
@@ -1034,8 +1037,13 @@ pub fn render_web_drop_html(device_name: &str, active: bool) -> String {
     clipCount.textContent = fmtBytes(bytes) + ' / 64 KB';
   }}
 
+  function filesSig(list) {{
+    return (Array.isArray(list) ? list : []).map((f) => f.id + ':' + (f.sizeBytes || 0)).join('|');
+  }}
+
   function renderFiles(files) {{
     currentFiles = Array.isArray(files) ? files : [];
+    lastFilesSig = filesSig(currentFiles);
     fileList.textContent = '';
     if (currentFiles.length > 0) {{
       dlAllBtn.classList.remove('hidden');
@@ -1076,16 +1084,41 @@ pub fn render_web_drop_html(device_name: &str, active: bool) -> String {
     }}
   }}
 
-  async function refreshFiles() {{
-    if (!token) return;
+  function stopAutoSync() {{
+    if (syncTimer) {{
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }}
+  }}
+
+  function startAutoSync() {{
+    stopAutoSync();
+    syncTimer = setInterval(() => {{
+      void refreshFiles(true);
+    }}, 2000);
+  }}
+
+  async function refreshFiles(silent) {{
+    if (!token || syncInFlight) return;
+    if (silent && (document.visibilityState !== 'visible' || activeDownloadCtrl)) return;
+    syncInFlight = true;
     try {{
       const r = await fetch('/drop/files', {{
         headers: {{ 'X-Vela-Drop-Token': token, 'X-Vela-Drop-Session': token }}
       }});
+      if (r.status === 401 || r.status === 403) {{
+        stopAutoSync();
+        return;
+      }}
       if (!r.ok) return;
       const j = await r.json();
-      renderFiles(j.files || []);
-    }} catch {{}}
+      const next = j.files || [];
+      if (!silent || filesSig(next) !== lastFilesSig) {{
+        renderFiles(next);
+      }}
+    }} catch {{}} finally {{
+      syncInFlight = false;
+    }}
   }}
 
   async function doAuth(pin) {{
@@ -1107,6 +1140,7 @@ pub fn render_web_drop_html(device_name: &str, active: bool) -> String {
       authView.classList.add('hidden');
       dropView.classList.remove('hidden');
       renderFiles(j.sharedFiles || []);
+      startAutoSync();
       try {{ history.replaceState(null, '', '/drop'); }} catch {{}}
     }} catch {{
       authStatus.className = 'status err';
@@ -1360,7 +1394,12 @@ pub fn render_web_drop_html(device_name: &str, active: bool) -> String {
   dz.addEventListener('dragover', (e) => {{ e.preventDefault(); dz.classList.add('over'); }});
   dz.addEventListener('dragleave', () => dz.classList.remove('over'));
   dz.addEventListener('drop', (e) => {{ e.preventDefault(); dz.classList.remove('over'); uploadFiles(e.dataTransfer.files); }});
-  refreshBtn.addEventListener('click', refreshFiles);
+  refreshBtn.addEventListener('click', () => {{ void refreshFiles(false); }});
+  document.addEventListener('visibilitychange', () => {{
+    if (document.visibilityState === 'visible') {{
+      void refreshFiles(true);
+    }}
+  }});
 
   const qp = new URLSearchParams(window.location.search).get('pin');
   if (qp && /^\d{{6}}$/.test(qp)) {{

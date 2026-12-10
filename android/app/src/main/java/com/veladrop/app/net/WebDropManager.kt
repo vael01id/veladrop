@@ -338,18 +338,25 @@ async function auth(pin){
     tok=j.sessionToken;
     $('authBox').classList.add('hide');$('mainBox').classList.remove('hide');$('clipCard').classList.remove('hide');$('dlCard').classList.remove('hide');
     renderFiles(j.sharedFiles||[]);
+    startAutoSync();
   }catch(e){$('authStatus').className='status err';$('authStatus').textContent='Connection failed';}
 }
+let lastFilesSig=null,syncTimer=null,syncBusy=false;
+function filesSig(list){return (list||[]).map(f=>f.id+':'+(f.sizeBytes||0)).join('|');}
+function stopAutoSync(){if(syncTimer){clearInterval(syncTimer);syncTimer=null;}}
+function startAutoSync(){stopAutoSync();syncTimer=setInterval(()=>{refreshFiles(true);},2000);}
 function renderFiles(files){
+  const list=Array.isArray(files)?files:[];
+  lastFilesSig=filesSig(list);
   const el=$('fileList');el.textContent='';
   const allBtn=$('dlAllBtn');
-  if(!files.length){
+  if(!list.length){
     allBtn.classList.add('hide');
     const empty=document.createElement('div');empty.className='sub';empty.textContent='No files staged from device yet.';el.appendChild(empty);
     return;
   }
   allBtn.classList.remove('hide');
-  files.forEach(f=>{
+  list.forEach(f=>{
     const row=document.createElement('div');row.className='row';
     const meta=document.createElement('div');meta.className='meta';
     const fn=document.createElement('div');fn.className='fname';fn.textContent=f.name;
@@ -360,10 +367,19 @@ function renderFiles(files){
     row.appendChild(meta);row.appendChild(btn);el.appendChild(row);
   });
 }
-async function refreshFiles(){
-  if(!tok)return;
-  const r=await fetch('/drop/files',{headers:{'X-Vela-Drop-Session':tok,'X-Vela-Drop-Token':tok}});
-  if(r.ok){const j=await r.json();renderFiles(j.files||[]);}
+async function refreshFiles(silent){
+  if(!tok||syncBusy)return;
+  if(silent&&(document.visibilityState!=='visible'||activeDlCtrl))return;
+  syncBusy=true;
+  try{
+    const r=await fetch('/drop/files',{headers:{'X-Vela-Drop-Session':tok,'X-Vela-Drop-Token':tok}});
+    if(r.status===401||r.status===403){stopAutoSync();return;}
+    if(r.ok){
+      const j=await r.json();
+      const next=j.files||[];
+      if(!silent||filesSig(next)!==lastFilesSig)renderFiles(next);
+    }
+  }catch(_){}finally{syncBusy=false;}
 }
 async function sendClipboard(){
   if(!tok)return;
@@ -460,7 +476,8 @@ $('unlockBtn').onclick=()=>auth($('pinIn').value.trim());
 $('pinIn').onkeydown=(e)=>{if(e.key==='Enter')auth($('pinIn').value.trim());};
 $('clipBtn').onclick=sendClipboard;
 $('clipIn').onkeydown=(e)=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter')sendClipboard();};
-$('refBtn').onclick=refreshFiles;
+$('refBtn').onclick=()=>refreshFiles(false);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshFiles(true);});
 $('dlAllBtn').onclick=()=>downloadWithAbort('/drop/download-all','vela-drop.zip',0);
 $('dlCancelBtn').onclick=()=>{if(activeDlCtrl)activeDlCtrl.abort();};
 $('upCancelBtn').onclick=()=>{uploadCancelled=true;if(activeXhr)activeXhr.abort();};

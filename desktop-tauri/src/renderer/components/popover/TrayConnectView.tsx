@@ -172,6 +172,23 @@ export function TrayConnectView({
 
               {state.webDrop.sharedFiles.length > 0 && (
                 <div className="tray-webdrop-files">
+                  <div className="tray-webdrop-files-head">
+                    <span>
+                      Ready in browser · {state.webDrop.sharedFiles.length}{' '}
+                      {state.webDrop.sharedFiles.length === 1 ? 'file' : 'files'}
+                    </span>
+                    <button
+                      type="button"
+                      className="tray-webdrop-clear-btn"
+                      onClick={() => {
+                        state.webDrop?.sharedFiles.forEach((f) => {
+                          void window.vela.removeWebDropFile(f.id);
+                        });
+                      }}
+                    >
+                      Clear all
+                    </button>
+                  </div>
                   {state.webDrop.sharedFiles.map((f) => (
                     <div key={f.id} className="tray-webdrop-file-row">
                       <span className="tray-webdrop-file-name" title={f.name}>

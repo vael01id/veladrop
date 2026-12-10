@@ -1269,6 +1269,31 @@
   gap: 4px;
 }
 
+.tray-webdrop-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0 4px;
+  font-size: 11px;
+  color: var(--tray-text-sec);
+}
+
+.tray-webdrop-clear-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--tray-text-sec);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.tray-webdrop-clear-btn:hover {
+  color: var(--tray-text);
+}
+
 .tray-webdrop-file-row {
   display: flex;
   align-items: center;
