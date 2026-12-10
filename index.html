@@ -2,23 +2,102 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0b0d12" />
+    <title>Vela | Local File Sharing &amp; Clipboard Sync</title>
     <meta
       name="description"
-      content="Send files, folders, and clipboard items directly between Windows, Linux, and Android over your local network."
+      content="Send files, folders, and clipboard items directly between Windows, Linux, and Android over your local network or Tailscale. Free, open-source, zero cloud."
     />
+    <meta
+      name="keywords"
+      content="Vela, local file sharing, AirDrop for Windows, AirDrop for Android, clipboard sync, LocalSend alternative, P2P file transfer, Tailscale file transfer, open source"
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://usevela.pages.dev/" />
+
+    <!-- Favicons & PWA Icons -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Vela" />
+    <meta property="og:url" content="https://usevela.pages.dev/" />
+    <meta property="og:title" content="Vela | Local File Sharing &amp; Clipboard Sync" />
+    <meta
+      property="og:description"
+      content="Send files, folders, and clipboard items directly between Windows, Linux, and Android over LAN or Tailscale. Zero cloud, open-source."
+    />
+    <meta property="og:image" content="https://usevela.pages.dev/og-preview.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Vela local file sharing and clipboard sync for Windows, Linux, and Android" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Vela | Local File Sharing &amp; Clipboard Sync" />
+    <meta
+      name="twitter:description"
+      content="Direct local file sharing and clipboard sync for Windows, Linux, and Android. Free, open-source, zero cloud."
+    />
+    <meta name="twitter:image" content="https://usevela.pages.dev/og-preview.png" />
+
+    <!-- Structured Data (SoftwareApplication) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Vela",
+        "url": "https://usevela.pages.dev/",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Windows, Linux, Android",
+        "description": "Free open-source local-first peer-to-peer file sharing, folder transfer, and clipboard sync bridge for Windows, Linux, and Android over LAN and Tailscale.",
+        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "downloadUrl": "https://github.com/vael01id/veladrop/releases/latest",
+        "sameAs": [
+          "https://github.com/vael01id/veladrop"
+        ],
+        "author": [
+          {
+            "@type": "Person",
+            "name": "vael01id",
+            "url": "https://github.com/vael01id"
+          },
+          {
+            "@type": "Person",
+            "name": "Rasyid2567",
+            "url": "https://github.com/Rasyid2567"
+          }
+        ]
+      }
+    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
-    <title>Vela</title>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main style="max-width:720px;margin:48px auto;padding:0 20px;font-family:sans-serif;color:#f5f7fa;background:#0b0d12;">
+        <h1>Vela: Local File Sharing &amp; Clipboard Sync</h1>
+        <p>Send files, folders, and clipboard items directly between Windows, Linux, and Android over your local network or Tailscale. Zero cloud, free, and open-source (GPL-3.0).</p>
+        <p><a href="https://github.com/vael01id/veladrop/releases/latest" style="color:#c5cdd9;">Download latest release on GitHub</a></p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
