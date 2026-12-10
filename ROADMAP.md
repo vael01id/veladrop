@@ -74,12 +74,12 @@
 
 ---
 
-## Milestone 7: Lightweight In-App Update Checker & 1-Click Updater (Planned)
-- [ ] **Zero-Telemetry Update Checker (Windows, Linux, Android)**:
+## Milestone 7: Lightweight In-App Update Checker & 1-Click Updater (Completed)
+- [x] **Zero-Telemetry Update Checker (Windows, Linux, Android)**:
   - Cek versi terbaru secara ringan ke `https://usevela.pages.dev/api/latest-release` (otomatis 1x/24 jam + tombol manual *Check for Updates* di Settings, dilengkapi toggle OFF untuk mode 100% offline).
   - Banner monochrome tipis di atas PC Tray Popover dan Android Home jika versi lebih baru tersedia (tidak mengganggu saat idle).
-- [ ] **1-Click Install Flow per Platform**:
-  - **Windows**: dukung *Update & Restart* 1 klik (`tauri-plugin-updater` dengan signing key CI, atau download + jalankan `Vela-Setup-*.exe` langsung).
+- [x] **1-Click Install Flow per Platform**:
+  - **Windows**: dukung *Update & Restart* 1 klik (download `Vela-Setup-*.exe` dengan verifikasi `SHA256SUMS.txt` lalu jalankan installer dan keluar bersih).
   - **Android**: download signed APK terbaru langsung di app dengan verifikasi SHA-256 lalu buka installer sistem Android (`REQUEST_INSTALL_PACKAGES` opsional / JIT).
   - **Linux**: arahkan ke package manager (`apt`/`dnf`/AUR) atau download `.AppImage` terbaru.
 
@@ -92,12 +92,12 @@
 
 ---
 
-## Milestone 9: Web Drop & QR v2.2 Upgrades (Planned)
-- [ ] **Browser Clipboard & Text Beam di `/drop`**: kotak kirim teks dan tautan langsung dari browser iPhone/Mac ke clipboard PC dan Android tanpa perlu menginstal aplikasi.
-- [ ] **Toggle QR `LAN | Tailscale`**: pilih cepat alamat QR lokal atau Tailscale langsung di bawah QR untuk perangkat tamu beda Wi-Fi.
-- [ ] **Download All (`.zip`) & Cancel Progress**: unduh banyak file sekaligus dalam satu klik di halaman `/drop` beserta tombol batalkan real-time.
-- [ ] **Branded Rounded QR**: render QR offline dengan modul membulat (Error Correction `Q`/`H`) dan ikon Obsidian Pearl V-Wing mini di tengah.
-- [ ] **Zero-Router Wi-Fi Auto-Join QR**: integrasi QR `WIFI:T:WPA;...` saat memakai hotspot lokal (terhubung dengan Milestone 5).
+## Milestone 9: Web Drop & QR v2.2 Upgrades (Completed)
+- [x] **Browser Clipboard & Text Beam di `/drop`**: kotak kirim teks dan tautan langsung dari browser iPhone/Mac ke clipboard PC dan Android tanpa perlu menginstal aplikasi (`POST /drop/clipboard`, PIN-session auth, rate limit, batas 64 KB).
+- [x] **Toggle QR `LAN | Tailscale`**: pilih cepat alamat QR lokal atau Tailscale langsung di bawah QR untuk perangkat tamu beda Wi-Fi.
+- [x] **Download All (`.zip`) & Cancel Progress**: unduh banyak file sekaligus secara streaming zero-temp-file (`GET /drop/download-all`) dalam satu klik di halaman `/drop` beserta tombol batalkan real-time (`AbortController` & `XMLHttpRequest.abort()`).
+- [x] **Branded Rounded QR**: render QR offline dengan modul membulat (Error Correction `Q`/`H`) dan ikon Obsidian Pearl V-Wing mini di tengah.
+- [x] **Zero-Router Wi-Fi Auto-Join QR**: helper payload QR offline `WIFI:T:WPA;...` (escaping karakter khusus, `WPA`/`WEP`/`nopass`, hidden) siap pakai lintas Rust, TypeScript, dan Android untuk integrasi hotspot lokal Milestone 5.
 
 ---
 
