@@ -101,13 +101,13 @@
 
 ---
 
-## Milestone 9.5: Celestial Tactile SFX & Audio Polish (Planned)
-- [ ] **Procedural Organic/Glass SFX Pack (100% Original GPL-3.0, `< 35 KB`)**:
-  - Dibangkitkan via script DSP prosedural original (bebas resiko lisensi/DMCA sample pack komersial, zero noise, durasi presisi `150-260 ms`, format OGG/Opus 48kHz): `portal_open` (airy glass shimmer), `portal_swallow` (soft magnetic whoosh + resonansi), `incoming_arrive` (2-note pearl chime halus), dan `cancel_dismiss` (soft muted tap).
-  - Clipboard sync secara default senyap (dengan opsi toggle terpisah agar tidak berisik saat copy cepat berulang).
-- [ ] **Kontrol Volume, Toggle OFF & Zero-Idle Hygiene (PC & Android)**:
-  - Toggle **`Portal Sounds` (ON/OFF)** + **Volume Slider (`0-100%`, default halus `40%`)** + bunyi preview langsung saat slider digeser di Settings PC & Android.
-  - Otomatis patuh mode **Silent / Vibrate / DND** Android (`RINGER_MODE_NORMAL`) dan mixer audio OS di PC; tetap **`0 MB` RAM saat idle** (Web Audio API hanya saat Overlay aktif di PC, dan lazy `SoundPool` dengan auto-release di Android).
+## Milestone 9.5: Celestial Tactile SFX & Audio Polish (Completed)
+- [x] **Procedural Organic/Glass SFX Pack (100% Original GPL-3.0, `~55 KB` total 5 cue)**:
+  - Dibangkitkan secara deterministik via `scripts/generate_celestial_sfx.py` (pure Python 3 stdlib, bebas resiko lisensi/DMCA sample pack komersial, zero clipping, format 32 kHz mono 16-bit PCM WAV byte-identik di PC & Android): `portal_open` (`180 ms`, airy glass shimmer), `portal_swallow` (`260 ms`, soft magnetic whoosh + resonansi), `incoming_arrive` (`220 ms`, 2-note pearl chime halus), `cancel_dismiss` (`150 ms`, soft muted tap), dan `clipboard_tick` (`68 ms`, opt-in micro-tick).
+  - Clipboard sync secara default senyap (`clipboardSoundEnabled = false`, dengan opsi toggle terpisah agar tidak berisik saat copy cepat berulang).
+- [x] **Kontrol Volume, Toggle OFF & Zero-Idle Hygiene (PC & Android)**:
+  - Toggle **`Portal Sounds` (ON/OFF)** + **Volume Slider (`0-100%`, default halus `40%`, kurva gain perseptual `p^1.6`)** + bunyi preview langsung saat slider digeser di Settings PC & Android.
+  - Otomatis patuh mode **Silent / Vibrate / DND** Android (`RINGER_MODE_NORMAL`, `zen_mode == 0`) dan mixer audio OS di PC; tetap **`0 MB` RAM saat idle** (lazy Web Audio API dengan idle auto-close `12s` hanya saat Overlay/Settings aktif di PC, dan lazy `SoundPool` dengan auto-release `15s` di Android).
 
 ---
 
