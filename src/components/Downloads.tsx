@@ -39,6 +39,54 @@ const PLATFORM_TABS: PlatformTab[] = [
   { id: 'mobile', label: 'Android', icon: Smartphone },
 ]
 
+type LinuxInstallMode = 'repo' | 'direct'
+type LinuxDistroId = 'debian' | 'fedora' | 'arch'
+
+const LINUX_MODE_OPTIONS: { id: LinuxInstallMode; label: string }[] = [
+  { id: 'repo', label: 'Package Manager' },
+  { id: 'direct', label: 'Direct Files' },
+]
+
+const LINUX_REPO_OPTIONS: {
+  id: LinuxDistroId
+  label: string
+  mobileLabel: string
+  subtitle: string
+  command: string
+  scriptUrl: string
+}[] = [
+  {
+    id: 'debian',
+    label: 'Debian / Ubuntu',
+    mobileLabel: 'Debian',
+    subtitle:
+      'GPG-verified APT repository with automatic updates via apt upgrade.',
+    command:
+      'curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/apt.sh | bash',
+    scriptUrl: `${GITHUB_REPO_URL}/blob/main/packaging/linux/apt.sh`,
+  },
+  {
+    id: 'fedora',
+    label: 'Fedora / RHEL',
+    mobileLabel: 'Fedora',
+    subtitle:
+      'GPG-verified DNF repository with automatic updates via dnf upgrade.',
+    command:
+      'curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/rpm.sh | bash',
+    scriptUrl: `${GITHUB_REPO_URL}/blob/main/packaging/linux/rpm.sh`,
+  },
+  {
+    id: 'arch',
+    label: 'Arch Linux',
+    mobileLabel: 'Arch',
+    subtitle:
+      'GPG-verified Pacman repository with automatic updates via pacman -Syu.',
+    command:
+      'curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/arch.sh | bash',
+    scriptUrl: `${GITHUB_REPO_URL}/blob/main/packaging/linux/arch.sh`,
+  },
+]
+
 const LINUX_ARCH_OPTIONS: { id: LinuxArch; label: string }[] = [
   { id: 'x64', label: 'x64' },
   { id: 'arm64', label: 'ARM64' },
@@ -56,10 +104,15 @@ export function Downloads({
 }: DownloadsProps) {
   const [selectedPlatform, setSelectedPlatform] =
     useState<PlatformId>(initialPlatform)
+  const [linuxMode, setLinuxMode] = useState<LinuxInstallMode>('repo')
+  const [selectedLinuxDistro, setSelectedLinuxDistro] =
+    useState<LinuxDistroId>('debian')
   const [selectedLinuxArch, setSelectedLinuxArch] = useState<LinuxArch>(() =>
     detectVisitorLinuxArch(),
   )
-  const [copiedCli, setCopiedCli] = useState(false)
+  const [copiedTarget, setCopiedTarget] = useState<'repo' | 'appimage' | null>(
+    null,
+  )
   const copyTimerRef = useRef<number | null>(null)
   const horizonUid = useId().replace(/:/g, '')
 
@@ -122,14 +175,26 @@ export function Downloads({
       : fallbackAppImageName
   const linuxQuickRunCmd = `chmod +x ${activeAppImageName} && ./${activeAppImageName}`
 
-  const handleCopyCli = () => {
-    navigator.clipboard?.writeText(linuxQuickRunCmd).catch(() => {})
-    setCopiedCli(true)
+  const activeLinuxRepo =
+    LINUX_REPO_OPTIONS.find((item) => item.id === selectedLinuxDistro) ??
+    LINUX_REPO_OPTIONS[0]
+
+  const clearCopied = () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
+    setCopiedTarget(null)
+  }
+
+  const handleCopyCommand = (target: 'repo' | 'appimage', command: string) => {
+    navigator.clipboard?.writeText(command).catch(() => {})
+    setCopiedTarget(target)
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current)
     }
     copyTimerRef.current = window.setTimeout(() => {
-      setCopiedCli(false)
+      setCopiedTarget(null)
       copyTimerRef.current = null
     }, 1800)
   }
@@ -238,7 +303,7 @@ export function Downloads({
           </a>
         </div>
 
-        {/* Platform tabs + Linux architecture toggle */}
+        {/* Platform tabs + Linux install mode sub-tabs */}
         <div className="mt-7 flex flex-col gap-2.5 sm:mt-8 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
           <div
             role="tablist"
@@ -254,7 +319,10 @@ export function Downloads({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  onClick={() => setSelectedPlatform(platform.id)}
+                  onClick={() => {
+                    clearCopied()
+                    setSelectedPlatform(platform.id)
+                  }}
                   className="relative inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors sm:px-4 sm:text-[13px]"
                 >
                   {isActive && (
@@ -284,49 +352,48 @@ export function Downloads({
           </div>
 
           {activeTab.id === 'linux' && (
-            <div className="flex items-center justify-between gap-3 sm:justify-end">
-              <span className="text-[12px] text-[#6d778a] sm:hidden">
-                Architecture
-              </span>
-              <div
-                role="group"
-                aria-label="Linux architecture"
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e]/90 p-1 backdrop-blur-md"
-              >
-                {LINUX_ARCH_OPTIONS.map((archOption) => {
-                  const isActive = selectedLinuxArch === archOption.id
-                  return (
-                    <button
-                      key={archOption.id}
-                      type="button"
-                      aria-pressed={isActive}
-                      onClick={() => setSelectedLinuxArch(archOption.id)}
-                      className="relative cursor-pointer rounded-lg px-3 py-1.5 font-mono text-[12px] font-medium whitespace-nowrap transition-colors"
+            <div
+              role="tablist"
+              aria-label="Linux install method"
+              className="grid w-full grid-cols-2 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e]/90 p-1 backdrop-blur-md sm:inline-flex sm:w-auto"
+            >
+              {LINUX_MODE_OPTIONS.map((modeOption) => {
+                const isActive = linuxMode === modeOption.id
+                return (
+                  <button
+                    key={modeOption.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      clearCopied()
+                      setLinuxMode(modeOption.id)
+                    }}
+                    className="relative cursor-pointer rounded-lg px-3 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors sm:px-3.5"
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="downloads-linux-mode-slider"
+                        transition={{
+                          type: 'spring',
+                          stiffness: 450,
+                          damping: 34,
+                        }}
+                        className="absolute inset-0 rounded-lg border border-white/[0.1] bg-[#1e2330]"
+                      />
+                    )}
+                    <span
+                      className={`relative z-10 ${
+                        isActive
+                          ? 'text-[#f5f7fa]'
+                          : 'text-[#8b95a5] hover:text-[#d6dde8]'
+                      }`}
                     >
-                      {isActive && (
-                        <motion.span
-                          layoutId="downloads-arch-slider"
-                          transition={{
-                            type: 'spring',
-                            stiffness: 450,
-                            damping: 34,
-                          }}
-                          className="absolute inset-0 rounded-lg border border-white/[0.1] bg-[#1e2330]"
-                        />
-                      )}
-                      <span
-                        className={`relative z-10 ${
-                          isActive
-                            ? 'text-[#f5f7fa]'
-                            : 'text-[#8b95a5] hover:text-[#d6dde8]'
-                        }`}
-                      >
-                        {archOption.label}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
+                      {modeOption.label}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           )}
         </div>
@@ -337,7 +404,9 @@ export function Downloads({
             <motion.div
               key={
                 activeTab.id === 'linux'
-                  ? `linux-${selectedLinuxArch}`
+                  ? linuxMode === 'repo'
+                    ? 'linux-repo'
+                    : `linux-direct-${selectedLinuxArch}`
                   : activeTab.id
               }
               role="tabpanel"
@@ -346,12 +415,197 @@ export function Downloads({
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.16, ease: 'easeOut' }}
             >
-              {!primaryOption ? (
+              {activeTab.id === 'linux' && linuxMode === 'repo' ? (
+                <div className="space-y-3">
+                  {/* Zone 1: Package Manager Install Card */}
+                  <div className="rounded-2xl border border-white/[0.10] bg-[#14171e]/92 p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_20px_52px_-20px_rgba(0,0,0,0.8)] backdrop-blur-md sm:p-6">
+                    <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                      <div className="min-w-0">
+                        <h3 className="text-[16.5px] font-semibold tracking-[-0.02em] text-[#f5f7fa] sm:text-[17px]">
+                          Install via Package Manager
+                        </h3>
+                        <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#8b95a5] sm:text-[14px]">
+                          {activeLinuxRepo.subtitle}
+                        </p>
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="Linux distribution"
+                        className="grid w-full shrink-0 grid-cols-3 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0b0d12]/75 p-1 sm:inline-flex sm:w-auto"
+                      >
+                        {LINUX_REPO_OPTIONS.map((distro) => {
+                          const isActive = selectedLinuxDistro === distro.id
+                          return (
+                            <button
+                              key={distro.id}
+                              type="button"
+                              aria-pressed={isActive}
+                              onClick={() => {
+                                clearCopied()
+                                setSelectedLinuxDistro(distro.id)
+                              }}
+                              className="relative cursor-pointer rounded-lg px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors sm:px-3"
+                            >
+                              {isActive && (
+                                <motion.span
+                                  layoutId="downloads-linux-distro-slider"
+                                  transition={{
+                                    type: 'spring',
+                                    stiffness: 450,
+                                    damping: 34,
+                                  }}
+                                  className="absolute inset-0 rounded-lg border border-white/[0.1] bg-[#1e2330]"
+                                />
+                              )}
+                              <span
+                                className={`relative z-10 ${
+                                  isActive
+                                    ? 'text-[#f5f7fa]'
+                                    : 'text-[#8b95a5] hover:text-[#d6dde8]'
+                                }`}
+                              >
+                                <span className="sm:hidden">
+                                  {distro.mobileLabel}
+                                </span>
+                                <span className="hidden sm:inline">
+                                  {distro.label}
+                                </span>
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
+                      <div className="min-w-0 flex-1 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#0b0d12]/85 px-3.5 py-2.5">
+                        <div className="flex items-center gap-2 font-mono text-[12px] whitespace-nowrap sm:text-[12.5px]">
+                          <span
+                            aria-hidden="true"
+                            className="select-none text-[#5a6475]"
+                          >
+                            $
+                          </span>
+                          <code className="select-all text-[#e6ecf5]">
+                            {activeLinuxRepo.command}
+                          </code>
+                        </div>
+                      </div>
+
+                      <motion.button
+                        type="button"
+                        onClick={() =>
+                          handleCopyCommand('repo', activeLinuxRepo.command)
+                        }
+                        whileHover={{ scale: 1.01 }}
+                        whileTap={{ scale: 0.99 }}
+                        className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#f5f7fa] px-5 py-2.5 text-[13.5px] font-semibold text-[#0b0d12] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_8px_24px_rgba(0,0,0,0.45)] transition-colors hover:bg-white sm:w-auto"
+                      >
+                        {copiedTarget === 'repo' ? (
+                          <>
+                            <Check className="h-4 w-4 shrink-0" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-4 w-4 shrink-0" />
+                            Copy command
+                          </>
+                        )}
+                      </motion.button>
+                    </div>
+
+                    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[12px] text-[#6d778a]">
+                      <span>
+                        Auto-detects x64 &amp; ARM64 · Verified with GPG signing
+                        key
+                      </span>
+                      <a
+                        href={activeLinuxRepo.scriptUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[#8b95a5] transition-colors hover:text-[#f5f7fa]"
+                      >
+                        Inspect script
+                        <ArrowUpRight className="h-3.5 w-3.5 text-[#6d778a]" />
+                      </a>
+                    </div>
+                  </div>
+
+                  {/* Zone 2: Compact switch to Direct Files */}
+                  <div className="flex flex-col items-start justify-between gap-2 rounded-xl border border-[#232836] bg-[#1a1e28]/90 px-4 py-3 text-[12.5px] text-[#8b95a5] backdrop-blur-md sm:flex-row sm:items-center sm:text-[13px]">
+                    <span>
+                      Using another distribution or prefer a standalone package?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearCopied()
+                        setLinuxMode('direct')
+                      }}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-[#d6dde8] transition-colors hover:text-[#f5f7fa]"
+                    >
+                      Browse AppImage &amp; direct files
+                    </button>
+                  </div>
+                </div>
+              ) : !primaryOption ? (
                 <div className="rounded-2xl border border-white/[0.09] bg-[#14171e]/92 p-6 text-center text-[13.5px] text-[#8b95a5] backdrop-blur-md">
                   No {activeTab.label} downloads available for this release.
                 </div>
               ) : (
                 <div className="space-y-3">
+                  {activeTab.id === 'linux' && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[12.5px] text-[#8b95a5]">
+                        Architecture
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Linux architecture"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/[0.08] bg-[#14171e]/90 p-1 backdrop-blur-md"
+                      >
+                        {LINUX_ARCH_OPTIONS.map((archOption) => {
+                          const isActive = selectedLinuxArch === archOption.id
+                          return (
+                            <button
+                              key={archOption.id}
+                              type="button"
+                              aria-pressed={isActive}
+                              onClick={() => {
+                                clearCopied()
+                                setSelectedLinuxArch(archOption.id)
+                              }}
+                              className="relative cursor-pointer rounded-lg px-3 py-1.5 font-mono text-[12px] font-medium whitespace-nowrap transition-colors"
+                            >
+                              {isActive && (
+                                <motion.span
+                                  layoutId="downloads-arch-slider"
+                                  transition={{
+                                    type: 'spring',
+                                    stiffness: 450,
+                                    damping: 34,
+                                  }}
+                                  className="absolute inset-0 rounded-lg border border-white/[0.1] bg-[#1e2330]"
+                                />
+                              )}
+                              <span
+                                className={`relative z-10 ${
+                                  isActive
+                                    ? 'text-[#f5f7fa]'
+                                    : 'text-[#8b95a5] hover:text-[#d6dde8]'
+                                }`}
+                              >
+                                {archOption.label}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Zone 1: Primary Recommended Card */}
                   <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-white/[0.10] bg-[#14171e]/92 p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_20px_52px_-20px_rgba(0,0,0,0.8)] backdrop-blur-md sm:flex-row sm:items-center sm:gap-6 sm:p-6">
                     <div className="w-full min-w-0 sm:flex-1">
@@ -497,14 +751,16 @@ export function Downloads({
                           </div>
                           <button
                             type="button"
-                            onClick={handleCopyCli}
+                            onClick={() =>
+                              handleCopyCommand('appimage', linuxQuickRunCmd)
+                            }
                             className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors ${
-                              copiedCli
+                              copiedTarget === 'appimage'
                                 ? 'border-white/[0.14] bg-[#232936] text-[#f5f7fa]'
                                 : 'border-white/[0.09] bg-[#1a1e28] text-[#d6dde8] hover:border-white/[0.16] hover:bg-[#1e2330] hover:text-[#f5f7fa]'
                             }`}
                           >
-                            {copiedCli ? (
+                            {copiedTarget === 'appimage' ? (
                               <>
                                 <Check className="h-3.5 w-3.5 shrink-0 text-[#f5f7fa]" />
                                 <span>Copied</span>
