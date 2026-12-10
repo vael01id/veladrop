@@ -1,10 +1,13 @@
 package com.veladrop.app.net
 
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 
 enum class QrEccLevel(val formatBits: Int) {
     L(0b01),
     M(0b00),
+    Q(0b11),
+    H(0b10),
 }
 
 data class QrMatrix(
@@ -31,36 +34,73 @@ data class QrMatrix(
 }
 
 /**
- * Pure-Kotlin ISO/IEC 18004 QR Code encoder (Byte mode, ECC Level L/M, Versions 1–6).
+ * Pure-Kotlin ISO/IEC 18004 QR Code encoder (Byte mode, ECC Levels L/M/Q/H, Versions 1..10).
  * 100% offline with zero external dependencies (no ZXing, no CDN).
  */
 object OfflineQrEncoder {
     private data class VersionSpec(
         val version: Int,
-        val totalDataCodewords: Int,
-        val numBlocks: Int,
+        val b1: Int,
+        val k1: Int,
+        val b2: Int,
+        val k2: Int,
         val ecPerBlock: Int,
     ) {
-        val dataPerBlock: Int get() = totalDataCodewords / numBlocks
-        val byteCapacity: Int get() = totalDataCodewords - 2
+        val totalDataCodewords: Int get() = b1 * k1 + b2 * k2
+        val charCountBits: Int get() = if (version >= 10) 16 else 8
+        val byteCapacity: Int get() = totalDataCodewords - (if (version >= 10) 3 else 2)
     }
 
-    private val LEVEL_M_SPECS = listOf(
-        VersionSpec(1, 16, 1, 10),
-        VersionSpec(2, 28, 1, 16),
-        VersionSpec(3, 44, 1, 26),
-        VersionSpec(4, 64, 2, 18),
-        VersionSpec(5, 86, 2, 24),
-        VersionSpec(6, 108, 4, 16),
+    private val LEVEL_L_SPECS = listOf(
+        VersionSpec(1, 1, 19, 0, 0, 7),
+        VersionSpec(2, 1, 34, 0, 0, 10),
+        VersionSpec(3, 1, 55, 0, 0, 15),
+        VersionSpec(4, 1, 80, 0, 0, 20),
+        VersionSpec(5, 1, 108, 0, 0, 26),
+        VersionSpec(6, 2, 68, 0, 0, 18),
+        VersionSpec(7, 2, 78, 0, 0, 20),
+        VersionSpec(8, 2, 97, 0, 0, 24),
+        VersionSpec(9, 2, 116, 0, 0, 30),
+        VersionSpec(10, 2, 68, 2, 69, 18),
     )
 
-    private val LEVEL_L_SPECS = listOf(
-        VersionSpec(1, 19, 1, 7),
-        VersionSpec(2, 34, 1, 10),
-        VersionSpec(3, 55, 1, 15),
-        VersionSpec(4, 80, 1, 20),
-        VersionSpec(5, 108, 1, 26),
-        VersionSpec(6, 136, 2, 18),
+    private val LEVEL_M_SPECS = listOf(
+        VersionSpec(1, 1, 16, 0, 0, 10),
+        VersionSpec(2, 1, 28, 0, 0, 16),
+        VersionSpec(3, 1, 44, 0, 0, 26),
+        VersionSpec(4, 2, 32, 0, 0, 18),
+        VersionSpec(5, 2, 43, 0, 0, 24),
+        VersionSpec(6, 4, 27, 0, 0, 16),
+        VersionSpec(7, 4, 31, 0, 0, 18),
+        VersionSpec(8, 2, 38, 2, 39, 22),
+        VersionSpec(9, 3, 36, 2, 37, 22),
+        VersionSpec(10, 4, 43, 1, 44, 26),
+    )
+
+    private val LEVEL_Q_SPECS = listOf(
+        VersionSpec(1, 1, 13, 0, 0, 13),
+        VersionSpec(2, 1, 22, 0, 0, 22),
+        VersionSpec(3, 2, 17, 0, 0, 18),
+        VersionSpec(4, 2, 24, 0, 0, 26),
+        VersionSpec(5, 2, 15, 2, 16, 18),
+        VersionSpec(6, 4, 19, 0, 0, 24),
+        VersionSpec(7, 2, 14, 4, 15, 18),
+        VersionSpec(8, 4, 18, 2, 19, 22),
+        VersionSpec(9, 4, 16, 4, 17, 20),
+        VersionSpec(10, 6, 19, 2, 20, 24),
+    )
+
+    private val LEVEL_H_SPECS = listOf(
+        VersionSpec(1, 1, 9, 0, 0, 17),
+        VersionSpec(2, 1, 16, 0, 0, 28),
+        VersionSpec(3, 2, 13, 0, 0, 22),
+        VersionSpec(4, 4, 9, 0, 0, 16),
+        VersionSpec(5, 2, 11, 2, 12, 22),
+        VersionSpec(6, 4, 15, 0, 0, 28),
+        VersionSpec(7, 4, 13, 1, 14, 26),
+        VersionSpec(8, 4, 14, 2, 15, 26),
+        VersionSpec(9, 4, 12, 4, 13, 24),
+        VersionSpec(10, 6, 15, 2, 16, 28),
     )
 
     private val ALIGNMENT_COORDS = arrayOf(
@@ -71,6 +111,10 @@ object OfflineQrEncoder {
         intArrayOf(6, 26),
         intArrayOf(6, 30),
         intArrayOf(6, 34),
+        intArrayOf(6, 22, 38),
+        intArrayOf(6, 24, 42),
+        intArrayOf(6, 26, 46),
+        intArrayOf(6, 28, 50),
     )
 
     private val gfExp = IntArray(512)
@@ -89,17 +133,74 @@ object OfflineQrEncoder {
         }
     }
 
-    fun encode(text: String, eccLevel: QrEccLevel = QrEccLevel.M): QrMatrix {
+    /**
+     * Format a standard Wi-Fi QR payload (`WIFI:T:WPA;S:...;P:...;;`) escaping `\`, `;`, `,`, `:`, `"`.
+     */
+    fun formatWifiQrPayload(
+        ssid: String,
+        password: String? = null,
+        security: String = "WPA",
+        hidden: Boolean = false,
+    ): String {
+        val rawSec = security.trim()
+        val effectiveSec = if (
+            rawSec.equals("nopass", ignoreCase = true) ||
+            rawSec.equals("none", ignoreCase = true) ||
+            rawSec.equals("open", ignoreCase = true) ||
+            password.isNullOrEmpty()
+        ) {
+            "nopass"
+        } else {
+            when (rawSec.uppercase(Locale.US)) {
+                "WEP" -> "WEP"
+                "SAE" -> "SAE"
+                else -> "WPA"
+            }
+        }
+        return buildString {
+            append("WIFI:T:")
+            append(effectiveSec)
+            append(";S:")
+            append(escapeWifiField(ssid))
+            append(';')
+            if (effectiveSec != "nopass" && !password.isNullOrEmpty()) {
+                append("P:")
+                append(escapeWifiField(password))
+                append(';')
+            }
+            if (hidden) {
+                append("H:true;")
+            }
+            append(';')
+        }
+    }
+
+    private fun escapeWifiField(value: String): String {
+        val sb = StringBuilder(value.length + 4)
+        for (ch in value) {
+            when (ch) {
+                '\\', ';', ',', ':', '"' -> {
+                    sb.append('\\')
+                    sb.append(ch)
+                }
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    fun encode(text: String, eccLevel: QrEccLevel = QrEccLevel.Q): QrMatrix {
         val data = text.toByteArray(Charsets.UTF_8)
-        val specs = if (eccLevel == QrEccLevel.M) LEVEL_M_SPECS else LEVEL_L_SPECS
+        val specs = specsFor(eccLevel)
         val spec = specs.firstOrNull { data.size <= it.byteCapacity }
-            ?: if (eccLevel == QrEccLevel.M) {
-                return encode(text, QrEccLevel.L)
-            } else {
-                throw IllegalArgumentException("Payload too long for QR v1-6 (${data.size} bytes)")
+            ?: when (eccLevel) {
+                QrEccLevel.H -> return encode(text, QrEccLevel.Q)
+                QrEccLevel.Q -> return encode(text, QrEccLevel.M)
+                QrEccLevel.M -> return encode(text, QrEccLevel.L)
+                QrEccLevel.L -> throw IllegalArgumentException("Payload too long for QR v1-10 (${data.size} bytes)")
             }
 
-        val dataCodewords = buildDataCodewords(data, spec.totalDataCodewords)
+        val dataCodewords = buildDataCodewords(data, spec)
         val interleaved = buildInterleavedCodewords(dataCodewords, spec)
         val size = 17 + 4 * spec.version
 
@@ -108,35 +209,50 @@ object OfflineQrEncoder {
         placeFunctionPatterns(spec.version, size, baseModules, isFunction)
         placeDataBits(size, interleaved, baseModules, isFunction)
 
-        var bestMask = 0
         var bestPenalty = Int.MAX_VALUE
         var bestModules = baseModules
         for (mask in 0..7) {
             val candidate = baseModules.copyOf()
             applyMask(size, mask, candidate, isFunction)
             placeFormatInfo(size, eccLevel, mask, candidate)
+            if (spec.version >= 7) {
+                placeVersionInfo(size, spec.version, candidate)
+            }
             val penalty = computePenalty(size, candidate)
             if (penalty < bestPenalty) {
                 bestPenalty = penalty
-                bestMask = mask
                 bestModules = candidate
             }
         }
-        // Keep bestMask referenced cleanly
-        if (bestMask < 0) bestModules = baseModules
         return QrMatrix(version = spec.version, size = size, modules = bestModules)
     }
 
-    private fun buildDataCodewords(payload: ByteArray, totalDataCw: Int): ByteArray {
+    internal fun computeVersionInfoBits(version: Int): Int {
+        var rem = version
+        repeat(12) {
+            rem = (rem shl 1) xor (((rem ushr 11) and 1) * 0x1F25)
+        }
+        return (version shl 12) or rem
+    }
+
+    private fun specsFor(eccLevel: QrEccLevel): List<VersionSpec> = when (eccLevel) {
+        QrEccLevel.L -> LEVEL_L_SPECS
+        QrEccLevel.M -> LEVEL_M_SPECS
+        QrEccLevel.Q -> LEVEL_Q_SPECS
+        QrEccLevel.H -> LEVEL_H_SPECS
+    }
+
+    private fun buildDataCodewords(payload: ByteArray, spec: VersionSpec): ByteArray {
+        val totalDataCw = spec.totalDataCodewords
         val bits = ArrayList<Boolean>(totalDataCw * 8)
         fun appendBits(value: Int, count: Int) {
             for (i in count - 1 downTo 0) {
                 bits += ((value ushr i) and 1) != 0
             }
         }
-        // Byte mode indicator (0100) + 8-bit char count (versions 1..9)
+        // Byte mode indicator (0100) + 8-bit (v1..9) or 16-bit (v10+) byte count
         appendBits(0b0100, 4)
-        appendBits(payload.size, 8)
+        appendBits(payload.size, spec.charCountBits)
         for (b in payload) {
             appendBits(b.toInt() and 0xFF, 8)
         }
@@ -164,20 +280,34 @@ object OfflineQrEncoder {
     }
 
     private fun buildInterleavedCodewords(dataCw: ByteArray, spec: VersionSpec): ByteArray {
-        val dataBlocks = Array(spec.numBlocks) { b ->
-            val start = b * spec.dataPerBlock
-            dataCw.copyOfRange(start, start + spec.dataPerBlock)
+        val totalBlocks = spec.b1 + spec.b2
+        val dataBlocks = ArrayList<ByteArray>(totalBlocks)
+        var offset = 0
+        repeat(spec.b1) {
+            dataBlocks += dataCw.copyOfRange(offset, offset + spec.k1)
+            offset += spec.k1
         }
+        repeat(spec.b2) {
+            dataBlocks += dataCw.copyOfRange(offset, offset + spec.k2)
+            offset += spec.k2
+        }
+
         val gen = rsGeneratorPoly(spec.ecPerBlock)
-        val ecBlocks = Array(spec.numBlocks) { b ->
+        val ecBlocks = Array(totalBlocks) { b ->
             rsRemainder(dataBlocks[b], gen, spec.ecPerBlock)
         }
-        val out = ByteArrayOutputStream(spec.totalDataCodewords + spec.numBlocks * spec.ecPerBlock)
-        for (i in 0 until spec.dataPerBlock) {
-            for (b in 0 until spec.numBlocks) out.write(dataBlocks[b][i].toInt() and 0xFF)
+        val out = ByteArrayOutputStream(spec.totalDataCodewords + totalBlocks * spec.ecPerBlock)
+        val maxDataLen = maxOf(spec.k1, spec.k2)
+        for (i in 0 until maxDataLen) {
+            for (b in 0 until totalBlocks) {
+                val blk = dataBlocks[b]
+                if (i < blk.size) out.write(blk[i].toInt() and 0xFF)
+            }
         }
         for (i in 0 until spec.ecPerBlock) {
-            for (b in 0 until spec.numBlocks) out.write(ecBlocks[b][i].toInt() and 0xFF)
+            for (b in 0 until totalBlocks) {
+                out.write(ecBlocks[b][i].toInt() and 0xFF)
+            }
         }
         return out.toByteArray()
     }
@@ -251,7 +381,7 @@ object OfflineQrEncoder {
             setFn(i, 6, dark)
         }
 
-        // Alignment patterns (v2..v6)
+        // Alignment patterns (v2..v10)
         val coords = ALIGNMENT_COORDS[version]
         for (rCenter in coords) {
             for (cCenter in coords) {
@@ -276,8 +406,30 @@ object OfflineQrEncoder {
             setFn(8, size - 1 - i, false)
             setFn(size - 1 - i, 8, false)
         }
+
+        // Reserve version info areas (v7..v10)
+        if (version >= 7) {
+            for (i in 0 until 18) {
+                val a = i / 3
+                val b = size - 11 + (i % 3)
+                setFn(b, a, false)
+                setFn(a, b, false)
+            }
+        }
+
         // Dark module
         setFn(4 * version + 9, 8, true)
+    }
+
+    private fun placeVersionInfo(size: Int, version: Int, modules: BooleanArray) {
+        val bits = computeVersionInfoBits(version)
+        for (i in 0 until 18) {
+            val dark = ((bits ushr i) and 1) != 0
+            val a = i / 3
+            val b = size - 11 + (i % 3)
+            modules[b * size + a] = dark
+            modules[a * size + b] = dark
+        }
     }
 
     private fun placeDataBits(

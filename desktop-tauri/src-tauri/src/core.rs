@@ -358,7 +358,7 @@ impl VelaCore {
             let Some(wd) = wd_holder_cb.read().unwrap().clone() else {
                 return;
             };
-            let (live_lan, _) = detect_local_ips();
+            let (live_lan, live_ts) = detect_local_ips();
             let host = if !live_lan.is_empty() {
                 live_lan
             } else if !cfg_for_wd.lan_ip.is_empty() {
@@ -366,7 +366,23 @@ impl VelaCore {
             } else {
                 "127.0.0.1".to_string()
             };
-            let snap_wd = wd.get_snapshot(&host, cfg_for_wd.http_port);
+            let state_ts = state_for_wd
+                .read()
+                .unwrap()
+                .self_device
+                .tailscale_ip
+                .clone();
+            let ts_ip = if !live_ts.is_empty() {
+                Some(live_ts)
+            } else if !state_ts.trim().is_empty() {
+                Some(state_ts)
+            } else if !cfg_for_wd.tailscale_ip.trim().is_empty() {
+                Some(cfg_for_wd.tailscale_ip.clone())
+            } else {
+                None
+            };
+            let snap_wd =
+                wd.get_snapshot_with_tailscale(&host, ts_ip.as_deref(), cfg_for_wd.http_port);
             let full_snap = {
                 let mut g = state_for_wd.write().unwrap();
                 g.web_drop_snapshot = snap_wd;
@@ -3668,7 +3684,7 @@ impl VelaCore {
     }
 
     pub fn web_drop_snapshot(&self) -> WebDropSessionSnapshot {
-        let (live_lan, _) = detect_local_ips();
+        let (live_lan, live_ts) = detect_local_ips();
         let host = if !live_lan.is_empty() {
             live_lan
         } else if !self.config.lan_ip.is_empty() {
@@ -3676,7 +3692,18 @@ impl VelaCore {
         } else {
             "127.0.0.1".to_string()
         };
-        self.web_drop.get_snapshot(&host, self.config.http_port)
+        let state_ts = self.state.read().unwrap().self_device.tailscale_ip.clone();
+        let ts_ip = if !live_ts.is_empty() {
+            Some(live_ts)
+        } else if !state_ts.trim().is_empty() {
+            Some(state_ts)
+        } else if !self.config.tailscale_ip.trim().is_empty() {
+            Some(self.config.tailscale_ip.clone())
+        } else {
+            None
+        };
+        self.web_drop
+            .get_snapshot_with_tailscale(&host, ts_ip.as_deref(), self.config.http_port)
     }
 
     pub fn start_web_drop(&self) -> WebDropSessionSnapshot {
@@ -4538,113 +4565,30 @@ impl VelaCore {
                 hash,
                 via,
             } => {
-                let h = hash.unwrap_or_else(|| sha256_hex(text.as_bytes()));
-                let is_link = extract_single_handoff_url(&text).is_some();
-                {
-                    let mut g = self.state.write().unwrap();
-                    g.last_incoming_clip_hash = h.clone();
-                    g.last_observed_clip_hash = h;
-                    g.last_incoming_clip_at = now_ms();
-                }
-                let _ = win32_native::write_clipboard_text(&text);
-
-                let sender_name = self
-                    .state
-                    .read()
-                    .unwrap()
-                    .paired_map
-                    .get(&from_id)
-                    .map(|p| p.name.clone())
-                    .unwrap_or(from_name);
-                let preview: String = text.trim().chars().take(120).collect();
-
-                if passive && !is_link {
-                    let nid = uuid::Uuid::new_v4().to_string();
-                    self.state.write().unwrap().passive_notice = Some(PassiveNotice {
-                        id: nid.clone(),
-                        text: format!("Clipboard synced from {sender_name}"),
-                    });
-                    self.sync_overlay_window();
-                    self.broadcast_state();
-                    let st = self.state.clone();
-                    #[cfg(feature = "tauri-ui")]
-                    let app_slot = self.app_handle.clone();
-                    #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
-                    let app_slot = self.ui_bridge.clone();
-                    let idle_gen = self.idle_trim_gen.clone();
-                    let idle_armed = self.idle_teardown_armed.clone();
-                    spawn_bg(async move {
-                        tokio::time::sleep(Duration::from_millis(2200)).await;
-                        let hide = {
-                            let mut g = st.write().unwrap();
-                            if g.passive_notice.as_ref().map(|n| n.id == nid).unwrap_or(false) {
-                                g.passive_notice = None;
-                            }
-                            !g.has_visible_overlay_content()
-                        };
-                        let snap = st.read().unwrap().build_snapshot();
-                        emit_state_slot(&app_slot, &snap);
-                        if hide {
-                            hide_overlay_slot(&app_slot);
-                            schedule_idle_teardown(idle_gen, idle_armed, st, app_slot);
-                        }
-                    });
-                } else {
-                    {
-                        let mut g = self.state.write().unwrap();
-                        g.overlay_mode = OverlayMode::Capsule;
-                        g.incoming_closing = false;
-                        g.active_incoming = Some(IncomingCapsuleState {
-                            transfer_id: transfer_id.clone(),
-                            from_id: from_id.clone(),
-                            from_name: sender_name.clone(),
-                            kind: TransferKind::Clipboard,
-                            filename: if is_link {
-                                "Link".to_string()
-                            } else {
-                                "Clipboard".to_string()
-                            },
-                            mime: "text/plain".to_string(),
-                            size_bytes: text.len() as u64,
-                            received_bytes: text.len() as u64,
-                            pct: 100,
-                            via,
-                            thumb_base64: None,
-                            saved_path: None,
-                            saved_folder: None,
-                            text_preview: Some(preview.clone()),
-                            full_text: Some(text.clone()),
-                            status: "complete".to_string(),
-                            error: None,
-                            started_at: now_ms(),
-                            completed_at: Some(now_ms()),
-                        });
-                        g.push_history(TransferHistoryItem {
-                            id: transfer_id,
-                            direction: "in".to_string(),
-                            peer_id: from_id,
-                            peer_name: sender_name,
-                            kind: TransferKind::Clipboard,
-                            filename: if is_link {
-                                "Link".to_string()
-                            } else {
-                                "Clipboard".to_string()
-                            },
-                            size_bytes: text.len() as u64,
-                            via,
-                            saved_path: None,
-                            saved_folder: None,
-                            text_preview: Some(preview),
-                            thumb_base64: None,
-                            ok: true,
-                            error: None,
-                            timestamp: now_ms(),
-                        });
-                    }
-                    self.sync_overlay_window();
-                    self.schedule_incoming_auto_dismiss();
-                    self.broadcast_state();
-                }
+                self.handle_incoming_clipboard(
+                    transfer_id,
+                    from_id,
+                    from_name,
+                    text,
+                    passive,
+                    hash,
+                    via,
+                );
+            }
+            ReceiverEvent::WebDropClipboard {
+                transfer_id,
+                text,
+                via,
+            } => {
+                self.handle_incoming_clipboard(
+                    transfer_id,
+                    "web-drop".to_string(),
+                    "Web Drop".to_string(),
+                    text,
+                    false,
+                    None,
+                    via,
+                );
             }
             ReceiverEvent::ClipboardImage {
                 hash,
@@ -4668,6 +4612,126 @@ impl VelaCore {
                 self.sync_overlay_window();
                 self.broadcast_state();
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_incoming_clipboard(
+        &self,
+        transfer_id: String,
+        from_id: String,
+        from_name: String,
+        text: String,
+        passive: bool,
+        hash: Option<String>,
+        via: TransferVia,
+    ) {
+        let h = hash.unwrap_or_else(|| sha256_hex(text.as_bytes()));
+        let is_link = extract_single_handoff_url(&text).is_some();
+        {
+            let mut g = self.state.write().unwrap();
+            g.last_incoming_clip_hash = h.clone();
+            g.last_observed_clip_hash = h;
+            g.last_incoming_clip_at = now_ms();
+        }
+        let _ = win32_native::write_clipboard_text(&text);
+
+        let sender_name = self
+            .state
+            .read()
+            .unwrap()
+            .paired_map
+            .get(&from_id)
+            .map(|p| p.name.clone())
+            .unwrap_or(from_name);
+        let preview: String = text.trim().chars().take(120).collect();
+
+        if passive && !is_link {
+            let nid = uuid::Uuid::new_v4().to_string();
+            self.state.write().unwrap().passive_notice = Some(PassiveNotice {
+                id: nid.clone(),
+                text: format!("Clipboard synced from {sender_name}"),
+            });
+            self.sync_overlay_window();
+            self.broadcast_state();
+            let st = self.state.clone();
+            #[cfg(feature = "tauri-ui")]
+            let app_slot = self.app_handle.clone();
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            let app_slot = self.ui_bridge.clone();
+            let idle_gen = self.idle_trim_gen.clone();
+            let idle_armed = self.idle_teardown_armed.clone();
+            spawn_bg(async move {
+                tokio::time::sleep(Duration::from_millis(2200)).await;
+                let hide = {
+                    let mut g = st.write().unwrap();
+                    if g.passive_notice.as_ref().map(|n| n.id == nid).unwrap_or(false) {
+                        g.passive_notice = None;
+                    }
+                    !g.has_visible_overlay_content()
+                };
+                let snap = st.read().unwrap().build_snapshot();
+                emit_state_slot(&app_slot, &snap);
+                if hide {
+                    hide_overlay_slot(&app_slot);
+                    schedule_idle_teardown(idle_gen, idle_armed, st, app_slot);
+                }
+            });
+        } else {
+            {
+                let mut g = self.state.write().unwrap();
+                g.overlay_mode = OverlayMode::Capsule;
+                g.incoming_closing = false;
+                g.active_incoming = Some(IncomingCapsuleState {
+                    transfer_id: transfer_id.clone(),
+                    from_id: from_id.clone(),
+                    from_name: sender_name.clone(),
+                    kind: TransferKind::Clipboard,
+                    filename: if is_link {
+                        "Link".to_string()
+                    } else {
+                        "Clipboard".to_string()
+                    },
+                    mime: "text/plain".to_string(),
+                    size_bytes: text.len() as u64,
+                    received_bytes: text.len() as u64,
+                    pct: 100,
+                    via,
+                    thumb_base64: None,
+                    saved_path: None,
+                    saved_folder: None,
+                    text_preview: Some(preview.clone()),
+                    full_text: Some(text.clone()),
+                    status: "complete".to_string(),
+                    error: None,
+                    started_at: now_ms(),
+                    completed_at: Some(now_ms()),
+                });
+                g.push_history(TransferHistoryItem {
+                    id: transfer_id,
+                    direction: "in".to_string(),
+                    peer_id: from_id,
+                    peer_name: sender_name,
+                    kind: TransferKind::Clipboard,
+                    filename: if is_link {
+                        "Link".to_string()
+                    } else {
+                        "Clipboard".to_string()
+                    },
+                    size_bytes: text.len() as u64,
+                    via,
+                    saved_path: None,
+                    saved_folder: None,
+                    text_preview: Some(preview),
+                    thumb_base64: None,
+                    ok: true,
+                    error: None,
+                    timestamp: now_ms(),
+                });
+            }
+            self.sync_overlay_window();
+            self.schedule_incoming_auto_dismiss();
+            self.broadcast_state();
         }
     }
 }

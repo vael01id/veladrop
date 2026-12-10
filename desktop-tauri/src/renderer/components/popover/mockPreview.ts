@@ -185,6 +185,7 @@ export function buildMockPreviewState(
     webDrop: {
       active: webDropActive,
       url: 'http://192.168.1.42:3102/drop?pin=482910',
+      tailscaleUrl: 'http://100.64.0.12:3102/drop',
       pin: '482910',
       qrSvg: buildMockPreviewQrSvg(),
       expiresAt: now + 14 * 60 * 1000 + 38 * 1000,

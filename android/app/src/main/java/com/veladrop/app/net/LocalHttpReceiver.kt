@@ -109,6 +109,9 @@ class LocalHttpReceiver(
                     output = output,
                 )
             },
+            onWebDropClipboard = { transferId, text ->
+                onClipboardText(transferId, "web-drop", "Web Drop", text, false, null)
+            },
         )
     }
     @Volatile
@@ -389,9 +392,17 @@ class LocalHttpReceiver(
                     webDropHandler.handleWebDropFiles(headers, query, output)
                     return
                 }
+                method == "GET" && path == ProtocolConstants.PATH_DROP_DOWNLOAD_ALL -> {
+                    webDropHandler.handleWebDropDownloadAll(headers, query, output)
+                    return
+                }
                 method == "GET" && path.startsWith("${ProtocolConstants.PATH_DROP_DOWNLOAD}/") -> {
                     val fileId = path.removePrefix("${ProtocolConstants.PATH_DROP_DOWNLOAD}/").substringBefore('/')
                     webDropHandler.handleWebDropDownload(fileId, headers, query, output)
+                    return
+                }
+                method == "POST" && path == ProtocolConstants.PATH_DROP_CLIPBOARD -> {
+                    webDropHandler.handleWebDropClipboard(remoteIp, headers, query, input, output)
                     return
                 }
                 method == "POST" && path == ProtocolConstants.PATH_DROP_UPLOAD -> {

@@ -5,10 +5,15 @@ import type {
   PendingPairRequest,
   TransferKind,
   TransferVia,
-  WebDropSessionSnapshot,
+  WebDropSessionSnapshot as BaseWebDropSessionSnapshot,
 } from '../../../shared/protocol';
 
 export * from '../../../shared/protocol';
+
+export interface WebDropSessionSnapshot extends BaseWebDropSessionSnapshot {
+  tailscaleUrl?: string;
+  tailscaleQrSvg?: string;
+}
 
 export type PeerRoute = 'lan' | 'tailscale' | 'vault' | 'offline';
 

@@ -26,6 +26,7 @@ object ProtocolConstants {
     const val HEADER_CHUNK_SHA256 = "X-Vela-Chunk-Sha256"
     const val HEADER_RECEIVED_BYTES = "X-Vela-Received-Bytes"
     const val HEADER_DROP_TOKEN = "X-Vela-Drop-Token"
+    const val HEADER_DROP_SESSION = "X-Vela-Drop-Session"
 
     const val HTTPS_PORT_OFFSET = 10
     const val CHUNK_THRESHOLD_BYTES = 25L * 1024L * 1024L
@@ -39,7 +40,9 @@ object ProtocolConstants {
     const val PATH_DROP_AUTH = "/drop/auth"
     const val PATH_DROP_FILES = "/drop/files"
     const val PATH_DROP_DOWNLOAD = "/drop/download"
+    const val PATH_DROP_DOWNLOAD_ALL = "/drop/download-all"
     const val PATH_DROP_UPLOAD = "/drop/upload"
+    const val PATH_DROP_CLIPBOARD = "/drop/clipboard"
     const val PATH_GUEST_REQUEST = "/guest/request"
     const val PATH_PEER_UPLOAD = "/beam/upload"
     const val PATH_UPLOAD_STATUS = "/beam/upload-status"
@@ -64,6 +67,7 @@ object ProtocolConstants {
     const val BLE_DEFAULT_TX_POWER: Byte = (-59).toByte()
     const val NFC_HCE_AID = "F056454C4144524F50"
     const val MAX_CLIPBOARD_IMAGE_BYTES = 12 * 1024 * 1024
+    const val MAX_WEB_DROP_CLIPBOARD_BYTES = 64 * 1024
 
     const val VIA_DIRECT_LAN = "direct_lan"
     const val VIA_DIRECT_TAILSCALE = "direct_tailscale"

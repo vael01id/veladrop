@@ -1144,26 +1144,50 @@
 .tray-webdrop-body {
   padding: 12px 13px;
   display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.tray-qr-col {
+  width: 108px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 13px;
+  gap: 7px;
 }
 
 .tray-qr-frame {
-  width: 96px;
-  height: 96px;
-  padding: 5px;
-  border-radius: 10px;
+  width: 108px;
+  height: 108px;
+  padding: 4px;
+  border-radius: 11px;
   background: #f5f7fa;
+  border: 1px solid var(--tray-divider);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
 }
 
 .tray-qr-frame svg {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.tray-qr-route-toggle {
+  width: 100%;
+}
+
+.tray-qr-route-toggle .tray-seg-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px;
+  font-size: 10.5px;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .tray-webdrop-meta {

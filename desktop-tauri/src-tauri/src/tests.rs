@@ -1442,3 +1442,379 @@ async fn updater_core_preferences_and_offline_throttle() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn web_drop_branded_rounded_qr_tailscale_snapshot_and_wifi_payload() {
+    use crate::webdrop::{format_wifi_qr_payload, render_qr_svg};
+
+    let svg = render_qr_svg("http://192.168.1.20:3102/drop?pin=123456").unwrap();
+    assert!(svg.starts_with("<svg "));
+    assert!(svg.contains("rx=\"0.28\""), "QR modules must be rounded");
+    assert!(svg.contains("rx=\"1.75\""), "QR finder patterns must be rounded");
+    assert!(
+        svg.contains("M 86.4 31.0") && svg.contains("M 13.6 31.0"),
+        "QR must include centered V-Wing emblem"
+    );
+    assert!(
+        !svg.replace("http://www.w3.org/2000/svg", "")
+            .contains("http://")
+            && !svg.contains("https://")
+    );
+
+    let mgr = WebDropManager::new(|| {});
+    mgr.start(WEB_DROP_DURATION_MS);
+    let snap_lan_only = mgr.get_snapshot_with_tailscale("192.168.1.20", None, 3102);
+    assert!(snap_lan_only.tailscale_url.is_none());
+    assert!(snap_lan_only.tailscale_qr_svg.is_none());
+
+    let snap_ts = mgr.get_snapshot_with_tailscale("192.168.1.20", Some("100.64.0.12"), 3102);
+    let ts_url = snap_ts.tailscale_url.as_deref().unwrap();
+    assert!(ts_url.starts_with("http://100.64.0.12:3102/drop?pin="));
+    let ts_qr = snap_ts.tailscale_qr_svg.as_deref().unwrap();
+    assert!(ts_qr.contains("rx=\"0.28\"") && ts_qr.contains("M 86.4 31.0"));
+
+    // Wi-Fi QR escaping edge cases
+    assert_eq!(
+        format_wifi_qr_payload("HomeNet", Some("pass123"), "WPA", false),
+        "WIFI:T:WPA;S:HomeNet;P:pass123;;"
+    );
+    assert_eq!(
+        format_wifi_qr_payload("Cafe:Free", None, "nopass", false),
+        "WIFI:T:nopass;S:Cafe\\:Free;;"
+    );
+    assert_eq!(
+        format_wifi_qr_payload("A\\B;C,D:E\"F", Some("p\\;,: \"q"), "WPA", true),
+        "WIFI:T:WPA;S:A\\\\B\\;C\\,D\\:E\\\"F;P:p\\\\\\;\\,\\: \\\"q;H:true;;"
+    );
+    assert_eq!(
+        format_wifi_qr_payload("Legacy", Some("abcde"), "WEP", true),
+        "WIFI:T:WEP;S:Legacy;P:abcde;H:true;;"
+    );
+
+    // Upgraded offline HTML includes clipboard beam, zip download, cancel controls, and zero external URLs
+    let html = render_web_drop_html("StudioPC", true);
+    assert!(!html.contains("http://") && !html.contains("https://"));
+    assert!(!html.contains('\u{2014}'));
+    assert!(html.contains("/drop/clipboard") && html.contains("clipInput"));
+    assert!(html.contains("/drop/download-all") && html.contains("dlAllBtn"));
+    assert!(html.contains("AbortController") && html.contains("upCancelBtn") && html.contains("dlCancelBtn"));
+}
+
+#[tokio::test]
+async fn web_drop_clipboard_endpoint_auth_validation_and_rate_limit() {
+    use crate::webdrop::WEB_DROP_CLIPBOARD_RATE_LIMIT_PER_MIN;
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("webdrop-clip");
+    let cfg = make_test_config(&dir);
+    let id = ensure_tls_identity(&cfg.tls_cert_path, &cfg.tls_key_path, &cfg.device_id);
+    let web_drop = Arc::new(WebDropManager::new(|| {}));
+    web_drop.start(WEB_DROP_DURATION_MS);
+    let snap = web_drop.get_snapshot("127.0.0.1", 3102);
+    let session = web_drop.verify_pin(&snap.pin, "127.0.0.1").unwrap();
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<ReceiverEvent>();
+    let recv = ReceiverShared::new(
+        cfg.clone(),
+        Arc::new(RwLock::new(cfg.drop_dir.clone())),
+        id,
+        web_drop.clone(),
+        tx,
+        |_| None,
+        |_| None,
+        || false,
+        || (false, 0),
+    );
+    let (http_port, _https_port) = start_dual_servers(recv).await.unwrap();
+
+    // 1. Missing/invalid session -> 401
+    let r_unauth = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::WEB_DROP_CLIPBOARD,
+        &[("content-type".to_string(), "application/json".to_string())],
+        Bytes::from_static(br#"{"text":"hi"}"#),
+        None,
+        5000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_unauth.status, 401);
+
+    // 2. Valid session via X-Vela-Drop-Session -> 200 + event
+    let r_ok = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::WEB_DROP_CLIPBOARD,
+        &[
+            ("content-type".to_string(), "application/json".to_string()),
+            (headers::DROP_SESSION.to_string(), session.clone()),
+        ],
+        Bytes::from_static(br#"{"text":"hello from browser"}"#),
+        None,
+        5000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_ok.status, 200);
+    let body_json: serde_json::Value = r_ok.json().unwrap();
+    assert_eq!(body_json["ok"], serde_json::Value::Bool(true));
+    assert_eq!(body_json["length"], serde_json::json!(18));
+
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match ev {
+        ReceiverEvent::WebDropClipboard { text, .. } => assert_eq!(text, "hello from browser"),
+        other => panic!("expected WebDropClipboard event, got {other:?}"),
+    }
+
+    // 3. Empty/whitespace text -> 400
+    let r_empty = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        &format!("{}?token={session}", paths::WEB_DROP_CLIPBOARD),
+        &[("content-type".to_string(), "application/json".to_string())],
+        Bytes::from_static(br#"{"text":"   "}"#),
+        None,
+        5000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_empty.status, 400);
+
+    // 4. Oversized (> 64 KB) -> 413
+    let huge = serde_json::json!({ "text": "x".repeat(MAX_WEB_DROP_CLIPBOARD_BYTES + 1) }).to_string();
+    let r_big = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::WEB_DROP_CLIPBOARD,
+        &[
+            ("content-type".to_string(), "application/json".to_string()),
+            (headers::DROP_SESSION.to_string(), session.clone()),
+        ],
+        Bytes::from(huge),
+        None,
+        5000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_big.status, 413);
+
+    // 5. Rate-limit exceeded -> 429 (3 requests already consumed above on 127.0.0.1)
+    let remaining = WEB_DROP_CLIPBOARD_RATE_LIMIT_PER_MIN.saturating_sub(3);
+    for i in 0..remaining {
+        let payload = format!(r#"{{"text":"msg-{i}"}}"#);
+        let r = send_http_request(
+            "127.0.0.1",
+            http_port,
+            Method::POST,
+            paths::WEB_DROP_CLIPBOARD,
+            &[
+                ("content-type".to_string(), "application/json".to_string()),
+                (headers::DROP_SESSION.to_string(), session.clone()),
+            ],
+            Bytes::from(payload),
+            None,
+            5000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.status, 200);
+    }
+    let r_429 = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::WEB_DROP_CLIPBOARD,
+        &[
+            ("content-type".to_string(), "application/json".to_string()),
+            (headers::DROP_SESSION.to_string(), session),
+        ],
+        Bytes::from_static(br#"{"text":"rate-limited"}"#),
+        None,
+        5000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_429.status, 429);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn web_drop_streaming_zip_download_all_and_dedupe_structure() {
+    use crate::webdrop::crc32_bytes;
+
+    // Standard IEEE 802.3 CRC-32 check vector
+    assert_eq!(crc32_bytes(b"123456789"), 0xCBF4_3926);
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("webdrop-zip");
+    let cfg = make_test_config(&dir);
+    let id = ensure_tls_identity(&cfg.tls_cert_path, &cfg.tls_key_path, &cfg.device_id);
+    let web_drop = Arc::new(WebDropManager::new(|| {}));
+    web_drop.start(WEB_DROP_DURATION_MS);
+    let snap = web_drop.get_snapshot("127.0.0.1", 3102);
+    let session = web_drop.verify_pin(&snap.pin, "127.0.0.1").unwrap();
+
+    let (tx, _rx) = mpsc::unbounded_channel::<ReceiverEvent>();
+    let recv = ReceiverShared::new(
+        cfg.clone(),
+        Arc::new(RwLock::new(cfg.drop_dir.clone())),
+        id,
+        web_drop.clone(),
+        tx,
+        |_| None,
+        |_| None,
+        || false,
+        || (false, 0),
+    );
+    let (http_port, _https_port) = start_dual_servers(recv).await.unwrap();
+
+    // No shared files -> 404
+    let r_404 = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::GET,
+        &format!("{}?token={session}", paths::WEB_DROP_DOWNLOAD_ALL),
+        &[],
+        Bytes::new(),
+        None,
+        5000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_404.status, 404);
+
+    // Prepare 3 shared files including two colliding `notes.txt` names in separate subdirs
+    // plus a >70 KB binary file spanning multiple 64 KB stream chunks
+    let sub_a = dir.join("a");
+    let sub_b = dir.join("b");
+    fs::create_dir_all(&sub_a).unwrap();
+    fs::create_dir_all(&sub_b).unwrap();
+    let f1 = sub_a.join("notes.txt");
+    let f2 = sub_b.join("notes.txt");
+    let f3 = dir.join("blob.bin");
+    let data1 = b"first notes payload".to_vec();
+    let data2 = b"second colliding notes payload".to_vec();
+    let data3: Vec<u8> = (0..75_000usize).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+    fs::write(&f1, &data1).unwrap();
+    fs::write(&f2, &data2).unwrap();
+    fs::write(&f3, &data3).unwrap();
+
+    web_drop.add_shared_files(&[
+        f1.to_string_lossy().into_owned(),
+        f2.to_string_lossy().into_owned(),
+        f3.to_string_lossy().into_owned(),
+    ]);
+
+    // Unauthenticated -> 401
+    let r_401 = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::GET,
+        paths::WEB_DROP_DOWNLOAD_ALL,
+        &[],
+        Bytes::new(),
+        None,
+        5000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_401.status, 401);
+
+    // Authenticated via X-Vela-Drop-Session -> 200 streaming ZIP
+    let r_zip = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::GET,
+        paths::WEB_DROP_DOWNLOAD_ALL,
+        &[(headers::DROP_SESSION.to_string(), session)],
+        Bytes::new(),
+        None,
+        10_000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_zip.status, 200);
+    assert_eq!(r_zip.header("content-type"), Some("application/zip"));
+    assert!(r_zip
+        .header("content-disposition")
+        .unwrap_or("")
+        .contains("vela-drop.zip"));
+
+    // Parse & verify every ZIP structure: EOCD, Central Directory, Local Headers, Data Descriptors, CRC-32, exact bytes
+    let buf = &r_zip.body;
+    assert!(buf.len() >= 22);
+    let u16_le = |off: usize| u16::from_le_bytes([buf[off], buf[off + 1]]);
+    let u32_le = |off: usize| u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+
+    let eocd_off = buf.len() - 22;
+    assert_eq!(u32_le(eocd_off), 0x0605_4b50, "EOCD signature must match");
+    let total_entries = u16_le(eocd_off + 10) as usize;
+    assert_eq!(total_entries, 3);
+    let cd_size = u32_le(eocd_off + 12) as usize;
+    let cd_offset = u32_le(eocd_off + 16) as usize;
+    assert_eq!(cd_offset + cd_size, eocd_off);
+
+    let mut extracted: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    let mut cd_pos = cd_offset;
+    for _ in 0..total_entries {
+        assert_eq!(u32_le(cd_pos), 0x0201_4b50, "CD header signature must match");
+        assert_eq!(u16_le(cd_pos + 8), 0x0808, "UTF-8 + Data Descriptor flags must match");
+        assert_eq!(u16_le(cd_pos + 10), 0, "STORE method 0 must match");
+        let cd_crc = u32_le(cd_pos + 16);
+        let cd_comp = u32_le(cd_pos + 20) as usize;
+        let cd_uncomp = u32_le(cd_pos + 24) as usize;
+        assert_eq!(cd_comp, cd_uncomp);
+        let name_len = u16_le(cd_pos + 28) as usize;
+        let extra_len = u16_le(cd_pos + 30) as usize;
+        let comment_len = u16_le(cd_pos + 32) as usize;
+        let lfh_off = u32_le(cd_pos + 42) as usize;
+        let name = String::from_utf8(buf[cd_pos + 46..cd_pos + 46 + name_len].to_vec()).unwrap();
+        cd_pos += 46 + name_len + extra_len + comment_len;
+
+        // Verify matching Local File Header + payload + Data Descriptor
+        assert_eq!(u32_le(lfh_off), 0x0403_4b50, "LFH signature must match");
+        assert_eq!(u16_le(lfh_off + 6), 0x0808);
+        assert_eq!(u16_le(lfh_off + 8), 0);
+        let lfh_name_len = u16_le(lfh_off + 26) as usize;
+        let lfh_extra_len = u16_le(lfh_off + 28) as usize;
+        let lfh_name =
+            String::from_utf8(buf[lfh_off + 30..lfh_off + 30 + lfh_name_len].to_vec()).unwrap();
+        assert_eq!(lfh_name, name);
+
+        let data_start = lfh_off + 30 + lfh_name_len + lfh_extra_len;
+        let data_end = data_start + cd_uncomp;
+        let payload = buf[data_start..data_end].to_vec();
+        assert_eq!(crc32_bytes(&payload), cd_crc, "CRC-32 mismatch for {name}");
+
+        assert_eq!(u32_le(data_end), 0x0807_4b50, "Data descriptor signature must match");
+        assert_eq!(u32_le(data_end + 4), cd_crc);
+        assert_eq!(u32_le(data_end + 8) as usize, cd_comp);
+        assert_eq!(u32_le(data_end + 12) as usize, cd_uncomp);
+
+        extracted.insert(name, payload);
+    }
+    assert_eq!(cd_pos, eocd_off);
+
+    assert_eq!(extracted.len(), 3);
+    assert!(extracted.contains_key("blob.bin"));
+    assert_eq!(extracted["blob.bin"], data3);
+    assert!(extracted.contains_key("notes.txt"));
+    assert!(extracted.contains_key("notes (2).txt"));
+    let notes_payloads: std::collections::HashSet<Vec<u8>> =
+        [extracted["notes.txt"].clone(), extracted["notes (2).txt"].clone()]
+            .into_iter()
+            .collect();
+    assert!(notes_payloads.contains(&data1));
+    assert!(notes_payloads.contains(&data2));
+
+    let _ = fs::remove_dir_all(&dir);
+}

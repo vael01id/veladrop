@@ -4,7 +4,10 @@ use crate::config::{
 use crate::mime::{classify_file_category, create_thumbnail_base64, guess_mime, is_image_mime};
 use crate::protocol::*;
 use crate::tls::{build_server_tls_config, safe_compare_str, sha256_hex, TlsIdentity};
-use crate::webdrop::{render_web_drop_html, PinVerifyError, WebDropManager};
+use crate::webdrop::{
+    estimate_zip_total_bytes, render_web_drop_html, stream_zip_entries, PinVerifyError,
+    WebDropManager, ZipSourceFile,
+};
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -109,6 +112,11 @@ pub enum ReceiverEvent {
         text: String,
         passive: bool,
         hash: Option<String>,
+        via: TransferVia,
+    },
+    WebDropClipboard {
+        transfer_id: String,
+        text: String,
         via: TransferVia,
     },
     ClipboardImage {
@@ -626,7 +634,12 @@ pub fn build_router(state: Arc<ReceiverShared>) -> Router {
             &format!("{}/{{id}}", paths::WEB_DROP_DOWNLOAD),
             get(handle_web_drop_download),
         )
+        .route(
+            paths::WEB_DROP_DOWNLOAD_ALL,
+            get(handle_web_drop_download_all),
+        )
         .route(paths::WEB_DROP_UPLOAD, post(handle_web_drop_upload))
+        .route(paths::WEB_DROP_CLIPBOARD, post(handle_web_drop_clipboard))
         .route(paths::GUEST_REQUEST, post(handle_guest_request))
         .route(paths::AUTH_CERT, get(handle_auth_cert))
         .route(paths::PAIR_REQUEST, post(handle_pair_request))
@@ -826,6 +839,10 @@ struct TokenQuery {
 }
 
 fn extract_web_drop_token(headers: &HeaderMap, query: Option<&TokenQuery>) -> String {
+    let sess = get_header(headers, headers::DROP_SESSION);
+    if !sess.is_empty() {
+        return sess;
+    }
     let h = get_header(headers, headers::DROP_TOKEN);
     if !h.is_empty() {
         return h;
@@ -941,6 +958,147 @@ async fn handle_web_drop_upload(
         );
     }
     handle_upload_stream(st, addr, headers, body, "web-drop".to_string(), Some("Web Drop".to_string())).await
+}
+
+async fn handle_web_drop_download_all(
+    State(st): State<Arc<ReceiverShared>>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+) -> Response {
+    if !st.web_drop.is_active() {
+        return json_resp(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({ "ok": false, "error": "web_drop_inactive" }),
+        );
+    }
+    let tok = extract_web_drop_token(&headers, Some(&query));
+    if !st.web_drop.verify_token(&tok) {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Unauthorized" }),
+        );
+    }
+    let files = st.web_drop.list_shared_files_internal();
+    if files.is_empty() {
+        return json_resp(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({ "ok": false, "error": "No shared files" }),
+        );
+    }
+    let sources: Vec<ZipSourceFile> = files
+        .into_iter()
+        .map(|f| ZipSourceFile {
+            name: f.name,
+            file_path: f.file_path,
+        })
+        .collect();
+    let est_total = estimate_zip_total_bytes(&sources);
+    let stream = stream_zip_entries(sources);
+    let mut resp = Response::new(Body::from_stream(stream));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/zip"),
+    );
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"vela-drop.zip\""),
+    );
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&est_total.to_string()) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-vela-total-bytes"), v);
+    }
+    resp
+}
+
+#[derive(Debug, Deserialize)]
+struct WebDropClipboardBody {
+    text: String,
+}
+
+async fn handle_web_drop_clipboard(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(PeerAddr(addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+    body: Body,
+) -> Response {
+    if !st.web_drop.is_active() {
+        return json_resp(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({ "ok": false, "error": "web_drop_inactive" }),
+        );
+    }
+    let tok = extract_web_drop_token(&headers, Some(&query));
+    if !st.web_drop.verify_token(&tok) {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Unauthorized" }),
+        );
+    }
+    let remote_ip = clean_remote_ip(addr);
+    if !st.web_drop.check_clipboard_rate_limit(&remote_ip) {
+        return json_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            serde_json::json!({ "ok": false, "error": "too_many_requests" }),
+        );
+    }
+
+    const MAX_RAW_BODY: usize = MAX_WEB_DROP_CLIPBOARD_BYTES + 8 * 1024;
+    let mut raw = Vec::new();
+    let mut stream = body.into_data_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let Ok(chunk) = chunk_res else {
+            return json_resp(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "ok": false, "error": "invalid_body" }),
+            );
+        };
+        if raw.len().saturating_add(chunk.len()) > MAX_RAW_BODY {
+            return json_resp(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                serde_json::json!({ "ok": false, "error": "payload_too_large" }),
+            );
+        }
+        raw.extend_from_slice(&chunk);
+    }
+
+    let Ok(parsed) = serde_json::from_slice::<WebDropClipboardBody>(&raw) else {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": "invalid_json" }),
+        );
+    };
+    if parsed.text.len() > MAX_WEB_DROP_CLIPBOARD_BYTES {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "ok": false, "error": "clipboard_too_large" }),
+        );
+    }
+    if parsed.text.trim().is_empty() {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": "empty_text" }),
+        );
+    }
+
+    let len = parsed.text.len();
+    let transfer_id = uuid::Uuid::new_v4().to_string();
+    let via = detect_via_from_ip(&remote_ip);
+    let _ = st.event_tx.send(ReceiverEvent::WebDropClipboard {
+        transfer_id,
+        text: parsed.text,
+        via,
+    });
+
+    json_resp(
+        StatusCode::OK,
+        serde_json::json!({ "ok": true, "length": len }),
+    )
 }
 
 async fn handle_guest_request(

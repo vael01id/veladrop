@@ -499,8 +499,17 @@ internal fun WebDropQrDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = HmosTheme.colors
-    val lanHost = myLanIp.ifBlank { myTailscaleIp.ifBlank { "127.0.0.1" } }
-    val dropBaseUrl = "http://$lanHost:$localHttpPort/drop"
+    val hasTailscale = myTailscaleIp.isNotBlank()
+    var useTailscale by remember(myLanIp, myTailscaleIp) {
+        mutableStateOf(myLanIp.isBlank() && myTailscaleIp.isNotBlank())
+    }
+    val effectiveTailscale = hasTailscale && (useTailscale || myLanIp.isBlank())
+    val activeHost = if (effectiveTailscale) {
+        myTailscaleIp
+    } else {
+        myLanIp.ifBlank { myTailscaleIp.ifBlank { "127.0.0.1" } }
+    }
+    val dropBaseUrl = "http://$activeHost:$localHttpPort/drop"
     val dropQrUrl = if (webDropState.pin.isNotBlank()) "$dropBaseUrl?pin=${webDropState.pin}" else dropBaseUrl
     val formattedPin = if (webDropState.pin.length == 6) {
         "${webDropState.pin.substring(0, 3)} ${webDropState.pin.substring(3)}"
@@ -511,7 +520,11 @@ internal fun WebDropQrDialog(
         onDismissRequest = onDismiss,
         title = "Web Drop · Offline QR",
         subtitle = if (webDropState.active) {
-            "Scan on any phone or PC on the same Wi-Fi — no app required."
+            if (effectiveTailscale) {
+                "Scan on any Tailscale device to open Web Drop in a browser."
+            } else {
+                "Scan on any phone or PC on the same Wi-Fi, no app required."
+            }
         } else {
             "Start a temporary 15-minute browser drop page over local Wi-Fi."
         },
@@ -551,14 +564,69 @@ internal fun WebDropQrDialog(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFFF4FAFF))
+                        .background(Color(0xFFF5F7FA))
                         .padding(10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     OfflineQrCanvas(
                         content = dropQrUrl,
-                        modifier = Modifier.size(176.dp),
+                        modifier = Modifier.size(184.dp),
                     )
+                }
+
+                if (hasTailscale) {
+                    val segShape = RoundedCornerShape(12.dp)
+                    val pillShape = RoundedCornerShape(9.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(segShape)
+                            .background(palette.backgroundElevated)
+                            .border(0.75.dp, palette.hairline, segShape)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val lanSelected = !effectiveTailscale
+                        val lanEnabled = myLanIp.isNotBlank()
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(pillShape)
+                                .background(if (lanSelected) palette.pearlBg else Color.Transparent)
+                                .clickable(enabled = lanEnabled) { useTailscale = false }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "LAN",
+                                color = if (lanSelected) {
+                                    palette.pearlInk
+                                } else if (lanEnabled) {
+                                    palette.textSecondary
+                                } else {
+                                    palette.textMuted
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = if (lanSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(pillShape)
+                                .background(if (effectiveTailscale) palette.pearlBg else Color.Transparent)
+                                .clickable { useTailscale = true }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Tailscale",
+                                color = if (effectiveTailscale) palette.pearlInk else palette.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (effectiveTailscale) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
 
                 Row(

@@ -32,6 +32,48 @@ internal fun readBodyText(
     return baos.toString(Charsets.UTF_8.name())
 }
 
+internal fun readBodyBoundedOrNull(
+    headers: Map<String, String>,
+    input: BufferedInputStream,
+    maxBytes: Long,
+): String? {
+    val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+    val isChunked = headers["transfer-encoding"]?.lowercase(Locale.US)?.contains("chunked") == true
+    if (!isChunked && contentLength > maxBytes) {
+        return null
+    }
+    val baos = ByteArrayOutputStream()
+    if (isChunked) {
+        var total = 0L
+        val buf = ByteArray(8192)
+        while (true) {
+            val line = readAsciiLine(input) ?: break
+            val sizeHex = line.substringBefore(';').trim()
+            val chunkSize = sizeHex.toLongOrNull(16) ?: break
+            if (chunkSize == 0L) {
+                while (true) {
+                    val trailer = readAsciiLine(input) ?: break
+                    if (trailer.isEmpty()) break
+                }
+                break
+            }
+            if (total + chunkSize > maxBytes) return null
+            var rem = chunkSize
+            while (rem > 0L) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+                if (n <= 0) break
+                baos.write(buf, 0, n)
+                rem -= n
+                total += n
+            }
+            readAsciiLine(input)
+        }
+    } else if (contentLength > 0L) {
+        copyFixed(input, baos, contentLength) {}
+    }
+    return baos.toString(Charsets.UTF_8.name())
+}
+
 internal fun copyFixed(
     input: InputStream,
     out: OutputStream,

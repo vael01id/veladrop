@@ -15,6 +15,7 @@ pub const CHUNK_THRESHOLD_BYTES: u64 = 25 * 1024 * 1024;
 pub const CHUNK_SIZE_BYTES: usize = 4 * 1024 * 1024;
 pub const GUEST_MODE_DURATION_MS: u64 = 10 * 60 * 1000;
 pub const WEB_DROP_DURATION_MS: u64 = 15 * 60 * 1000;
+pub const MAX_WEB_DROP_CLIPBOARD_BYTES: usize = 64 * 1024;
 pub const SMALL_OUTGOING_PORTAL_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 pub const DISCOVERY_MULTICAST_ADDR: &str = "239.255.42.99";
@@ -42,13 +43,16 @@ pub mod paths {
     pub const WEB_DROP_AUTH: &str = "/drop/auth";
     pub const WEB_DROP_FILES: &str = "/drop/files";
     pub const WEB_DROP_DOWNLOAD: &str = "/drop/download";
+    pub const WEB_DROP_DOWNLOAD_ALL: &str = "/drop/download-all";
     pub const WEB_DROP_UPLOAD: &str = "/drop/upload";
+    pub const WEB_DROP_CLIPBOARD: &str = "/drop/clipboard";
     pub const GUEST_REQUEST: &str = "/guest/request";
 }
 
 pub mod headers {
     pub const TOKEN: &str = "x-vela-token";
     pub const DROP_TOKEN: &str = "x-vela-drop-token";
+    pub const DROP_SESSION: &str = "x-vela-drop-session";
     pub const TRANSFER_ID: &str = "x-vela-transfer-id";
     pub const FILENAME: &str = "x-vela-filename";
     pub const FILE_NAME: &str = "x-vela-file-name";
@@ -499,6 +503,10 @@ pub struct WebDropSessionSnapshot {
     pub url: String,
     pub pin: String,
     pub qr_svg: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailscale_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tailscale_qr_svg: Option<String>,
     pub expires_at: Option<u64>,
     pub shared_files: Vec<WebDropSharedFile>,
 }

@@ -47,10 +47,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1234,27 +1237,138 @@ internal fun OfflineQrCanvas(
     modifier: Modifier = Modifier,
 ) {
     val matrix = remember(content) {
-        runCatching { OfflineQrEncoder.encode(content, QrEccLevel.L) }.getOrNull()
+        runCatching { OfflineQrEncoder.encode(content, QrEccLevel.Q) }.getOrNull()
     }
     Canvas(modifier = modifier) {
         if (matrix == null) return@Canvas
-        val quiet = 2
+        val quiet = 3
         val totalModules = matrix.size + quiet * 2
         val cell = size.minDimension / totalModules.toFloat()
-        val offsetX = (size.width - cell * totalModules) * 0.5f
-        val offsetY = (size.height - cell * totalModules) * 0.5f
-        val ink = Color(0xFF05070D)
+        val qrOriginX = (size.width - cell * totalModules) * 0.5f
+        val qrOriginY = (size.height - cell * totalModules) * 0.5f
+        val matrixOriginX = qrOriginX + quiet * cell
+        val matrixOriginY = qrOriginY + quiet * cell
+        val matrixSpan = matrix.size * cell
+
+        val qrBg = Color(0xFFF5F7FA)
+        val ink = Color(0xFF0B0D12)
+        val badgeBorder = Color(0xFF232836)
+        val wingBack = Color(0xFFAAB4C4)
+        val wingFront = Color(0xFFF5F7FA)
+
+        drawRect(color = qrBg)
+
+        // Centered Obsidian Pearl badge kept strictly <= 18% of QR matrix width for instant scanning
+        val badgeSize = matrixSpan * 0.175f
+        val haloSize = badgeSize + cell * 0.9f
+        val centerX = matrixOriginX + matrixSpan * 0.5f
+        val centerY = matrixOriginY + matrixSpan * 0.5f
+        val haloHalf = haloSize * 0.5f
+
+        fun isFinderCell(x: Int, y: Int, n: Int): Boolean =
+            (x < 7 && y < 7) || (x >= n - 7 && y < 7) || (x < 7 && y >= n - 7)
+
+        val modSize = cell * 0.90f
+        val modInset = (cell - modSize) * 0.5f
+        val modCorner = CornerRadius(cell * 0.28f, cell * 0.28f)
+
         for (y in 0 until matrix.size) {
             for (x in 0 until matrix.size) {
-                if (matrix.isDark(x, y)) {
-                    drawRect(
-                        color = ink,
-                        topLeft = Offset(offsetX + (x + quiet) * cell, offsetY + (y + quiet) * cell),
-                        size = Size(cell + 0.5f, cell + 0.5f),
-                    )
+                if (!matrix.isDark(x, y)) continue
+                if (isFinderCell(x, y, matrix.size)) continue
+                val cx = matrixOriginX + (x + 0.5f) * cell
+                val cy = matrixOriginY + (y + 0.5f) * cell
+                if (kotlin.math.abs(cx - centerX) <= haloHalf &&
+                    kotlin.math.abs(cy - centerY) <= haloHalf
+                ) {
+                    continue
                 }
+                drawRoundRect(
+                    color = ink,
+                    topLeft = Offset(matrixOriginX + x * cell + modInset, matrixOriginY + y * cell + modInset),
+                    size = Size(modSize, modSize),
+                    cornerRadius = modCorner,
+                )
             }
         }
+
+        fun drawRoundedFinder(fx: Int, fy: Int) {
+            val left = matrixOriginX + fx * cell
+            val top = matrixOriginY + fy * cell
+            drawRoundRect(
+                color = ink,
+                topLeft = Offset(left, top),
+                size = Size(cell * 7f, cell * 7f),
+                cornerRadius = CornerRadius(cell * 1.6f, cell * 1.6f),
+            )
+            drawRoundRect(
+                color = qrBg,
+                topLeft = Offset(left + cell, top + cell),
+                size = Size(cell * 5f, cell * 5f),
+                cornerRadius = CornerRadius(cell * 1.0f, cell * 1.0f),
+            )
+            drawRoundRect(
+                color = ink,
+                topLeft = Offset(left + cell * 2f, top + cell * 2f),
+                size = Size(cell * 3f, cell * 3f),
+                cornerRadius = CornerRadius(cell * 0.8f, cell * 0.8f),
+            )
+        }
+        drawRoundedFinder(0, 0)
+        drawRoundedFinder(matrix.size - 7, 0)
+        drawRoundedFinder(0, matrix.size - 7)
+
+        // Quiet white halo + Obsidian Pearl badge + V-Wing emblem
+        drawRoundRect(
+            color = qrBg,
+            topLeft = Offset(centerX - haloHalf, centerY - haloHalf),
+            size = Size(haloSize, haloSize),
+            cornerRadius = CornerRadius(haloSize * 0.28f, haloSize * 0.28f),
+        )
+        val badgeLeft = centerX - badgeSize * 0.5f
+        val badgeTop = centerY - badgeSize * 0.5f
+        val badgeCorner = CornerRadius(badgeSize * 0.26f, badgeSize * 0.26f)
+        drawRoundRect(
+            color = ink,
+            topLeft = Offset(badgeLeft, badgeTop),
+            size = Size(badgeSize, badgeSize),
+            cornerRadius = badgeCorner,
+        )
+        drawRoundRect(
+            color = badgeBorder,
+            topLeft = Offset(badgeLeft, badgeTop),
+            size = Size(badgeSize, badgeSize),
+            cornerRadius = badgeCorner,
+            style = Stroke(width = 1.dp.toPx()),
+        )
+
+        val pad = badgeSize * 0.08f
+        val iconSpan = badgeSize - pad * 2f
+        val ix = badgeLeft + pad
+        val iy = badgeTop + pad
+        fun px(v: Float): Float = ix + (v / 100f) * iconSpan
+        fun py(v: Float): Float = iy + (v / 100f) * iconSpan
+
+        val rightWing = Path().apply {
+            moveTo(px(86.4f), py(31.0f))
+            cubicTo(px(81.4f), py(40.4f), px(75.6f), py(50.0f), px(69.2f), py(56.6f))
+            cubicTo(px(63.6f), py(61.6f), px(56.8f), py(61.2f), px(51.4f), py(54.4f))
+            cubicTo(px(56.8f), py(43.4f), px(65.4f), py(31.4f), px(79.0f), py(31.0f))
+            close()
+        }
+        drawPath(path = rightWing, color = wingBack)
+
+        val leftWing = Path().apply {
+            moveTo(px(13.6f), py(31.0f))
+            cubicTo(px(27.6f), py(30.8f), px(36.2f), py(35.0f), px(44.2f), py(48.2f))
+            cubicTo(px(49.6f), py(57.0f), px(55.2f), py(65.0f), px(65.8f), py(63.4f))
+            cubicTo(px(67.6f), py(63.1f), px(69.2f), py(62.4f), px(70.6f), py(61.4f))
+            cubicTo(px(65.0f), py(70.6f), px(58.6f), py(78.6f), px(49.8f), py(78.8f))
+            cubicTo(px(41.6f), py(79.0f), px(36.8f), py(73.4f), px(31.2f), py(63.4f))
+            cubicTo(px(25.0f), py(52.2f), px(19.2f), py(41.2f), px(13.6f), py(31.0f))
+            close()
+        }
+        drawPath(path = leftWing, color = wingFront)
     }
 }
 
