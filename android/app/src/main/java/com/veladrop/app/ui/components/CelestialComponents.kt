@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
@@ -43,6 +46,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -277,6 +281,7 @@ fun CelestialDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = HmosTheme.colors
+    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.84f).coerceAtLeast(320f).dp
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -285,8 +290,11 @@ fun CelestialDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp)
                 .widthIn(max = 400.dp)
+                .heightIn(max = maxDialogHeight)
                 .shadow(24.dp, modalShape, ambientColor = Color.Black.copy(alpha = 0.65f))
                 .clip(modalShape)
                 .background(palette.card)
@@ -311,7 +319,13 @@ fun CelestialDialog(
                     )
                 }
             }
-            content()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+            ) {
+                content()
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

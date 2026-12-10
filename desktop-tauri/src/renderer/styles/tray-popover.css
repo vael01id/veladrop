@@ -289,8 +289,12 @@
   gap: 12px;
 }
 
+.tray-body > * {
+  flex-shrink: 0;
+}
+
 .tray-settings-body {
-  padding: 12px 14px;
+  padding: 12px 14px 16px;
   gap: 0;
 }
 
@@ -971,6 +975,7 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 
 .tray-group-row {
