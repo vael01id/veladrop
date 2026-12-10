@@ -1202,6 +1202,34 @@ async fn dispatch_rpc(
             core.destroy_popover();
             Ok(serde_json::Value::Null)
         }
+        "vela_set_auto_check_updates" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_auto_check_updates(a.enabled)).unwrap())
+        }
+        "vela_check_for_updates" => {
+            #[derive(Deserialize)]
+            struct A {
+                #[serde(default)]
+                force: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.check_for_updates(a.force).await).unwrap())
+        }
+        "vela_install_update" => {
+            Ok(serde_json::to_value(core.install_update().await).unwrap())
+        }
+        "vela_dismiss_update" => {
+            #[derive(Deserialize)]
+            struct A {
+                version: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.dismiss_update(a.version)).unwrap())
+        }
         other => Err(format!("Unknown RPC command: {other}")),
     }
 }

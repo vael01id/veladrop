@@ -17,6 +17,7 @@ pub mod receiver;
 pub mod sender;
 pub mod state;
 pub mod tls;
+pub mod updater;
 pub mod webdrop;
 pub mod win32_native;
 
@@ -109,6 +110,10 @@ pub fn run() {
             vela_set_sort_by_category,
             vela_set_ble_proximity_enabled,
             vela_set_start_on_login,
+            vela_set_auto_check_updates,
+            vela_check_for_updates,
+            vela_install_update,
+            vela_dismiss_update,
             vela_get_clipboard_preview,
             vela_copy_file,
             vela_copy_item,

@@ -688,6 +688,54 @@ async fn vela_set_start_on_login(
 }
 
 #[tauri::command]
+async fn vela_set_auto_check_updates(
+    client: State<'_, Arc<UiBridgeClient>>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_auto_check_updates",
+            serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_check_for_updates(
+    client: State<'_, Arc<UiBridgeClient>>,
+    force: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_check_for_updates",
+            serde_json::json!({ "force": force.unwrap_or(false) }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_install_update(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_install_update", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_dismiss_update(
+    client: State<'_, Arc<UiBridgeClient>>,
+    version: String,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_dismiss_update",
+            serde_json::json!({ "version": version }),
+        )
+        .await
+}
+
+#[tauri::command]
 async fn vela_get_clipboard_preview(
     client: State<'_, Arc<UiBridgeClient>>,
 ) -> Result<serde_json::Value, String> {
@@ -1004,6 +1052,10 @@ fn main() {
             vela_set_sort_by_category,
             vela_set_ble_proximity_enabled,
             vela_set_start_on_login,
+            vela_set_auto_check_updates,
+            vela_check_for_updates,
+            vela_install_update,
+            vela_dismiss_update,
             vela_get_clipboard_preview,
             vela_copy_file,
             vela_copy_item,

@@ -1,7 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { DesktopStateSnapshot, InteractiveRect, NativeDragPreview, VelaApi } from './shared/ipc';
+import type {
+  DesktopStateSnapshot,
+  InteractiveRect,
+  NativeDragPreview,
+  UpdateStateSnapshot,
+  VelaApi,
+} from './shared/ipc';
 
 const NATIVE_DROP_TTL_MS = 3000;
 
@@ -316,6 +322,13 @@ const api: VelaApi = {
           incomingClosing: false,
           incomingAutoDismissMs: 5000,
           demoIngest: null,
+          appVersion: '2.1.8',
+          platform: 'windows',
+          autoCheckUpdates: true,
+          updateState: {
+            status: 'idle',
+            currentVersion: '2.1.8',
+          },
         } satisfies DesktopStateSnapshot;
       }
     }
@@ -438,6 +451,32 @@ const api: VelaApi = {
 
   setStartOnLogin: (enabled: boolean) =>
     invoke('vela_set_start_on_login', { enabled }),
+
+  setAutoCheckUpdates: (enabled: boolean) => {
+    if (!isTauriRuntime()) return Promise.resolve(enabled);
+    return invoke('vela_set_auto_check_updates', { enabled });
+  },
+
+  checkForUpdates: (force?: boolean) => {
+    if (!isTauriRuntime()) {
+      return Promise.resolve<UpdateStateSnapshot>({
+        status: 'up_to_date',
+        currentVersion: '2.1.8',
+        lastCheckedAt: Date.now(),
+      });
+    }
+    return invoke<UpdateStateSnapshot>('vela_check_for_updates', { force: Boolean(force) });
+  },
+
+  installUpdate: () => {
+    if (!isTauriRuntime()) return Promise.resolve({ ok: true });
+    return invoke<{ ok: boolean; error?: string }>('vela_install_update');
+  },
+
+  dismissUpdate: (version: string) => {
+    if (!isTauriRuntime()) return Promise.resolve({ ok: true });
+    return invoke<{ ok: boolean }>('vela_dismiss_update', { version });
+  },
 
   getClipboardPreview: () => invoke('vela_get_clipboard_preview'),
 

@@ -40,6 +40,9 @@ pub struct AppRuntimeState {
     pub sort_by_category: bool,
     pub ble_proximity_enabled: bool,
     pub start_on_login: bool,
+    pub auto_check_updates: bool,
+    pub update_state: UpdateStateSnapshot,
+    pub update_checksums_url: Option<String>,
     pub ble_status: BleProximityStatus,
     pub ble_status_detail: Option<String>,
     pub proximity_locked_device_id: Option<String>,
@@ -107,6 +110,10 @@ impl AppRuntimeState {
             demo_swipe_x: None,
             demo_minimized: None,
             native_drag_preview: self.native_drag_preview.clone(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            platform: current_platform().to_string(),
+            auto_check_updates: self.auto_check_updates,
+            update_state: self.update_state.clone(),
         }
     }
 

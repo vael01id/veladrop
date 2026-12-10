@@ -10,10 +10,14 @@ import {
   X,
 } from 'lucide-react';
 import type { RefObject } from 'react';
-import type { DesktopStateSnapshot, EnrichedDevice } from '../../../shared/ipc';
+import type {
+  DesktopStateSnapshot,
+  EnrichedDevice,
+  UpdateStateSnapshot,
+} from '../../../shared/ipc';
 import { formatBytes } from '../../utils/format';
 import { MonochromeSwitch, VelaMark } from './PopoverPrimitives';
-import type { ActionMenuItem, NavRow, TrayView } from './popoverUtils';
+import { type ActionMenuItem, type NavRow, type TrayView, formatVersionTag } from './popoverUtils';
 
 export interface TrayMainViewProps {
   state: DesktopStateSnapshot;
@@ -26,6 +30,11 @@ export interface TrayMainViewProps {
   incomingPair: DesktopStateSnapshot['pendingPairRequest'];
   incomingGuest: DesktopStateSnapshot['pendingGuestRequest'];
   activeTransferBanner: { label: string; pct: number; onCancel: () => void } | null;
+  updateState?: UpdateStateSnapshot;
+  showUpdateBanner: boolean;
+  updateInstallBusy: boolean;
+  onInstallUpdate: () => void;
+  onDismissUpdate: () => void;
   pairedOnline: EnrichedDevice[];
   pairedOffline: EnrichedDevice[];
   nearbyDevices: EnrichedDevice[];
@@ -65,6 +74,11 @@ export function TrayMainView({
   incomingPair,
   incomingGuest,
   activeTransferBanner,
+  updateState,
+  showUpdateBanner,
+  updateInstallBusy,
+  onInstallUpdate,
+  onDismissUpdate,
   pairedOnline,
   pairedOffline,
   nearbyDevices,
@@ -92,6 +106,10 @@ export function TrayMainView({
   activeNavRow,
   executeNavRow,
 }: TrayMainViewProps) {
+  const isLinux = (state.platform || '').toLowerCase() === 'linux';
+  const latestTag = formatVersionTag(updateState?.latestVersion);
+  const updatePct = Math.max(0, Math.min(100, Math.round(updateState?.downloadPct ?? 0)));
+
   return (
     <>
       <header className="tray-header">
@@ -139,6 +157,71 @@ export function TrayMainView({
       </header>
 
       <main className="tray-body">
+        {/* Compact monochrome in-app update banner */}
+        {showUpdateBanner && updateState && (
+          <div
+            className={`tray-update-banner ${updateState.status !== 'available' ? 'is-busy' : ''}`}
+            role="status"
+            aria-live="polite"
+          >
+            {updateState.status === 'available' ? (
+              <div className="tray-update-row-main">
+                <div className="tray-update-copy">
+                  <div className="tray-update-title">
+                    {latestTag ? `Vela ${latestTag} available` : 'Vela update available'}
+                  </div>
+                  {isLinux && (
+                    <div className="tray-update-hint">Update via apt / dnf / AUR</div>
+                  )}
+                </div>
+                <div className="tray-update-actions">
+                  <button
+                    type="button"
+                    className="tray-pill-btn is-primary tray-update-cta"
+                    disabled={updateInstallBusy}
+                    onClick={onInstallUpdate}
+                  >
+                    {isLinux ? 'AppImage' : 'Update & Restart'}
+                  </button>
+                  <button
+                    type="button"
+                    className="tray-icon-btn tray-icon-xs tray-update-dismiss"
+                    title="Dismiss update"
+                    aria-label="Dismiss update"
+                    onClick={onDismissUpdate}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="tray-update-progress-top">
+                  <span className="tray-update-title">
+                    {updateState.status === 'downloading'
+                      ? `Downloading ${updatePct}%`
+                      : updateState.status === 'verifying'
+                        ? 'Verifying SHA-256...'
+                        : 'Launching installer...'}
+                  </span>
+                  {latestTag && <span className="tray-update-ver tray-mono">{latestTag}</span>}
+                </div>
+                <div className="tray-update-track">
+                  <div
+                    className={`tray-update-fill ${updateState.status === 'verifying' ? 'is-verifying' : ''}`}
+                    style={{
+                      width:
+                        updateState.status === 'downloading'
+                          ? `${Math.max(4, updatePct)}%`
+                          : '100%',
+                    }}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {/* Pending incoming pair or guest request */}
         {incomingPair && (
           <div className="tray-inline-banner">

@@ -14,6 +14,7 @@ use crate::receiver::{start_dual_servers, ReceiverEvent, ReceiverShared};
 use crate::sender::{BeamSender, PeerTlsInfo};
 use crate::state::{AppRuntimeState, PendingGuestEntry, PendingPairEntry, SharedState};
 use crate::tls::{ensure_tls_identity, send_http_request, sha256_hex, TlsIdentity};
+use crate::updater;
 use crate::webdrop::WebDropManager;
 use crate::win32_native::{
     self, ClipboardWatcherHandle, DragEdgeEvent, DragWatcherHandle, NativeDragProbeHandle,
@@ -232,6 +233,7 @@ pub struct VelaCore {
     idle_trim_gen: Arc<AtomicU64>,
     idle_teardown_armed: Arc<AtomicBool>,
     guest_gen: AtomicU64,
+    update_op_in_flight: AtomicBool,
 }
 
 impl VelaCore {
@@ -302,6 +304,13 @@ impl VelaCore {
             sort_by_category: config.sort_by_category,
             ble_proximity_enabled: config.ble_proximity_enabled,
             start_on_login: config.start_on_login,
+            auto_check_updates: config.auto_check_updates,
+            update_state: UpdateStateSnapshot::initial(
+                env!("CARGO_PKG_VERSION").to_string(),
+                config.last_update_check_at,
+                config.dismissed_update_version.clone(),
+            ),
+            update_checksums_url: None,
             ble_status: if config.ble_proximity_enabled {
                 BleProximityStatus::Unavailable
             } else {
@@ -498,6 +507,7 @@ impl VelaCore {
             idle_trim_gen: Arc::new(AtomicU64::new(0)),
             idle_teardown_armed: Arc::new(AtomicBool::new(false)),
             guest_gen: AtomicU64::new(0),
+            update_op_in_flight: AtomicBool::new(false),
         });
 
         (core, event_rx)
@@ -970,6 +980,20 @@ impl VelaCore {
 
         // Schedule initial idle working-set trim 3s after boot
         self.schedule_idle_trim();
+
+        // Passive background update check (12s after startup, then 6h passive wake checking 24h elapsed)
+        let core_upd = self.clone();
+        spawn_bg(async move {
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            let _ = core_upd.check_for_updates(false).await;
+            let mut iv = tokio::time::interval(Duration::from_secs(6 * 3600));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            iv.tick().await;
+            loop {
+                iv.tick().await;
+                let _ = core_upd.check_for_updates(false).await;
+            }
+        });
     }
 
     pub fn shutdown(&self) {
@@ -994,6 +1018,29 @@ impl VelaCore {
             }
             let _ = app.global_shortcut().unregister_all();
         }
+    }
+
+    pub fn shutdown_and_exit(&self) {
+        self.shutdown();
+        #[cfg(feature = "tauri-ui")]
+        {
+            let maybe_app = self.app_handle.read().unwrap().as_ref().cloned();
+            if let Some(app) = maybe_app {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    std::process::exit(0);
+                });
+                app.exit(0);
+                return;
+            }
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        {
+            self.ui_bridge.quit_notify.notify_waiters();
+            return;
+        }
+        #[cfg(not(all(target_os = "linux", feature = "linux-daemon")))]
+        std::process::exit(0);
     }
 
     #[cfg(feature = "tauri-ui")]
@@ -3200,6 +3247,394 @@ impl VelaCore {
         self.update_tray();
         self.broadcast_state();
         enabled
+    }
+
+    pub fn set_auto_check_updates(&self, enabled: bool) -> bool {
+        self.state.write().unwrap().auto_check_updates = enabled;
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                auto_check_updates: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.broadcast_state();
+        enabled
+    }
+
+    pub fn dismiss_update(&self, version: String) -> OkResult {
+        let clean = updater::normalize_version_tag(&version);
+        if clean.is_empty() {
+            return OkResult {
+                ok: false,
+                error: Some("Invalid version".to_string()),
+            };
+        }
+        self.state.write().unwrap().update_state.dismissed_version = Some(clean.clone());
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                dismissed_update_version: Some(clean),
+                ..Default::default()
+            },
+        );
+        self.broadcast_state();
+        OkResult {
+            ok: true,
+            error: None,
+        }
+    }
+
+    pub async fn check_for_updates(&self, force: bool) -> UpdateStateSnapshot {
+        struct InFlightGuard<'a>(&'a AtomicBool);
+        impl Drop for InFlightGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+
+        let (auto_enabled, prev_snap) = {
+            let g = self.state.read().unwrap();
+            (g.auto_check_updates, g.update_state.clone())
+        };
+        if matches!(
+            prev_snap.status.as_str(),
+            "downloading" | "verifying" | "ready_to_install"
+        ) {
+            return prev_snap;
+        }
+        if !force && !updater::should_auto_check(auto_enabled, prev_snap.last_checked_at, now_ms())
+        {
+            return prev_snap;
+        }
+        if self
+            .update_op_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return self.state.read().unwrap().update_state.clone();
+        }
+        let _guard = InFlightGuard(&self.update_op_in_flight);
+
+        {
+            let mut g = self.state.write().unwrap();
+            g.update_state.status = "checking".to_string();
+            g.update_state.error = None;
+        }
+        self.broadcast_state();
+
+        match updater::fetch_latest_release().await {
+            Ok(release) => {
+                let checked_at = now_ms();
+                save_user_preference(
+                    &self.config.config_path,
+                    StoredConfig {
+                        last_update_check_at: Some(checked_at),
+                        ..Default::default()
+                    },
+                );
+
+                let current_version = env!("CARGO_PKG_VERSION").to_string();
+                let latest_clean = updater::normalize_version_tag(&release.tag_name);
+                let is_newer = updater::is_newer_version(&current_version, &release.tag_name);
+                let platform_asset = updater::select_platform_asset(&release.assets);
+                let checksums_asset = updater::find_checksums_asset(&release.assets);
+
+                let next = {
+                    let mut g = self.state.write().unwrap();
+                    g.update_checksums_url =
+                        checksums_asset.map(|a| a.browser_download_url);
+                    let dismissed = g.update_state.dismissed_version.clone();
+                    let snap = UpdateStateSnapshot {
+                        status: if is_newer {
+                            "available".to_string()
+                        } else {
+                            "up_to_date".to_string()
+                        },
+                        current_version,
+                        latest_version: (!latest_clean.is_empty()).then_some(latest_clean),
+                        release_name: release
+                            .name
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        release_url: release
+                            .html_url
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        published_at: release
+                            .published_at
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        asset_name: platform_asset.as_ref().map(|a| a.name.clone()),
+                        asset_url: platform_asset
+                            .as_ref()
+                            .map(|a| a.browser_download_url.clone()),
+                        asset_size_bytes: platform_asset
+                            .as_ref()
+                            .and_then(|a| (a.size > 0).then_some(a.size)),
+                        sha256_expected: None,
+                        downloaded_bytes: None,
+                        download_pct: None,
+                        last_checked_at: Some(checked_at),
+                        dismissed_version: dismissed,
+                        error: None,
+                    };
+                    g.update_state = snap.clone();
+                    snap
+                };
+                self.broadcast_state();
+                next
+            }
+            Err(err) => {
+                let next = {
+                    let mut g = self.state.write().unwrap();
+                    if force {
+                        g.update_state.status = "error".to_string();
+                        g.update_state.error = Some(err);
+                    } else {
+                        g.update_state.status = if prev_snap.status == "checking" {
+                            "idle".to_string()
+                        } else {
+                            prev_snap.status
+                        };
+                        g.update_state.error = None;
+                    }
+                    g.update_state.clone()
+                };
+                self.broadcast_state();
+                next
+            }
+        }
+    }
+
+    pub async fn install_update(self: &Arc<Self>) -> OkResult {
+        #[cfg(not(windows))]
+        {
+            let (status, asset_url, release_url) = {
+                let g = self.state.read().unwrap();
+                (
+                    g.update_state.status.clone(),
+                    g.update_state.asset_url.clone(),
+                    g.update_state.release_url.clone(),
+                )
+            };
+            if matches!(
+                status.as_str(),
+                "downloading" | "verifying" | "ready_to_install"
+            ) {
+                return OkResult {
+                    ok: false,
+                    error: Some("Update already in progress".to_string()),
+                };
+            }
+            let Some(url) = asset_url.or(release_url) else {
+                return OkResult {
+                    ok: false,
+                    error: Some("No download URL available".to_string()),
+                };
+            };
+            let Some(safe_url) = extract_single_handoff_url(&url) else {
+                return OkResult {
+                    ok: false,
+                    error: Some("Invalid release URL".to_string()),
+                };
+            };
+            match win32_native::open_external_url(&safe_url) {
+                Ok(()) => OkResult {
+                    ok: true,
+                    error: None,
+                },
+                Err(e) => OkResult {
+                    ok: false,
+                    error: Some(e),
+                },
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            struct InFlightGuard<'a>(&'a AtomicBool);
+            impl Drop for InFlightGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
+
+            if self
+                .update_op_in_flight
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return OkResult {
+                    ok: false,
+                    error: Some("Update already in progress".to_string()),
+                };
+            }
+            let _guard = InFlightGuard(&self.update_op_in_flight);
+
+            let (asset_url, asset_name, asset_size, checksums_url, release_url) = {
+                let g = self.state.read().unwrap();
+                (
+                    g.update_state.asset_url.clone(),
+                    g.update_state.asset_name.clone(),
+                    g.update_state.asset_size_bytes,
+                    g.update_checksums_url.clone(),
+                    g.update_state.release_url.clone(),
+                )
+            };
+
+            let fallback_open_release = |rurl: Option<String>| -> OkResult {
+                if let Some(url) = rurl.and_then(|u| extract_single_handoff_url(&u)) {
+                    match win32_native::open_external_url(&url) {
+                        Ok(()) => OkResult {
+                            ok: true,
+                            error: None,
+                        },
+                        Err(e) => OkResult {
+                            ok: false,
+                            error: Some(e),
+                        },
+                    }
+                } else {
+                    OkResult {
+                        ok: false,
+                        error: Some("No installer or release URL available".to_string()),
+                    }
+                }
+            };
+
+            let (Some(asset_url), Some(asset_name), Some(checksums_url)) =
+                (asset_url, asset_name, checksums_url)
+            else {
+                return fallback_open_release(release_url);
+            };
+
+            let expected_sha256 = match updater::fetch_checksums_text(&checksums_url).await {
+                Ok(sums_text) => match updater::parse_sha256sums(&sums_text, &asset_name) {
+                    Some(hash) => hash,
+                    None => return fallback_open_release(release_url),
+                },
+                Err(_) => return fallback_open_release(release_url),
+            };
+
+            let safe_name = sanitize_filename(&asset_name);
+            if !safe_name.to_ascii_lowercase().ends_with(".exe") {
+                return fallback_open_release(release_url);
+            }
+
+            {
+                let mut g = self.state.write().unwrap();
+                g.update_state.status = "downloading".to_string();
+                g.update_state.sha256_expected = Some(expected_sha256.clone());
+                g.update_state.downloaded_bytes = Some(0);
+                g.update_state.download_pct = Some(0);
+                g.update_state.error = None;
+            }
+            self.broadcast_state();
+
+            let update_dir = std::env::temp_dir().join("vela-update");
+            if let Ok(entries) = std::fs::read_dir(&update_dir) {
+                for entry in entries.flatten() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            let dest_path = update_dir.join(&safe_name);
+
+            let dl_res = updater::download_file_with_sha256(
+                &asset_url,
+                &dest_path,
+                asset_size,
+                |downloaded, total, pct| {
+                    {
+                        let mut g = self.state.write().unwrap();
+                        g.update_state.downloaded_bytes = Some(downloaded);
+                        if total > 0 {
+                            g.update_state.asset_size_bytes = Some(total);
+                        }
+                        g.update_state.download_pct = Some(pct);
+                    }
+                    self.broadcast_state();
+                },
+            )
+            .await;
+
+            let (downloaded, computed_sha256) = match dl_res {
+                Ok(pair) => pair,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&dest_path);
+                    {
+                        let mut g = self.state.write().unwrap();
+                        g.update_state.status = "error".to_string();
+                        g.update_state.error = Some(err.clone());
+                        g.update_state.downloaded_bytes = None;
+                        g.update_state.download_pct = None;
+                    }
+                    self.broadcast_state();
+                    return OkResult {
+                        ok: false,
+                        error: Some(err),
+                    };
+                }
+            };
+
+            {
+                let mut g = self.state.write().unwrap();
+                g.update_state.status = "verifying".to_string();
+                g.update_state.downloaded_bytes = Some(downloaded);
+                g.update_state.download_pct = Some(100);
+                g.update_state.error = None;
+            }
+            self.broadcast_state();
+
+            if !crate::tls::safe_compare_str(&computed_sha256, &expected_sha256) {
+                let _ = std::fs::remove_file(&dest_path);
+                let msg = "SHA-256 verification failed".to_string();
+                {
+                    let mut g = self.state.write().unwrap();
+                    g.update_state.status = "error".to_string();
+                    g.update_state.error = Some(msg.clone());
+                    g.update_state.downloaded_bytes = None;
+                    g.update_state.download_pct = None;
+                }
+                self.broadcast_state();
+                return OkResult {
+                    ok: false,
+                    error: Some(msg),
+                };
+            }
+
+            {
+                let mut g = self.state.write().unwrap();
+                g.update_state.status = "ready_to_install".to_string();
+                g.update_state.error = None;
+            }
+            self.broadcast_state();
+
+            let dest_str = dest_path.to_string_lossy().into_owned();
+            if let Err(err) = win32_native::launch_installer_exe(&dest_str) {
+                {
+                    let mut g = self.state.write().unwrap();
+                    g.update_state.status = "error".to_string();
+                    g.update_state.error = Some(err.clone());
+                }
+                self.broadcast_state();
+                return OkResult {
+                    ok: false,
+                    error: Some(err),
+                };
+            }
+
+            let core_exit = self.clone();
+            spawn_bg(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                core_exit.shutdown_and_exit();
+            });
+
+            OkResult {
+                ok: true,
+                error: None,
+            }
+        }
     }
 
     pub fn current_drop_dir(&self) -> PathBuf {

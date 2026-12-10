@@ -490,6 +490,10 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     open_path(url)
 }
 
+pub fn launch_installer_exe(_path: &str) -> Result<(), String> {
+    Err("Windows installer launch is not supported on Linux".to_string())
+}
+
 pub fn reveal_in_folder(path: &str) -> Result<(), String> {
     let uri = format!("file://{path}");
     let ok = Command::new("gdbus")

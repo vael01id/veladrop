@@ -5,4 +5,5 @@
     <external-files-path name="app_drop" path="." />
     <cache-path name="cache" path="." />
     <cache-path name="clip_sync" path="clip_sync/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

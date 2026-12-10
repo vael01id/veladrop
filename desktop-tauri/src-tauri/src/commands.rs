@@ -620,3 +620,26 @@ pub fn vela_start_drag(saved_path: String) {
 pub fn vela_hide_popover(core: State<'_, Arc<VelaCore>>) {
     core.destroy_popover();
 }
+
+#[tauri::command]
+pub fn vela_set_auto_check_updates(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_auto_check_updates(enabled)
+}
+
+#[tauri::command]
+pub async fn vela_check_for_updates(
+    core: State<'_, Arc<VelaCore>>,
+    force: Option<bool>,
+) -> Result<UpdateStateSnapshot, String> {
+    Ok(core.check_for_updates(force.unwrap_or(false)).await)
+}
+
+#[tauri::command]
+pub async fn vela_install_update(core: State<'_, Arc<VelaCore>>) -> Result<OkResult, String> {
+    Ok(core.install_update().await)
+}
+
+#[tauri::command]
+pub fn vela_dismiss_update(core: State<'_, Arc<VelaCore>>, version: String) -> OkResult {
+    core.dismiss_update(version)
+}

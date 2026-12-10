@@ -37,6 +37,9 @@
   --tray-menu-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
   --tray-input-bg: #12151c;
   --tray-toast-bg: #202634;
+  --tray-update-bg: linear-gradient(180deg, rgba(26, 30, 40, 0.96) 0%, rgba(20, 23, 30, 0.94) 100%);
+  --tray-update-border: rgba(255, 255, 255, 0.11);
+  --tray-update-highlight: rgba(255, 255, 255, 0.05);
 
   position: relative;
   width: 100%;
@@ -91,6 +94,9 @@
   --tray-menu-shadow: 0 12px 30px rgba(17, 20, 27, 0.14);
   --tray-input-bg: #f2f4f8;
   --tray-toast-bg: #181c26;
+  --tray-update-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 249, 251, 0.94) 100%);
+  --tray-update-border: rgba(17, 20, 27, 0.11);
+  --tray-update-highlight: rgba(255, 255, 255, 0.8);
 }
 
 .tray-shell.is-drop-active {
@@ -592,6 +598,112 @@
   border-radius: 999px;
   background: var(--tray-text);
   transition: width 140ms ease;
+}
+
+/* Compact Monochrome Update Strip */
+.tray-update-banner {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--tray-update-bg);
+  border: 1px solid var(--tray-update-border);
+  box-shadow: inset 0 1px 0 var(--tray-update-highlight);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tray-update-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tray-update-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tray-update-title {
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  color: var(--tray-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-update-hint {
+  font-size: 10.5px;
+  color: var(--tray-text-sec);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.tray-update-cta {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.tray-update-dismiss {
+  width: 22px;
+  height: 22px;
+  color: var(--tray-text-sec);
+}
+
+.tray-update-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tray-update-ver {
+  font-size: 10.5px;
+  color: var(--tray-text-sec);
+  flex-shrink: 0;
+}
+
+.tray-update-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--tray-divider);
+  overflow: hidden;
+}
+
+.tray-update-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--tray-text);
+  transition: width 160ms ease;
+}
+
+.tray-update-fill.is-verifying {
+  animation: tray-update-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes tray-update-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
 }
 
 /* Pinned Footer */
@@ -1226,4 +1338,56 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+/* Settings Updates Row */
+.tray-update-settings-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+.tray-update-settings-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tray-update-settings-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tray-version-pill {
+  font-size: 10.5px;
+  line-height: 1.2;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--tray-pill-bg);
+  border: 1px solid var(--tray-pill-border);
+  color: var(--tray-text-sec);
+  flex-shrink: 0;
+}
+
+.tray-update-status-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-update-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tray-update-linux-note {
+  font-size: 11px;
+  color: var(--tray-text-muted);
 }

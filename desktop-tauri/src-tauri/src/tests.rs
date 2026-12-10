@@ -43,6 +43,9 @@ fn make_test_config(dir: &PathBuf) -> DesktopConfig {
         ble_proximity_enabled: false,
         start_on_login: false,
         start_on_login_configured: true,
+        auto_check_updates: true,
+        last_update_check_at: None,
+        dismissed_update_version: None,
         active_target_id: None,
         config_path: dir.join("config.json"),
         paired_path: dir.join("paired.json"),
@@ -1251,5 +1254,191 @@ async fn remote_cancel_aborts_outgoing_single_and_batch_and_stale_gen_never_clob
     );
 
     server_task.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn updater_semver_parse_and_compare() {
+    use crate::updater::{is_newer_version, parse_semver};
+
+    assert_eq!(parse_semver("2.1.8"), Some((2, 1, 8)));
+    assert_eq!(parse_semver("v2.1.8"), Some((2, 1, 8)));
+    assert_eq!(parse_semver("V3.0.0"), Some((3, 0, 0)));
+    assert_eq!(parse_semver("2.1.9-rc.1"), Some((2, 1, 9)));
+    assert_eq!(parse_semver("v2.2.0+build42"), Some((2, 2, 0)));
+
+    assert_eq!(parse_semver(""), None);
+    assert_eq!(parse_semver("v"), None);
+    assert_eq!(parse_semver("2.1"), None);
+    assert_eq!(parse_semver("2.1.8.0"), None);
+    assert_eq!(parse_semver("abc"), None);
+    assert_eq!(parse_semver("2.1.-1"), None);
+    assert_eq!(parse_semver("2. 1.8"), None);
+
+    assert!(is_newer_version("2.1.8", "2.1.9"));
+    assert!(is_newer_version("2.1.8", "2.2.0"));
+    assert!(is_newer_version("2.9.9", "v3.0.0"));
+    assert!(!is_newer_version("2.1.8", "2.1.8"));
+    assert!(!is_newer_version("2.1.8", "v2.1.8"));
+    assert!(!is_newer_version("2.1.8", "2.1.7"));
+    assert!(!is_newer_version("2.1.8", "1.9.9"));
+    assert!(!is_newer_version("2.1.8", "invalid"));
+    assert!(!is_newer_version("invalid", "2.1.9"));
+}
+
+#[test]
+fn updater_parse_sha256sums_handles_standard_and_edge_formats() {
+    use crate::updater::parse_sha256sums;
+
+    let hash_a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hash_b_upper = "FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210";
+    let hash_b_lower = hash_b_upper.to_ascii_lowercase();
+    let hash_c = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    let content = format!(
+        "\u{feff}# Vela checksums\r\n\
+         {hash_a}  Vela-Setup-2.1.9.exe\r\n\
+         {hash_b_upper} *./Vela-2.1.9-linux-x86_64.AppImage\n\
+         {hash_c}  ./Vela-2.1.9-linux-aarch64.AppImage\n\
+         12345678  Short-Hash.exe\n\
+         zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  Non-Hex.exe\n"
+    );
+
+    assert_eq!(
+        parse_sha256sums(&content, "Vela-Setup-2.1.9.exe").as_deref(),
+        Some(hash_a)
+    );
+    assert_eq!(
+        parse_sha256sums(&content, "./Vela-Setup-2.1.9.exe").as_deref(),
+        Some(hash_a)
+    );
+    assert_eq!(
+        parse_sha256sums(&content, "Vela-2.1.9-linux-x86_64.AppImage").as_deref(),
+        Some(hash_b_lower.as_str())
+    );
+    assert_eq!(
+        parse_sha256sums(&content, "Vela-2.1.9-linux-aarch64.AppImage").as_deref(),
+        Some(hash_c)
+    );
+    assert_eq!(parse_sha256sums(&content, "Missing-File.exe"), None);
+    assert_eq!(parse_sha256sums(&content, "Short-Hash.exe"), None);
+    assert_eq!(parse_sha256sums(&content, "Non-Hex.exe"), None);
+    assert_eq!(parse_sha256sums(&content, ""), None);
+}
+
+#[test]
+fn updater_select_platform_asset_and_checksums() {
+    use crate::updater::{
+        find_checksums_asset, select_asset_for_target, select_platform_asset, ReleaseAsset,
+    };
+
+    let assets = vec![
+        ReleaseAsset {
+            name: "Vela-2.1.9-android.apk".to_string(),
+            size: 2_000_000,
+            browser_download_url: "https://example.com/android.apk".to_string(),
+        },
+        ReleaseAsset {
+            name: "Vela-Setup-2.1.9.exe".to_string(),
+            size: 8_000_000,
+            browser_download_url: "https://example.com/setup.exe".to_string(),
+        },
+        ReleaseAsset {
+            name: "Vela-2.1.9-linux-x86_64.AppImage".to_string(),
+            size: 9_000_000,
+            browser_download_url: "https://example.com/x86_64.AppImage".to_string(),
+        },
+        ReleaseAsset {
+            name: "Vela-2.1.9-linux-aarch64.AppImage".to_string(),
+            size: 9_100_000,
+            browser_download_url: "https://example.com/aarch64.AppImage".to_string(),
+        },
+        ReleaseAsset {
+            name: "SHA256SUMS.txt".to_string(),
+            size: 512,
+            browser_download_url: "https://example.com/SHA256SUMS.txt".to_string(),
+        },
+    ];
+
+    assert_eq!(
+        select_asset_for_target(&assets, "windows", "x86_64")
+            .map(|a| a.name)
+            .as_deref(),
+        Some("Vela-Setup-2.1.9.exe")
+    );
+    assert_eq!(
+        select_asset_for_target(&assets, "linux", "x86_64")
+            .map(|a| a.name)
+            .as_deref(),
+        Some("Vela-2.1.9-linux-x86_64.AppImage")
+    );
+    assert_eq!(
+        select_asset_for_target(&assets, "linux", "aarch64")
+            .map(|a| a.name)
+            .as_deref(),
+        Some("Vela-2.1.9-linux-aarch64.AppImage")
+    );
+    assert_eq!(select_asset_for_target(&assets, "macos", "aarch64"), None);
+    assert!(select_platform_asset(&assets).is_some());
+    assert_eq!(
+        find_checksums_asset(&assets).map(|a| a.name).as_deref(),
+        Some("SHA256SUMS.txt")
+    );
+    assert_eq!(find_checksums_asset(&assets[..4]), None);
+}
+
+#[test]
+fn updater_should_auto_check_respects_toggle_and_24h_throttle() {
+    use crate::updater::{should_auto_check, AUTO_CHECK_INTERVAL_MS};
+
+    let now = 2_000_000_000_000u64;
+    assert!(!should_auto_check(false, None, now));
+    assert!(!should_auto_check(false, Some(0), now));
+    assert!(should_auto_check(true, None, now));
+    assert!(!should_auto_check(true, Some(now - (AUTO_CHECK_INTERVAL_MS - 1)), now));
+    assert!(should_auto_check(true, Some(now - AUTO_CHECK_INTERVAL_MS), now));
+    assert!(should_auto_check(true, Some(now - AUTO_CHECK_INTERVAL_MS - 5_000), now));
+    assert!(!should_auto_check(true, Some(now + 10_000), now));
+}
+
+#[tokio::test]
+async fn updater_core_preferences_and_offline_throttle() {
+    let dir = temp_test_dir("updater-prefs");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = crate::core::VelaCore::initialize_from_config(cfg.clone());
+
+    let snap0 = core.get_snapshot();
+    assert_eq!(snap0.app_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(snap0.platform, current_platform());
+    assert!(snap0.auto_check_updates);
+    assert_eq!(snap0.update_state.status, "idle");
+    assert_eq!(snap0.update_state.current_version, env!("CARGO_PKG_VERSION"));
+
+    assert!(!core.set_auto_check_updates(false));
+    assert!(!core.get_snapshot().auto_check_updates);
+
+    // Passive check when auto_check_updates is OFF must return immediately with zero network call.
+    let res_off = core.check_for_updates(false).await;
+    assert_eq!(res_off.status, "idle");
+
+    // Dismissing a version normalizes leading `v` and persists cleanly.
+    let dis = core.dismiss_update("v2.9.9".to_string());
+    assert!(dis.ok);
+    assert_eq!(
+        core.get_snapshot().update_state.dismissed_version.as_deref(),
+        Some("2.9.9")
+    );
+
+    let saved_raw = fs::read_to_string(&cfg.config_path).unwrap();
+    let parsed: StoredConfig = serde_json::from_str(&saved_raw).unwrap();
+    assert_eq!(parsed.auto_check_updates, Some(false));
+    assert_eq!(parsed.dismissed_update_version.as_deref(), Some("2.9.9"));
+
+    // Passive check within 24h window must also skip network.
+    core.set_auto_check_updates(true);
+    core.state.write().unwrap().update_state.last_checked_at = Some(now_ms());
+    let res_recent = core.check_for_updates(false).await;
+    assert_eq!(res_recent.status, "idle");
+
     let _ = fs::remove_dir_all(&dir);
 }

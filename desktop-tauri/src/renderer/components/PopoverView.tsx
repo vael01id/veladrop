@@ -10,7 +10,12 @@ import {
   Upload,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DesktopStateSnapshot, EnrichedDevice, TransferHistoryItem } from '../../shared/ipc';
+import type {
+  DesktopStateSnapshot,
+  EnrichedDevice,
+  TransferHistoryItem,
+  UpdateStateSnapshot,
+} from '../../shared/ipc';
 import { buildMockPreviewState } from './popover/mockPreview';
 import {
   APPEARANCE_STORAGE_KEY,
@@ -22,6 +27,7 @@ import {
   normalizeFsPath,
   readStoredAppearance,
   readUrlQueryParam,
+  shouldShowUpdateBanner,
 } from './popover/popoverUtils';
 import { TrayActivityView } from './popover/TrayActivityView';
 import { TrayConnectView } from './popover/TrayConnectView';
@@ -32,10 +38,14 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   const isMockPreview = useMemo(() => readUrlQueryParam('preview') === 'mock', []);
   const initialQueryView = useMemo(() => readUrlQueryParam('view'), []);
   const queryTheme = useMemo(() => readUrlQueryParam('theme'), []);
+  const queryUpdatePreview = useMemo(() => readUrlQueryParam('update'), []);
 
   const state = useMemo(
-    () => (isMockPreview ? buildMockPreviewState(rawState, initialQueryView === 'connect') : rawState),
-    [initialQueryView, isMockPreview, rawState]
+    () =>
+      isMockPreview
+        ? buildMockPreviewState(rawState, initialQueryView === 'connect', queryUpdatePreview)
+        : rawState,
+    [initialQueryView, isMockPreview, queryUpdatePreview, rawState]
   );
 
   const [view, setView] = useState<TrayView>(() => {
@@ -74,6 +84,11 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   const [dropDirBusy, setDropDirBusy] = useState(false);
   const [dropDirError, setDropDirError] = useState<string | null>(null);
   const [mockDropDirOverride, setMockDropDirOverride] = useState<string | null>(null);
+  const [updateCheckBusy, setUpdateCheckBusy] = useState(false);
+  const [updateInstallBusy, setUpdateInstallBusy] = useState(false);
+  const [dismissedUpdateLocal, setDismissedUpdateLocal] = useState<string | null>(null);
+  const [mockAutoCheckOverride, setMockAutoCheckOverride] = useState<boolean | null>(null);
+  const [mockUpdateOverride, setMockUpdateOverride] = useState<UpdateStateSnapshot | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -727,6 +742,88 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
       effectiveDropDir &&
       normalizeFsPath(effectiveDropDir) !== normalizeFsPath(state.defaultDropDir)
   );
+  const effectiveAutoCheckUpdates =
+    isMockPreview && mockAutoCheckOverride !== null
+      ? mockAutoCheckOverride
+      : (state.autoCheckUpdates ?? true);
+  const effectiveUpdateState =
+    isMockPreview && mockUpdateOverride ? mockUpdateOverride : state.updateState;
+  const showUpdateBanner = useMemo(
+    () => shouldShowUpdateBanner(effectiveUpdateState, dismissedUpdateLocal),
+    [dismissedUpdateLocal, effectiveUpdateState]
+  );
+
+  const handleToggleAutoCheckUpdates = useCallback(async () => {
+    const next = !effectiveAutoCheckUpdates;
+    if (isMockPreview) setMockAutoCheckOverride(next);
+    try {
+      await window.vela.setAutoCheckUpdates(next);
+    } catch {
+      if (isMockPreview) setMockAutoCheckOverride(!next);
+    }
+  }, [effectiveAutoCheckUpdates, isMockPreview]);
+
+  const handleCheckForUpdates = useCallback(async () => {
+    if (updateCheckBusy) return;
+    setUpdateCheckBusy(true);
+    try {
+      const nextSnap = await window.vela.checkForUpdates(true);
+      if (isMockPreview && nextSnap) {
+        setMockUpdateOverride(nextSnap);
+      }
+      if (nextSnap?.status === 'available' && nextSnap.latestVersion) {
+        setDismissedUpdateLocal(null);
+      }
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Update check failed');
+    } finally {
+      setUpdateCheckBusy(false);
+    }
+  }, [flashNotice, isMockPreview, updateCheckBusy]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (updateInstallBusy) return;
+    setUpdateInstallBusy(true);
+    try {
+      const res = await window.vela.installUpdate();
+      if (!res.ok) {
+        const isLinux = (state.platform || '').toLowerCase() === 'linux';
+        const fallbackUrl = effectiveUpdateState?.assetUrl || effectiveUpdateState?.releaseUrl;
+        if (isLinux && fallbackUrl) {
+          await window.vela.openExternalUrl(fallbackUrl);
+        } else if (res.error) {
+          flashNotice(res.error);
+        }
+      }
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Could not start update');
+    } finally {
+      setUpdateInstallBusy(false);
+    }
+  }, [
+    effectiveUpdateState?.assetUrl,
+    effectiveUpdateState?.releaseUrl,
+    flashNotice,
+    state.platform,
+    updateInstallBusy,
+  ]);
+
+  const handleDismissUpdate = useCallback(async () => {
+    const version = effectiveUpdateState?.latestVersion;
+    if (!version) return;
+    setDismissedUpdateLocal(version);
+    try {
+      await window.vela.dismissUpdate(version);
+    } catch {
+      // Ignore dismiss IPC race
+    }
+  }, [effectiveUpdateState?.latestVersion]);
+
+  const handleOpenRelease = useCallback(() => {
+    const url = effectiveUpdateState?.releaseUrl || effectiveUpdateState?.assetUrl;
+    if (!url) return;
+    void window.vela.openExternalUrl(url);
+  }, [effectiveUpdateState?.assetUrl, effectiveUpdateState?.releaseUrl]);
 
   const handlePickDropDir = useCallback(async () => {
     if (dropDirBusy) return;
@@ -816,6 +913,11 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           incomingPair={incomingPair}
           incomingGuest={incomingGuest}
           activeTransferBanner={activeTransferBanner}
+          updateState={effectiveUpdateState}
+          showUpdateBanner={showUpdateBanner}
+          updateInstallBusy={updateInstallBusy}
+          onInstallUpdate={() => void handleInstallUpdate()}
+          onDismissUpdate={() => void handleDismissUpdate()}
           pairedOnline={pairedOnline}
           pairedOffline={pairedOffline}
           nearbyDevices={nearbyDevices}
@@ -877,6 +979,14 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           copiedIp={copiedIp}
           onCopyLocalIp={() => void handleCopyLocalIp()}
           onOpenConnect={() => openSubView('connect')}
+          autoCheckUpdates={effectiveAutoCheckUpdates}
+          updateState={effectiveUpdateState}
+          updateCheckBusy={updateCheckBusy}
+          updateInstallBusy={updateInstallBusy}
+          onToggleAutoCheckUpdates={() => void handleToggleAutoCheckUpdates()}
+          onCheckForUpdates={() => void handleCheckForUpdates()}
+          onInstallUpdate={() => void handleInstallUpdate()}
+          onOpenRelease={handleOpenRelease}
         />
       )}
 

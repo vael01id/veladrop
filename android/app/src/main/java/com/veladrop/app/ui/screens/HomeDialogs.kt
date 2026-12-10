@@ -42,8 +42,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.veladrop.app.BuildConfig
 import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.QuickBeamItem
+import com.veladrop.app.data.UpdatePhase
+import com.veladrop.app.data.UpdateUiState
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcStatus
@@ -51,6 +54,7 @@ import com.veladrop.app.net.WebDropUiState
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.ui.components.CelestialDialog
 import com.veladrop.app.ui.components.CelestialPalette
+import com.veladrop.app.ui.components.CelestialSwitch
 import com.veladrop.app.ui.components.CelestialTextField
 import com.veladrop.app.ui.components.PearlPrimaryButton
 import com.veladrop.app.ui.components.QuietGlassButton
@@ -285,6 +289,10 @@ internal fun HomeSettingsDialog(
     currentLanServer: String,
     currentTsServer: String,
     permissions: List<PermissionStatusItem>,
+    updateState: UpdateUiState = UpdateUiState(),
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadOrInstallUpdate: () -> Unit = {},
     onSaveSettings: (deviceName: String, token: String, lan: String, ts: String) -> Unit,
     onSimulateIncomingPreview: () -> Unit,
     onDismiss: () -> Unit,
@@ -360,6 +368,106 @@ internal fun HomeSettingsDialog(
                     }
                 }
             }
+            Spacer(Modifier.height(2.dp))
+            val updateRowShape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(updateRowShape)
+                    .background(palette.backgroundElevated)
+                    .border(0.75.dp, palette.hairline, updateRowShape)
+                    .clickable { onToggleAutoCheckUpdates(!updateState.autoCheckEnabled) }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Automatic Update Checks",
+                        color = palette.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "Check once every 24h (off for 100% offline)",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2,
+                    )
+                }
+                CelestialSwitch(
+                    checked = updateState.autoCheckEnabled,
+                    onCheckedChange = onToggleAutoCheckUpdates,
+                )
+            }
+
+            val updateBusy = updateState.phase == UpdatePhase.CHECKING ||
+                updateState.phase == UpdatePhase.DOWNLOADING ||
+                updateState.phase == UpdatePhase.VERIFYING
+            val updateStatusText = when (updateState.phase) {
+                UpdatePhase.CHECKING -> "Checking..."
+                UpdatePhase.UP_TO_DATE -> "Up to date"
+                UpdatePhase.AVAILABLE -> "v${updateState.availableRelease?.version.orEmpty()} available"
+                UpdatePhase.DOWNLOADING -> "Downloading ${updateState.downloadPct}%"
+                UpdatePhase.VERIFYING -> "Verifying SHA-256..."
+                UpdatePhase.READY_TO_INSTALL -> "v${updateState.availableRelease?.version.orEmpty()} ready to install"
+                UpdatePhase.ERROR -> updateState.statusMessage?.takeIf { it.isNotBlank() } ?: "Check failed"
+                UpdatePhase.IDLE -> "Tap to check"
+            }
+            val updateActionText = when (updateState.phase) {
+                UpdatePhase.AVAILABLE -> "Update"
+                UpdatePhase.READY_TO_INSTALL -> "Install"
+                UpdatePhase.CHECKING -> "Checking"
+                UpdatePhase.DOWNLOADING -> "${updateState.downloadPct}%"
+                UpdatePhase.VERIFYING -> "Verifying"
+                else -> "Check"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(updateRowShape)
+                    .background(palette.backgroundElevated)
+                    .border(0.75.dp, palette.hairline, updateRowShape)
+                    .clickable(enabled = !updateBusy) {
+                        if (updateState.phase == UpdatePhase.AVAILABLE ||
+                            updateState.phase == UpdatePhase.READY_TO_INSTALL
+                        ) {
+                            onDownloadOrInstallUpdate()
+                        } else {
+                            onCheckForUpdates()
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Check for Updates",
+                        color = palette.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME} · $updateStatusText",
+                        color = if (updateState.phase == UpdatePhase.ERROR) palette.error else palette.textSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = updateActionText,
+                    color = if (updateBusy) palette.textSecondary else palette.textPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
             Spacer(Modifier.height(2.dp))
             QuietGlassButton(
                 text = "Preview Celestial Incoming Portal",

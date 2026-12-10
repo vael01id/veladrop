@@ -698,6 +698,84 @@ pub struct NativeDragPreview {
     pub y: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStateSnapshot {
+    pub status: String, // "idle" | "checking" | "up_to_date" | "available" | "downloading" | "verifying" | "ready_to_install" | "error"
+    pub current_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256_expected: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downloaded_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dismissed_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl UpdateStateSnapshot {
+    pub fn initial(
+        current_version: String,
+        last_checked_at: Option<u64>,
+        dismissed_version: Option<String>,
+    ) -> Self {
+        Self {
+            status: "idle".to_string(),
+            current_version,
+            latest_version: None,
+            release_name: None,
+            release_url: None,
+            published_at: None,
+            asset_name: None,
+            asset_url: None,
+            asset_size_bytes: None,
+            sha256_expected: None,
+            downloaded_bytes: None,
+            download_pct: None,
+            last_checked_at,
+            dismissed_version,
+            error: None,
+        }
+    }
+}
+
+pub fn current_platform() -> &'static str {
+    #[cfg(windows)]
+    {
+        "windows"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "linux"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        "unknown"
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopStateSnapshot {
@@ -744,6 +822,10 @@ pub struct DesktopStateSnapshot {
     pub demo_minimized: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_drag_preview: Option<NativeDragPreview>,
+    pub app_version: String,
+    pub platform: String,
+    pub auto_check_updates: bool,
+    pub update_state: UpdateStateSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

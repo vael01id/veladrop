@@ -1,4 +1,4 @@
-import type { DesktopStateSnapshot } from '../../../shared/ipc';
+import type { DesktopStateSnapshot, UpdateStateSnapshot } from '../../../shared/ipc';
 
 export function buildMockPreviewQrSvg(): string {
   // Deterministic 21x21 offline SVG pattern strictly for ?preview=mock QA visual capture
@@ -38,9 +38,68 @@ export function buildMockPreviewQrSvg(): string {
 
 export function buildMockPreviewState(
   base: DesktopStateSnapshot,
-  webDropActive: boolean
+  webDropActive: boolean,
+  updatePreview?: string | null
 ): DesktopStateSnapshot {
   const now = Date.now();
+  const currentVersion = base.appVersion || '2.1.8';
+  const mockPlatform =
+    updatePreview === 'linux' ? 'linux' : base.platform || 'windows';
+  const mockUpdateState: UpdateStateSnapshot = (() => {
+    if (updatePreview === 'available' || updatePreview === 'linux') {
+      return {
+        status: 'available',
+        currentVersion,
+        latestVersion: 'v2.2.0',
+        releaseName: 'Vela v2.2.0',
+        releaseUrl: 'https://github.com/vael01id/veladrop/releases/tag/v2.2.0',
+        assetName:
+          mockPlatform === 'linux'
+            ? 'Vela-2.2.0-linux-x86_64.AppImage'
+            : 'Vela-Setup-2.2.0.exe',
+        assetUrl:
+          mockPlatform === 'linux'
+            ? 'https://github.com/vael01id/veladrop/releases/download/v2.2.0/Vela-2.2.0-linux-x86_64.AppImage'
+            : 'https://github.com/vael01id/veladrop/releases/download/v2.2.0/Vela-Setup-2.2.0.exe',
+        lastCheckedAt: now - 60_000,
+      };
+    }
+    if (updatePreview === 'downloading') {
+      return {
+        status: 'downloading',
+        currentVersion,
+        latestVersion: 'v2.2.0',
+        downloadPct: 42,
+        lastCheckedAt: now - 60_000,
+      };
+    }
+    if (updatePreview === 'verifying') {
+      return {
+        status: 'verifying',
+        currentVersion,
+        latestVersion: 'v2.2.0',
+        downloadPct: 100,
+        lastCheckedAt: now - 60_000,
+      };
+    }
+    if (updatePreview === 'ready') {
+      return {
+        status: 'ready_to_install',
+        currentVersion,
+        latestVersion: 'v2.2.0',
+        downloadPct: 100,
+        lastCheckedAt: now - 60_000,
+      };
+    }
+    return (
+      base.updateState ?? {
+        status: 'up_to_date',
+        currentVersion,
+        lastCheckedAt: now - 3_600_000,
+      }
+    );
+  })();
+
   return {
     ...base,
     connectionState: 'connected',
@@ -169,5 +228,9 @@ export function buildMockPreviewState(
     ],
     dropDir: base.dropDir || 'C:\\Users\\User\\Downloads\\Vela',
     defaultDropDir: base.defaultDropDir || 'C:\\Users\\User\\Downloads\\Vela',
+    appVersion: currentVersion,
+    platform: mockPlatform,
+    autoCheckUpdates: base.autoCheckUpdates ?? true,
+    updateState: mockUpdateState,
   };
 }

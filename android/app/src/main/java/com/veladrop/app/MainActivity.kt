@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity() {
                 val history by app.repository.history.collectAsState()
                 val outgoing by app.repository.activeOutgoing.collectAsState()
                 val outgoingBatch by app.repository.activeOutgoingBatch.collectAsState()
+                val updateState by app.repository.updateState.collectAsState()
                 var quickItems by remember { mutableStateOf<List<QuickBeamItem>>(emptyList()) }
                 var refreshCounter by remember { mutableIntStateOf(0) }
                 var autoClip by remember { mutableStateOf(app.config.autoClipboardSync) }
@@ -223,6 +224,12 @@ class MainActivity : ComponentActivity() {
                     pendingGuestRequest = pendingGuestRequest,
                     wifiDirectEnabled = wifiDirectEnabled,
                     wifiDirectState = wifiDirectState,
+                    updateState = updateState,
+                    onPassiveUpdateCheck = { app.repository.checkForUpdates(force = false) },
+                    onToggleAutoCheckUpdates = { enabled -> app.repository.setAutoCheckUpdates(enabled) },
+                    onCheckForUpdates = { app.repository.checkForUpdates(force = true) },
+                    onDownloadOrInstallUpdate = { app.repository.downloadAndInstallUpdate(this@MainActivity) },
+                    onDismissUpdateBanner = { version -> app.repository.dismissUpdateBanner(version) },
                     onCopyText = { text ->
                         app.copyTextToClipboard("Vela", text)
                         app.showToast("Copied $text")

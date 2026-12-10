@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { EnrichedDevice } from '../../../shared/ipc';
+import type { EnrichedDevice, UpdateStateSnapshot } from '../../../shared/ipc';
 
 export type TrayView = 'main' | 'settings' | 'connect' | 'activity';
 export type AppearancePref = 'auto' | 'dark' | 'light';
@@ -77,4 +77,33 @@ export function formatCountdown(expiresAt: number | null, nowMs: number): string
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function normalizeVersionString(raw?: string | null): string {
+  return (raw || '').trim().replace(/^v/i, '');
+}
+
+export function formatVersionTag(raw?: string | null): string {
+  const clean = normalizeVersionString(raw);
+  return clean ? `v${clean}` : '';
+}
+
+export function shouldShowUpdateBanner(
+  updateState?: UpdateStateSnapshot | null,
+  localDismissedVersion?: string | null
+): boolean {
+  if (!updateState) return false;
+  if (
+    updateState.status === 'downloading' ||
+    updateState.status === 'verifying' ||
+    updateState.status === 'ready_to_install'
+  ) {
+    return true;
+  }
+  if (updateState.status !== 'available') return false;
+  const latest = normalizeVersionString(updateState.latestVersion);
+  if (!latest) return false;
+  const dismissed = normalizeVersionString(updateState.dismissedVersion);
+  const localDismissed = normalizeVersionString(localDismissedVersion);
+  return dismissed !== latest && localDismissed !== latest;
 }

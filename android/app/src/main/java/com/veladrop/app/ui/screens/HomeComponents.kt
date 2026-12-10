@@ -36,8 +36,10 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -48,12 +50,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.veladrop.app.data.TransferHistoryItem
+import com.veladrop.app.data.UpdatePhase
+import com.veladrop.app.data.UpdateUiState
 import com.veladrop.app.net.BleProximityStatus
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcStatus
@@ -314,6 +319,197 @@ private fun JitSetupFeatureRow(
             softWrap = false,
         )
     }
+}
+
+@Composable
+internal fun MonochromeUpdateBanner(
+    updateState: UpdateUiState,
+    onDownloadOrInstall: () -> Unit,
+    onDismiss: (String) -> Unit,
+) {
+    val release = updateState.availableRelease ?: return
+    val palette = HmosTheme.colors
+    val phase = updateState.phase
+    val isBusy = phase == UpdatePhase.DOWNLOADING || phase == UpdatePhase.VERIFYING
+    val subtitleText = when (phase) {
+        UpdatePhase.AVAILABLE -> {
+            val size = release.apkAsset?.size ?: 0L
+            if (size > 0L) "${formatUpdateBytes(size)} · SHA-256 verified" else "SHA-256 verified APK update"
+        }
+        UpdatePhase.DOWNLOADING -> {
+            if (updateState.totalBytes > 0L) {
+                "Downloading ${updateState.downloadPct}% · ${formatUpdateBytes(updateState.downloadedBytes)} / ${formatUpdateBytes(updateState.totalBytes)}"
+            } else {
+                "Downloading update..."
+            }
+        }
+        UpdatePhase.VERIFYING -> "Verifying SHA-256 checksum..."
+        UpdatePhase.READY_TO_INSTALL -> {
+            if (updateState.needsInstallPermissionHint) {
+                "Allow installs from Vela, then tap Install"
+            } else {
+                "SHA-256 verified. Ready to install"
+            }
+        }
+        UpdatePhase.ERROR -> updateState.statusMessage?.takeIf { it.isNotBlank() } ?: "Update failed"
+        else -> updateState.statusMessage.orEmpty()
+    }
+
+    CelestialGlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        cornerRadius = 20.dp,
+        accentRim = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF232936))
+                        .border(0.8.dp, Color(0x24FFFFFF), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (phase == UpdatePhase.READY_TO_INSTALL) {
+                            Icons.Rounded.CheckCircle
+                        } else {
+                            Icons.Rounded.SystemUpdate
+                        },
+                        contentDescription = null,
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Vela v${release.version} available",
+                        color = palette.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitleText,
+                        color = if (phase == UpdatePhase.ERROR) palette.error else palette.textSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                when (phase) {
+                    UpdatePhase.AVAILABLE -> {
+                        PearlPrimaryButton(
+                            text = "Update",
+                            height = 30.dp,
+                            onClick = onDownloadOrInstall,
+                        )
+                    }
+                    UpdatePhase.READY_TO_INSTALL -> {
+                        PearlPrimaryButton(
+                            text = "Install",
+                            height = 30.dp,
+                            onClick = onDownloadOrInstall,
+                        )
+                    }
+                    UpdatePhase.ERROR -> {
+                        PearlPrimaryButton(
+                            text = "Retry",
+                            height = 30.dp,
+                            onClick = onDownloadOrInstall,
+                        )
+                    }
+                    UpdatePhase.DOWNLOADING -> {
+                        Text(
+                            text = "${updateState.downloadPct}%",
+                            color = palette.textSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    UpdatePhase.VERIFYING -> {
+                        Text(
+                            text = "Verify",
+                            color = palette.textSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    else -> Unit
+                }
+
+                if (!isBusy) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable { onDismiss(release.version) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss update",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+
+            if (isBusy) {
+                if (phase == UpdatePhase.DOWNLOADING && updateState.totalBytes > 0L) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(palette.hairline),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((updateState.downloadPct / 100f).coerceIn(0.02f, 1f))
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(palette.pearlBg),
+                        )
+                    }
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape),
+                        color = palette.pearlBg,
+                        trackColor = palette.hairline,
+                        strokeCap = StrokeCap.Round,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatUpdateBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
+    val mb = kb / 1024.0
+    return String.format(Locale.US, "%.1f MB", mb)
 }
 
 @Composable

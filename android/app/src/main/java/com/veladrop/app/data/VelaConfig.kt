@@ -120,6 +120,24 @@ class VelaConfig(context: Context) {
             prefs.edit().putBoolean(KEY_SETUP_CARD_DISMISSED, value).apply()
         }
 
+    var autoCheckUpdates: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, value).apply()
+        }
+
+    var lastUpdateCheckAt: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK_AT, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_AT, value).apply()
+        }
+
+    var dismissedUpdateVersion: String
+        get() = prefs.getString(KEY_DISMISSED_UPDATE_VERSION, null)?.trim().orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_DISMISSED_UPDATE_VERSION, value.trim()).apply()
+        }
+
     fun loadPairedDevices(): List<PairedDeviceRecord> {
         val raw = prefs.getString(KEY_PAIRED_DEVICES, null) ?: return emptyList()
         return runCatching {
@@ -284,6 +302,9 @@ class VelaConfig(context: Context) {
         private const val KEY_ACTIVE_TARGET = "active_target_id"
         private const val KEY_PERMISSION_ONBOARDING_PROMPTED = "permission_onboarding_prompted"
         private const val KEY_SETUP_CARD_DISMISSED = "setup_card_dismissed"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_LAST_UPDATE_CHECK_AT = "last_update_check_at"
+        private const val KEY_DISMISSED_UPDATE_VERSION = "dismissed_update_version"
         private const val KEY_PAIRED_DEVICES = "paired_devices_json"
         const val DEFAULT_DROP_DIR = "/storage/emulated/0/Download/Vela"
         const val GALLERY_DIR = "/storage/emulated/0/Pictures/Vela"

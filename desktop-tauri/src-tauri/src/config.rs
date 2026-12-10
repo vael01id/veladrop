@@ -27,6 +27,9 @@ pub struct DesktopConfig {
     pub ble_proximity_enabled: bool,
     pub start_on_login: bool,
     pub start_on_login_configured: bool,
+    pub auto_check_updates: bool,
+    pub last_update_check_at: Option<u64>,
+    pub dismissed_update_version: Option<String>,
     pub active_target_id: Option<String>,
     pub config_path: PathBuf,
     pub paired_path: PathBuf,
@@ -67,6 +70,12 @@ pub struct StoredConfig {
     pub ble_proximity_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_on_login: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_check_updates: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_check_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_update_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_target_id: Option<String>,
 }
@@ -376,6 +385,14 @@ pub fn load_config() -> DesktopConfig {
         ble_proximity_enabled: stored.ble_proximity_enabled.unwrap_or(true),
         start_on_login: resolve_start_on_login_default(stored.start_on_login),
         start_on_login_configured: stored.start_on_login.is_some(),
+        auto_check_updates: stored.auto_check_updates.unwrap_or(true),
+        last_update_check_at: stored.last_update_check_at,
+        dismissed_update_version: stored
+            .dismissed_update_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         active_target_id: stored.active_target_id,
         config_path,
         paired_path,

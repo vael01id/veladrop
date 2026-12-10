@@ -3,8 +3,13 @@ package com.veladrop.app.data
 import android.content.Context
 import android.os.Build
 import android.provider.MediaStore
+import com.veladrop.app.BuildConfig
+import com.veladrop.app.net.ApkDownloadResult
+import com.veladrop.app.net.ApkInstallLaunchResult
 import com.veladrop.app.net.BleBeaconCodec
 import com.veladrop.app.net.NetworkUtils
+import com.veladrop.app.net.UpdateCheckResult
+import com.veladrop.app.net.UpdateManager
 import com.veladrop.app.protocol.BatchAnnouncePayload
 import com.veladrop.app.protocol.BatchItemStatus
 import com.veladrop.app.protocol.DeviceRecord
@@ -15,11 +20,17 @@ import com.veladrop.app.protocol.OutgoingBatchState
 import com.veladrop.app.protocol.PairedDeviceRecord
 import com.veladrop.app.protocol.PendingPairRequest
 import com.veladrop.app.protocol.ProtocolConstants
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
+import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
@@ -92,6 +103,22 @@ class VelaRepository(
 
     private val _history = MutableStateFlow<List<TransferHistoryItem>>(loadHistory())
     val history: StateFlow<List<TransferHistoryItem>> = _history.asStateFlow()
+
+    private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    @Volatile
+    private var passiveUpdateCheckAttempted = false
+
+    private val _updateState = MutableStateFlow(
+        UpdateUiState(
+            autoCheckEnabled = config.autoCheckUpdates,
+            currentVersion = BuildConfig.VERSION_NAME,
+            dismissedVersion = config.dismissedUpdateVersion,
+            lastCheckedAtMs = config.lastUpdateCheckAt,
+        ),
+    )
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
     init {
         val loaded = config.loadPairedDevices()
@@ -804,6 +831,232 @@ class VelaRepository(
 
     fun setMainActivityVisible(visible: Boolean) {
         _mainActivityVisible.value = visible
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        config.autoCheckUpdates = enabled
+        _updateState.update { it.copy(autoCheckEnabled = enabled) }
+    }
+
+    fun dismissUpdateBanner(version: String) {
+        val cleaned = version.trim().removePrefix("v").removePrefix("V")
+        config.dismissedUpdateVersion = cleaned
+        _updateState.update { it.copy(dismissedVersion = cleaned) }
+    }
+
+    fun checkForUpdates(force: Boolean = true) {
+        val cur = _updateState.value
+        if (cur.phase == UpdatePhase.DOWNLOADING || cur.phase == UpdatePhase.VERIFYING) {
+            return
+        }
+        if (updateCheckJob?.isActive == true) {
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        if (!force) {
+            if (passiveUpdateCheckAttempted) return
+            if (!UpdateManager.shouldAutoCheck(config.autoCheckUpdates, config.lastUpdateCheckAt, nowMs)) {
+                return
+            }
+            passiveUpdateCheckAttempted = true
+        }
+
+        updateCheckJob = updateScope.launch {
+            if (force) {
+                _updateState.update {
+                    it.copy(
+                        phase = UpdatePhase.CHECKING,
+                        statusMessage = "Checking for updates...",
+                        needsInstallPermissionHint = false,
+                    )
+                }
+            }
+            when (val result = UpdateManager.checkLatestRelease(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val checkedAt = System.currentTimeMillis()
+                    config.lastUpdateCheckAt = checkedAt
+                    val dismissed = if (force) {
+                        config.dismissedUpdateVersion = ""
+                        ""
+                    } else {
+                        config.dismissedUpdateVersion
+                    }
+                    _updateState.update {
+                        it.copy(
+                            phase = UpdatePhase.AVAILABLE,
+                            availableRelease = result.release,
+                            downloadedBytes = 0L,
+                            totalBytes = result.release.apkAsset?.size ?: -1L,
+                            downloadPct = 0,
+                            verifiedApkPath = null,
+                            verifiedSha256 = null,
+                            statusMessage = "Vela v${result.release.version} available",
+                            dismissedVersion = dismissed,
+                            lastCheckedAtMs = checkedAt,
+                            needsInstallPermissionHint = false,
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    val checkedAt = System.currentTimeMillis()
+                    config.lastUpdateCheckAt = checkedAt
+                    _updateState.update {
+                        it.copy(
+                            phase = UpdatePhase.UP_TO_DATE,
+                            availableRelease = null,
+                            verifiedApkPath = null,
+                            verifiedSha256 = null,
+                            statusMessage = "Up to date",
+                            lastCheckedAtMs = checkedAt,
+                            needsInstallPermissionHint = false,
+                        )
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    if (force) {
+                        _updateState.update {
+                            it.copy(
+                                phase = UpdatePhase.ERROR,
+                                statusMessage = result.message,
+                                needsInstallPermissionHint = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val state = _updateState.value
+        if (state.phase == UpdatePhase.DOWNLOADING || state.phase == UpdatePhase.VERIFYING) {
+            return
+        }
+
+        val verifiedPath = state.verifiedApkPath
+        if (state.phase == UpdatePhase.READY_TO_INSTALL && !verifiedPath.isNullOrBlank()) {
+            val apkFile = File(verifiedPath)
+            if (apkFile.isFile) {
+                when (val launch = UpdateManager.launchApkInstall(context, apkFile)) {
+                    ApkInstallLaunchResult.Launched -> {
+                        _updateState.update {
+                            it.copy(
+                                needsInstallPermissionHint = false,
+                                statusMessage = "Installer opened",
+                            )
+                        }
+                    }
+                    ApkInstallLaunchResult.NeedsPermission -> {
+                        _updateState.update {
+                            it.copy(
+                                needsInstallPermissionHint = true,
+                                statusMessage = "Allow installs from Vela, then tap Install",
+                            )
+                        }
+                    }
+                    is ApkInstallLaunchResult.Error -> {
+                        _updateState.update {
+                            it.copy(
+                                phase = UpdatePhase.ERROR,
+                                statusMessage = launch.message,
+                                needsInstallPermissionHint = false,
+                            )
+                        }
+                    }
+                }
+                return
+            }
+        }
+
+        val release = state.availableRelease ?: return
+        val apkAsset = release.apkAsset
+        if (apkAsset == null) {
+            _updateState.update {
+                it.copy(
+                    phase = UpdatePhase.ERROR,
+                    statusMessage = "No Android APK attached to release",
+                )
+            }
+            return
+        }
+        if (updateDownloadJob?.isActive == true) {
+            return
+        }
+
+        val appContext = context.applicationContext
+        updateDownloadJob = updateScope.launch {
+            _updateState.update {
+                it.copy(
+                    phase = UpdatePhase.DOWNLOADING,
+                    downloadedBytes = 0L,
+                    totalBytes = apkAsset.size,
+                    downloadPct = 0,
+                    verifiedApkPath = null,
+                    verifiedSha256 = null,
+                    statusMessage = "Downloading Vela v${release.version}...",
+                    needsInstallPermissionHint = false,
+                )
+            }
+
+            val result = UpdateManager.downloadAndVerifyApk(
+                context = appContext,
+                apkUrl = apkAsset.downloadUrl,
+                apkName = apkAsset.name,
+                checksumsUrl = release.checksumsAsset?.downloadUrl,
+                onProgress = { downloaded, total, pct ->
+                    _updateState.update { cur ->
+                        if (cur.phase == UpdatePhase.DOWNLOADING) {
+                            cur.copy(
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                                downloadPct = pct,
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                },
+                onVerifying = {
+                    _updateState.update { cur ->
+                        cur.copy(
+                            phase = UpdatePhase.VERIFYING,
+                            downloadPct = 100,
+                            statusMessage = "Verifying SHA-256...",
+                        )
+                    }
+                },
+            )
+
+            when (result) {
+                is ApkDownloadResult.Verified -> {
+                    _updateState.update {
+                        it.copy(
+                            phase = UpdatePhase.READY_TO_INSTALL,
+                            downloadPct = 100,
+                            verifiedApkPath = result.file.absolutePath,
+                            verifiedSha256 = result.sha256,
+                            statusMessage = if (result.verifiedByChecksums) {
+                                "SHA-256 verified. Ready to install"
+                            } else {
+                                "Ready to install"
+                            },
+                            needsInstallPermissionHint = false,
+                        )
+                    }
+                }
+                is ApkDownloadResult.Error -> {
+                    _updateState.update {
+                        it.copy(
+                            phase = UpdatePhase.ERROR,
+                            verifiedApkPath = null,
+                            verifiedSha256 = null,
+                            statusMessage = result.message,
+                            needsInstallPermissionHint = false,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun addHistory(item: TransferHistoryItem) {

@@ -80,6 +80,7 @@ import com.veladrop.app.data.OutgoingBeamState
 import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.data.TransferHistoryItem
+import com.veladrop.app.data.UpdateUiState
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.BleProximityStatus
@@ -144,6 +145,12 @@ fun VelaHomeScreen(
     pendingGuestRequest: PendingGuestRequest? = null,
     wifiDirectEnabled: Boolean = false,
     wifiDirectState: WifiDirectState = WifiDirectState.Idle,
+    updateState: UpdateUiState = UpdateUiState(),
+    onPassiveUpdateCheck: () -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadOrInstallUpdate: () -> Unit = {},
+    onDismissUpdateBanner: (String) -> Unit = {},
     onCopyText: (String) -> Unit = {},
     onPairByIp: (address: String, onResult: (ok: Boolean, msg: String) -> Unit) -> Unit = { _, _ -> },
     onStartWebDrop: () -> Unit = {},
@@ -190,6 +197,11 @@ fun VelaHomeScreen(
     var showManualSetupDialog by remember { mutableStateOf(false) }
     var pickerTargetItem by remember { mutableStateOf<QuickBeamItem?>(null) }
     var unpairTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+
+    LaunchedEffect(Unit) {
+        delay(1_200L)
+        onPassiveUpdateCheck()
+    }
 
     var guestRemainingSec by remember(guestModeExpiresAtMs) {
         mutableIntStateOf(
@@ -367,6 +379,17 @@ fun VelaHomeScreen(
                             contentPadding = PaddingValues(bottom = 26.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
+                            // Slim Cool Slate-Obsidian update banner when newer release is available or active
+                            if (updateState.isBannerVisible) {
+                                item(key = "vela_update_banner") {
+                                    MonochromeUpdateBanner(
+                                        updateState = updateState,
+                                        onDownloadOrInstall = onDownloadOrInstallUpdate,
+                                        onDismiss = onDismissUpdateBanner,
+                                    )
+                                }
+                            }
+
                             // Calm optional monochrome card for Vela features (never forced at startup)
                             val overlayPerm = permissions.firstOrNull { it.id == "overlay" }
                             val batteryPerm = permissions.firstOrNull { it.id == "battery" }
@@ -1081,6 +1104,10 @@ fun VelaHomeScreen(
             currentLanServer = currentLanServer,
             currentTsServer = currentTsServer,
             permissions = permissions,
+            updateState = updateState,
+            onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
+            onCheckForUpdates = onCheckForUpdates,
+            onDownloadOrInstallUpdate = onDownloadOrInstallUpdate,
             onSaveSettings = onSaveSettings,
             onSimulateIncomingPreview = onSimulateIncomingPreview,
             onDismiss = { showSettings = false },

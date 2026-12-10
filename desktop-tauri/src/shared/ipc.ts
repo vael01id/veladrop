@@ -175,6 +175,34 @@ export interface NativeDragPreview {
 export type OverlayMode = 'idle' | 'portal' | 'capsule';
 export type BleProximityStatus = 'available' | 'disabled' | 'unavailable';
 
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready_to_install'
+  | 'error';
+
+export interface UpdateStateSnapshot {
+  status: UpdateStatus;
+  currentVersion: string;
+  latestVersion?: string;
+  releaseName?: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+  assetName?: string;
+  assetUrl?: string;
+  assetSizeBytes?: number;
+  sha256Expected?: string;
+  downloadedBytes?: number;
+  downloadPct?: number;
+  lastCheckedAt?: number;
+  dismissedVersion?: string;
+  error?: string;
+}
+
 export interface DesktopStateSnapshot {
   connectionState: 'connecting' | 'connected' | 'reconnecting' | 'offline';
   signalingRoute: 'lan' | 'tailscale' | null;
@@ -214,6 +242,10 @@ export interface DesktopStateSnapshot {
   demoSwipeX?: number;
   demoMinimized?: boolean;
   nativeDragPreview?: NativeDragPreview | null;
+  appVersion?: string;
+  platform?: 'windows' | 'linux' | 'macos' | string;
+  autoCheckUpdates?: boolean;
+  updateState?: UpdateStateSnapshot;
 }
 
 export interface VelaApi {
@@ -261,6 +293,10 @@ export interface VelaApi {
   setSortByCategory: (enabled: boolean) => Promise<boolean>;
   setBleProximityEnabled: (enabled: boolean) => Promise<boolean>;
   setStartOnLogin: (enabled: boolean) => Promise<boolean>;
+  setAutoCheckUpdates: (enabled: boolean) => Promise<boolean>;
+  checkForUpdates: (force?: boolean) => Promise<UpdateStateSnapshot>;
+  installUpdate: () => Promise<{ ok: boolean; error?: string }>;
+  dismissUpdate: (version: string) => Promise<{ ok: boolean }>;
   getClipboardPreview: () => Promise<string>;
   copyFile: (savedPath: string) => Promise<boolean>;
   copyItem: (payload: { kind: TransferKind; savedPath?: string; text?: string }) => Promise<boolean>;

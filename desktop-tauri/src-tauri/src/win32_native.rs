@@ -1687,6 +1687,51 @@ mod imp {
         }
     }
 
+    pub fn launch_installer_exe(path: &str) -> Result<(), String> {
+        let clean = clean_abs_path(path);
+        if clean.is_empty() {
+            return Err("Empty installer path".to_string());
+        }
+        if !clean.to_ascii_lowercase().ends_with(".exe") {
+            return Err("Installer must be an .exe file".to_string());
+        }
+        let p = std::path::Path::new(&clean);
+        if !p.is_file() {
+            return Err("Installer file not found".to_string());
+        }
+        let parent_dir = p
+            .parent()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let wide_path = to_wide_null(&clean);
+        let wide_dir = if parent_dir.is_empty() {
+            None
+        } else {
+            Some(to_wide_null(&parent_dir))
+        };
+        unsafe {
+            let ret = ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                PCWSTR(wide_path.as_ptr()),
+                PCWSTR::null(),
+                wide_dir
+                    .as_ref()
+                    .map(|w| PCWSTR(w.as_ptr()))
+                    .unwrap_or(PCWSTR::null()),
+                SW_SHOWNORMAL,
+            );
+            if (ret.0 as isize) > 32 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Failed to launch installer (ShellExecuteW code {})",
+                    ret.0 as isize
+                ))
+            }
+        }
+    }
+
     pub fn reveal_in_folder(path: &str) -> Result<(), String> {
         let clean = clean_abs_path(path);
         if clean.is_empty() {
@@ -2074,6 +2119,10 @@ mod imp {
         Err("Windows only".to_string())
     }
 
+    pub fn launch_installer_exe(_path: &str) -> Result<(), String> {
+        Err("Windows only".to_string())
+    }
+
     pub fn reveal_in_folder(_path: &str) -> Result<(), String> {
         Err("Windows only".to_string())
     }
@@ -2097,7 +2146,7 @@ pub use imp::{
     configure_overlay_window_styles, extract_shell_thumbnail_jpeg, get_cursor_pos,
     hide_overlay_click_through,
     install_overlay_noactivate_subclass, is_overlay_click_through, is_start_on_login_enabled,
-    is_system_dark_mode, open_external_url, open_path, primary_monitor_bounds, primary_work_area,
+    is_system_dark_mode, launch_installer_exe, open_external_url, open_path, primary_monitor_bounds, primary_work_area,
     read_clipboard_image_png, read_clipboard_text, refresh_explorer,
     remove_overlay_noactivate_subclass, reveal_in_folder, set_overlay_interactive_hover,
     set_start_on_login, show_overlay_noactivate, show_overlay_noactivate_below,

@@ -1,6 +1,7 @@
 package com.veladrop.app.data
 
 import android.net.Uri
+import com.veladrop.app.net.ReleaseInfo
 import com.veladrop.app.protocol.ProtocolConstants
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.Serializable
@@ -309,3 +310,46 @@ data class QuickGalleryPage(
     val nextOffset: Int,
     val hasMore: Boolean,
 )
+
+enum class UpdatePhase {
+    IDLE,
+    CHECKING,
+    UP_TO_DATE,
+    AVAILABLE,
+    DOWNLOADING,
+    VERIFYING,
+    READY_TO_INSTALL,
+    ERROR,
+}
+
+data class UpdateUiState(
+    val phase: UpdatePhase = UpdatePhase.IDLE,
+    val autoCheckEnabled: Boolean = true,
+    val currentVersion: String = "",
+    val availableRelease: ReleaseInfo? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val downloadPct: Int = 0,
+    val verifiedApkPath: String? = null,
+    val verifiedSha256: String? = null,
+    val statusMessage: String? = null,
+    val dismissedVersion: String = "",
+    val lastCheckedAtMs: Long = 0L,
+    val needsInstallPermissionHint: Boolean = false,
+) {
+    val isBannerVisible: Boolean
+        get() {
+            val release = availableRelease ?: return false
+            val versionKey = release.version.ifBlank { release.tagName }
+            if (dismissedVersion == versionKey &&
+                (phase == UpdatePhase.AVAILABLE || phase == UpdatePhase.ERROR)
+            ) {
+                return false
+            }
+            return phase == UpdatePhase.AVAILABLE ||
+                phase == UpdatePhase.DOWNLOADING ||
+                phase == UpdatePhase.VERIFYING ||
+                phase == UpdatePhase.READY_TO_INSTALL ||
+                phase == UpdatePhase.ERROR
+        }
+}

@@ -1,7 +1,12 @@
 import { ArrowLeft, Check, ChevronRight, Copy } from 'lucide-react';
-import type { DesktopStateSnapshot } from '../../../shared/ipc';
+import type { DesktopStateSnapshot, UpdateStateSnapshot } from '../../../shared/ipc';
 import { MonochromeSwitch, VelaMark } from './PopoverPrimitives';
-import { type AppearancePref, formatCompactDropDir } from './popoverUtils';
+import {
+  type AppearancePref,
+  formatCompactDropDir,
+  formatVersionTag,
+  normalizeVersionString,
+} from './popoverUtils';
 
 export interface TraySettingsViewProps {
   state: DesktopStateSnapshot;
@@ -19,6 +24,14 @@ export interface TraySettingsViewProps {
   copiedIp: boolean;
   onCopyLocalIp: () => void;
   onOpenConnect: () => void;
+  autoCheckUpdates: boolean;
+  updateState?: UpdateStateSnapshot;
+  updateCheckBusy: boolean;
+  updateInstallBusy: boolean;
+  onToggleAutoCheckUpdates: () => void;
+  onCheckForUpdates: () => void;
+  onInstallUpdate: () => void;
+  onOpenRelease: () => void;
 }
 
 export function TraySettingsView({
@@ -37,7 +50,40 @@ export function TraySettingsView({
   copiedIp,
   onCopyLocalIp,
   onOpenConnect,
+  autoCheckUpdates,
+  updateState,
+  updateCheckBusy,
+  updateInstallBusy,
+  onToggleAutoCheckUpdates,
+  onCheckForUpdates,
+  onInstallUpdate,
+  onOpenRelease,
 }: TraySettingsViewProps) {
+  const currentVersionRaw = state.appVersion || updateState?.currentVersion || '2.1.8';
+  const currentVersionClean = normalizeVersionString(currentVersionRaw) || '2.1';
+  const currentVersionTag = formatVersionTag(currentVersionRaw) || 'v2.1';
+  const latestVersionTag = formatVersionTag(updateState?.latestVersion);
+  const isLinux = (state.platform || '').toLowerCase() === 'linux';
+  const status = updateState?.status ?? 'idle';
+  const updatePct = Math.max(0, Math.min(100, Math.round(updateState?.downloadPct ?? 0)));
+  const isChecking = updateCheckBusy || status === 'checking';
+  const isInstalling =
+    status === 'downloading' || status === 'verifying' || status === 'ready_to_install';
+  const checkDisabled = isChecking || isInstalling;
+
+  const statusText = (() => {
+    if (isChecking) return 'Checking...';
+    if (status === 'up_to_date') return 'Up to date';
+    if (status === 'available') {
+      return latestVersionTag ? `${latestVersionTag} available` : 'Update available';
+    }
+    if (status === 'downloading') return `Downloading ${updatePct}%`;
+    if (status === 'verifying') return 'Verifying SHA-256...';
+    if (status === 'ready_to_install') return 'Launching installer...';
+    if (status === 'error') return `Error: ${updateState?.error || 'Update check failed'}`;
+    return 'Not checked yet';
+  })();
+
   return (
     <>
       <header className="tray-header tray-sub-header">
@@ -202,12 +248,96 @@ export function TraySettingsView({
             </span>
           </button>
         </div>
+
+        <div className="tray-section-title tray-settings-sec-title">UPDATES</div>
+        <div className="tray-group-card">
+          <div className="tray-group-row">
+            <div className="tray-group-copy">
+              <div className="tray-group-label">Automatic Update Checks</div>
+              <div className="tray-group-sub">
+                Check once every 24h (turn off for 100% offline)
+              </div>
+            </div>
+            <MonochromeSwitch
+              checked={autoCheckUpdates}
+              label="Automatic Update Checks"
+              onToggle={onToggleAutoCheckUpdates}
+            />
+          </div>
+
+          <div className="tray-group-row tray-update-settings-row">
+            <div className="tray-update-settings-top">
+              <div className="tray-group-copy">
+                <div className="tray-update-settings-head">
+                  <span className="tray-group-label">Updates</span>
+                  <span className="tray-version-pill tray-mono">{currentVersionTag}</span>
+                </div>
+                <div
+                  className={
+                    status === 'error'
+                      ? 'tray-inline-error'
+                      : 'tray-group-sub tray-update-status-line'
+                  }
+                >
+                  {statusText}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="tray-pill-btn"
+                disabled={checkDisabled}
+                onClick={onCheckForUpdates}
+              >
+                {isChecking ? 'Checking...' : 'Check for Updates'}
+              </button>
+            </div>
+
+            {isInstalling && (
+              <div className="tray-update-track">
+                <div
+                  className={`tray-update-fill ${status === 'verifying' ? 'is-verifying' : ''}`}
+                  style={{
+                    width: status === 'downloading' ? `${Math.max(4, updatePct)}%` : '100%',
+                  }}
+                />
+              </div>
+            )}
+
+            {status === 'available' && (
+              <div className="tray-update-settings-actions">
+                <button
+                  type="button"
+                  className="tray-pill-btn is-primary"
+                  disabled={updateInstallBusy}
+                  onClick={onInstallUpdate}
+                >
+                  {isLinux ? 'AppImage' : 'Update & Restart'}
+                </button>
+                {(updateState?.releaseUrl || updateState?.assetUrl) && (
+                  <button
+                    type="button"
+                    className="tray-ghost-link"
+                    onClick={onOpenRelease}
+                  >
+                    Open Release
+                  </button>
+                )}
+              </div>
+            )}
+
+            {isLinux && (
+              <div className="tray-group-sub tray-update-linux-note">
+                Linux packages: apt / dnf / AUR
+              </div>
+            )}
+          </div>
+        </div>
       </main>
 
       <footer className="tray-footer">
         <div className="tray-footer-brand">
           <VelaMark size={14} />
-          <span>Vela 2.1</span>
+          <span>Vela {currentVersionClean}</span>
         </div>
         <button type="button" className="tray-footer-cmd" onClick={handleBack}>
           <span>Back</span>
