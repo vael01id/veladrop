@@ -100,6 +100,12 @@ class VelaConfig(context: Context) {
             prefs.edit().putBoolean(KEY_PERMISSION_ONBOARDING_PROMPTED, value).apply()
         }
 
+    var setupCardDismissed: Boolean
+        get() = prefs.getBoolean(KEY_SETUP_CARD_DISMISSED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SETUP_CARD_DISMISSED, value).apply()
+        }
+
     fun loadPairedDevices(): List<PairedDeviceRecord> {
         val raw = prefs.getString(KEY_PAIRED_DEVICES, null) ?: return emptyList()
         return runCatching {
@@ -161,9 +167,16 @@ class VelaConfig(context: Context) {
         private const val KEY_WIFI_DIRECT_ENABLED = "wifi_direct_enabled"
         private const val KEY_ACTIVE_TARGET = "active_target_id"
         private const val KEY_PERMISSION_ONBOARDING_PROMPTED = "permission_onboarding_prompted"
+        private const val KEY_SETUP_CARD_DISMISSED = "setup_card_dismissed"
         private const val KEY_PAIRED_DEVICES = "paired_devices_json"
         const val DEFAULT_DROP_DIR = "/storage/emulated/0/Download/Vela"
         const val GALLERY_DIR = "/storage/emulated/0/Pictures/Vela"
         const val MOVIES_DIR = "/storage/emulated/0/Movies/Vela"
+
+        fun shouldShowSetupCard(
+            hasOverlayPermission: Boolean,
+            hasBatteryExemption: Boolean,
+            setupCardDismissed: Boolean,
+        ): Boolean = !setupCardDismissed && (!hasOverlayPermission || !hasBatteryExemption)
     }
 }

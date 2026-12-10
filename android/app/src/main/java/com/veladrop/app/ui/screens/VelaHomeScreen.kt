@@ -68,6 +68,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +80,7 @@ import com.veladrop.app.data.OutgoingBeamState
 import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.data.TransferHistoryItem
+import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.BleProximityStatus
 import com.veladrop.app.net.NfcStatus
@@ -178,6 +180,9 @@ fun VelaHomeScreen(
     onSimulateIncomingPreview: () -> Unit,
 ) {
     val palette = HmosTheme.colors
+    val context = LocalContext.current
+    val config = remember(context) { VelaConfig(context) }
+    var setupCardDismissed by remember { mutableStateOf(config.setupCardDismissed) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var showPairByIp by remember { mutableStateOf(false) }
@@ -362,12 +367,20 @@ fun VelaHomeScreen(
                             contentPadding = PaddingValues(bottom = 26.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            // Calm optional monochrome card for Celestial Portal & Edge Pill (never forced at startup)
-                            val missingOverlay = permissions.firstOrNull { it.id == "overlay" && !it.granted }
-                            if (missingOverlay != null) {
-                                item {
+                            // Calm optional monochrome card for Vela features (never forced at startup)
+                            val overlayPerm = permissions.firstOrNull { it.id == "overlay" }
+                            val batteryPerm = permissions.firstOrNull { it.id == "battery" }
+                            val hasOverlayPermission = overlayPerm?.granted ?: true
+                            val hasBatteryExemption = batteryPerm?.granted ?: true
+                            if (VelaConfig.shouldShowSetupCard(hasOverlayPermission, hasBatteryExemption, setupCardDismissed)) {
+                                item(key = "calm_jit_setup_card") {
                                     OptionalPortalOverlayCard(
-                                        onEnable = missingOverlay.onGrant,
+                                        overlayPerm = overlayPerm,
+                                        batteryPerm = batteryPerm,
+                                        onDismissLater = {
+                                            config.setupCardDismissed = true
+                                            setupCardDismissed = true
+                                        },
                                     )
                                 }
                             }

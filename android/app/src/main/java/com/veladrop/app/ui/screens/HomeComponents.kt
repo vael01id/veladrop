@@ -174,7 +174,9 @@ internal fun StripDivider() {
 
 @Composable
 internal fun OptionalPortalOverlayCard(
-    onEnable: () -> Unit,
+    overlayPerm: PermissionStatusItem?,
+    batteryPerm: PermissionStatusItem?,
+    onDismissLater: () -> Unit,
 ) {
     val palette = HmosTheme.colors
     CelestialGlassCard(
@@ -183,38 +185,134 @@ internal fun OptionalPortalOverlayCard(
             .padding(horizontal = 16.dp),
         cornerRadius = 20.dp,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onEnable)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Enable Celestial Portal & Edge Pill",
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "Optional floating drop portal & quick-beam handle over other apps",
-                    color = palette.textSecondary,
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    maxLines = 2,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Enable Vela Features",
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Optional permissions for floating drop portal and reliable background transfers.",
+                        color = palette.textSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
+                    )
+                }
+                QuietGlassButton(
+                    text = "Later",
+                    height = 30.dp,
+                    horizontalPadding = 11.dp,
+                    onClick = onDismissLater,
                 )
             }
-            QuietGlassButton(
-                text = "Enable",
-                height = 32.dp,
-                horizontalPadding = 12.dp,
-                onClick = onEnable,
+
+            if (overlayPerm != null) {
+                JitSetupFeatureRow(
+                    title = "Portal Overlay & Edge Quick Beam",
+                    subtitle = overlayPerm.description.ifBlank {
+                        "Show Celestial Portal and edge handle over other apps"
+                    },
+                    granted = overlayPerm.granted,
+                    onClick = overlayPerm.onGrant,
+                )
+            }
+
+            if (batteryPerm != null) {
+                JitSetupFeatureRow(
+                    title = "Unrestricted Background",
+                    subtitle = batteryPerm.description.ifBlank {
+                        "Keep receiving smoothly when screen is off"
+                    },
+                    granted = batteryPerm.granted,
+                    onClick = batteryPerm.onGrant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun JitSetupFeatureRow(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = HmosTheme.colors
+    val rowShape = RoundedCornerShape(13.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(palette.backgroundElevated)
+            .border(
+                0.75.dp,
+                if (granted) palette.onlineDot.copy(alpha = 0.20f) else palette.hairline,
+                rowShape,
+            )
+            .clickable(enabled = !granted, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (granted) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Active",
+                tint = palette.onlineDot,
+                modifier = Modifier.size(16.dp),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .padding(3.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x38FFFFFF)),
             )
         }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = palette.textPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = if (granted) "Active" else "Enable",
+            color = if (granted) palette.textSecondary else palette.textPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

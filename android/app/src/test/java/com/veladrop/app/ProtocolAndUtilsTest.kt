@@ -2362,4 +2362,17 @@ class ProtocolAndUtilsTest {
         assertFalse(skipFlag.get())
         assertFalse(remoteFlag.get())
     }
+
+    @Test
+    fun setupCardVisibilityMatrix() {
+        assertTrue(VelaConfig.shouldShowSetupCard(hasOverlayPermission = false, hasBatteryExemption = true, setupCardDismissed = false))
+        assertTrue(VelaConfig.shouldShowSetupCard(hasOverlayPermission = true, hasBatteryExemption = false, setupCardDismissed = false))
+        assertTrue(VelaConfig.shouldShowSetupCard(hasOverlayPermission = false, hasBatteryExemption = false, setupCardDismissed = false))
+        assertFalse(VelaConfig.shouldShowSetupCard(hasOverlayPermission = true, hasBatteryExemption = true, setupCardDismissed = false))
+
+        assertFalse(VelaConfig.shouldShowSetupCard(hasOverlayPermission = false, hasBatteryExemption = false, setupCardDismissed = true))
+        assertFalse(VelaConfig.shouldShowSetupCard(hasOverlayPermission = false, hasBatteryExemption = true, setupCardDismissed = true))
+        assertFalse(VelaConfig.shouldShowSetupCard(hasOverlayPermission = true, hasBatteryExemption = false, setupCardDismissed = true))
+        assertFalse(VelaConfig.shouldShowSetupCard(hasOverlayPermission = true, hasBatteryExemption = true, setupCardDismissed = true))
+    }
 }
