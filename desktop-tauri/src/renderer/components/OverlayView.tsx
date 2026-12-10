@@ -52,6 +52,8 @@ import {
   OUTGOING_BEAT1_PORTAL_MS,
   OUTGOING_BEAT2_SWALLOW_MS,
   OUTGOING_BEAT3_COLLAPSE_MS,
+  OUTGOING_CANCEL_HOLD_MS,
+  OUTGOING_ERROR_HOLD_MS,
   OUTGOING_LIP_PULSE_MS,
   OUTGOING_SENT_HOLD_MS,
   type OutSwallowPhase,
@@ -92,6 +94,8 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const [incomingMinimized, setIncomingMinimized] = useState(false);
   const [autoMinResetSeq, setAutoMinResetSeq] = useState(0);
   const [outgoingMinimized, setOutgoingMinimized] = useState(false);
+  const outgoingMinimizedRef = useRef(outgoingMinimized);
+  outgoingMinimizedRef.current = outgoingMinimized;
   const [outAutoMinResetSeq, setOutAutoMinResetSeq] = useState(0);
   const [reExpandSeq, setReExpandSeq] = useState(0);
   const lastReExpandSeqRef = useRef(0);
@@ -110,6 +114,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const outGenieTimersRef = useRef<number[]>([]);
   const outSwallowTokenRef = useRef(0);
   const outSwallowStartedForRef = useRef<string | null>(null);
+  const outSwallowGenieIdRef = useRef<number | null>(null);
   const flyoutTimerRef = useRef<number | null>(null);
   const genieSeqRef = useRef(1);
   const receiveTokenRef = useRef(0);
@@ -380,6 +385,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     state.activeIncomingBatch?.status,
     state.activeIncomingBatch?.completedCount,
     state.activeOutgoing?.transferId,
+    state.activeOutgoing?.status,
     state.activeOutgoingBatch?.batchId,
     state.activeOutgoingBatch?.status,
     state.pendingPairRequest?.requestId,
@@ -811,7 +817,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         b.status === 'complete'
           ? `Sent ${b.totalFiles > 1 ? `${b.completedCount} files` : 'file'}`
           : b.status === 'cancelled'
-            ? 'Transfer cancelled'
+            ? 'Cancelled'
             : b.status === 'error'
               ? b.error || 'Transfer failed'
               : b.totalFiles > 1
@@ -825,7 +831,8 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         isDark,
         title,
         meta: b.currentFilename,
-        filamentPct: b.status === 'complete' ? 100 : b.pct,
+        filamentPct:
+          b.status === 'complete' ? 100 : b.status === 'cancelled' || b.status === 'error' ? 0 : b.pct,
         showSkip: b.status === 'sending',
         showStop: hasStop,
         sentCheck: b.status === 'complete',
@@ -839,9 +846,11 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       const label =
         o.status === 'complete'
           ? `Sent ${o.filename}`
-          : o.status === 'error'
-            ? o.error || 'Transfer failed'
-            : `Sending ${o.filename} · ${o.pct}%`;
+          : o.status === 'cancelled'
+            ? 'Cancelled'
+            : o.status === 'error'
+              ? o.error || 'Transfer failed'
+              : `Sending ${o.filename} · ${o.pct}%`;
       return {
         variant: 'outgoing-pill',
         widthPx: rect?.width || 240,
@@ -849,7 +858,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         borderRadiusPx: 20,
         isDark,
         title: label,
-        showSkip: true,
+        showSkip: o.status === 'sending' || o.status === 'complete',
         sentCheck: o.status === 'complete',
       };
     },
@@ -893,6 +902,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         const cardW = hasRect ? rect!.width : spec.widthPx;
         const cardH = hasRect ? rect!.height : spec.heightPx;
         launchedGenieId = ++genieSeqRef.current;
+        outSwallowGenieIdRef.current = launchedGenieId;
 
         setOutSwallowPhase('beat2-swallow');
         setGenieCard({
@@ -923,6 +933,9 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       const tBeat3 = window.setTimeout(() => {
         if (token !== outSwallowTokenRef.current) return;
         setOutSwallowPhase('beat3-collapse');
+        if (outSwallowGenieIdRef.current === launchedGenieId) {
+          outSwallowGenieIdRef.current = null;
+        }
         setGenieCard((cur) => (cur && cur.id === launchedGenieId ? null : cur));
       }, beat1Delay + OUTGOING_BEAT2_SWALLOW_MS);
 
@@ -941,7 +954,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     [clearOutGenieTimers]
   );
 
-  // Auto-hold "Sent" pill ~1.0s on 100% completion, then execute Calm 3-Beat Portal Swallow
+  // Auto-hold terminal outgoing batch pill ("Sent" 1100ms, "Cancelled" 120ms, "Error" 1200ms) -> Calm 3-Beat Portal Swallow
   useEffect(() => {
     const b = state.activeOutgoingBatch;
     if (!b) {
@@ -953,21 +966,43 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     }
     if (b.status === 'sending') {
       if (dismissedOutBatchId === b.batchId) setDismissedOutBatchId(null);
-      if (outSwallowStartedForRef.current === b.batchId) outSwallowStartedForRef.current = null;
+      if (outSwallowStartedForRef.current !== null) {
+        outSwallowStartedForRef.current = null;
+      }
+      clearOutGenieTimers();
+      setOutSwallowPhase('idle');
+      if (outSwallowGenieIdRef.current !== null) {
+        const staleId = outSwallowGenieIdRef.current;
+        outSwallowGenieIdRef.current = null;
+        setGenieCard((cur) => (cur && cur.id === staleId ? null : cur));
+      }
       return;
     }
     if (
-      b.status === 'complete' &&
+      (b.status === 'complete' || b.status === 'cancelled' || b.status === 'error') &&
       !state.activeIncoming &&
       !state.activeIncomingBatch &&
       !state.pendingPairRequest &&
+      !state.pendingGuestRequest &&
       state.overlayMode === 'idle' &&
       dismissedOutBatchId !== b.batchId &&
       outSwallowStartedForRef.current !== b.batchId
     ) {
+      const wasMinimized = outgoingMinimizedRef.current;
+      if (b.status === 'cancelled' || b.status === 'error') {
+        setOutgoingMinimized(false);
+      }
       outSwallowStartedForRef.current = b.batchId;
       const batchId = b.batchId;
+      const holdMs =
+        b.status === 'complete'
+          ? OUTGOING_SENT_HOLD_MS
+          : b.status === 'cancelled'
+            ? OUTGOING_CANCEL_HOLD_MS
+            : OUTGOING_ERROR_HOLD_MS;
+      let fired = false;
       const holdTimer = window.setTimeout(() => {
+        fired = true;
         const latest = stateRef.current;
         const curBatch = latest.activeOutgoingBatch;
         if (
@@ -975,12 +1010,17 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           curBatch.batchId !== batchId ||
           latest.activeIncoming ||
           latest.activeIncomingBatch ||
+          latest.pendingPairRequest ||
+          latest.pendingGuestRequest ||
           latest.overlayMode !== 'idle'
         ) {
+          if (outSwallowStartedForRef.current === batchId) {
+            outSwallowStartedForRef.current = null;
+          }
           return;
         }
         const portalAlreadyOpen =
-          !outgoingMinimized && curBatch.totalBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES;
+          !wasMinimized && curBatch.totalBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES;
         startOutgoing3BeatSwallow({
           id: batchId,
           kind: 'batch',
@@ -988,8 +1028,13 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           buildSpec: () => buildOutgoingBatchCanvasSpec(curBatch, latest.isDarkTheme),
           getRect: () => outgoingBatchRef.current?.getBoundingClientRect() ?? null,
         });
-      }, OUTGOING_SENT_HOLD_MS);
-      return () => window.clearTimeout(holdTimer);
+      }, holdMs);
+      return () => {
+        window.clearTimeout(holdTimer);
+        if (!fired && outSwallowStartedForRef.current === batchId) {
+          outSwallowStartedForRef.current = null;
+        }
+      };
     }
     return undefined;
   }, [
@@ -1002,6 +1047,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     state.pendingGuestRequest?.requestId,
     state.overlayMode,
     dismissedOutBatchId,
+    clearOutGenieTimers,
     startOutgoing3BeatSwallow,
     buildOutgoingBatchCanvasSpec,
   ]);
@@ -1010,26 +1056,51 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     const o = state.activeOutgoing;
     if (!o) {
       if (dismissedOutId) setDismissedOutId(null);
+      if (outSwallowStartedForRef.current && !state.activeOutgoingBatch) {
+        outSwallowStartedForRef.current = null;
+      }
       return;
     }
     if (o.status === 'sending') {
       if (dismissedOutId === o.transferId) setDismissedOutId(null);
-      if (outSwallowStartedForRef.current === o.transferId) outSwallowStartedForRef.current = null;
+      if (outSwallowStartedForRef.current !== null) {
+        outSwallowStartedForRef.current = null;
+      }
+      clearOutGenieTimers();
+      setOutSwallowPhase('idle');
+      if (outSwallowGenieIdRef.current !== null) {
+        const staleId = outSwallowGenieIdRef.current;
+        outSwallowGenieIdRef.current = null;
+        setGenieCard((cur) => (cur && cur.id === staleId ? null : cur));
+      }
       return;
     }
     if (
-      o.status === 'complete' &&
+      (o.status === 'complete' || o.status === 'cancelled' || o.status === 'error') &&
       !state.activeOutgoingBatch &&
       !state.activeIncoming &&
       !state.activeIncomingBatch &&
       !state.pendingPairRequest &&
+      !state.pendingGuestRequest &&
       state.overlayMode === 'idle' &&
       dismissedOutId !== o.transferId &&
       outSwallowStartedForRef.current !== o.transferId
     ) {
+      const wasMinimized = outgoingMinimizedRef.current;
+      if (o.status === 'cancelled' || o.status === 'error') {
+        setOutgoingMinimized(false);
+      }
       outSwallowStartedForRef.current = o.transferId;
       const transferId = o.transferId;
+      const holdMs =
+        o.status === 'complete'
+          ? OUTGOING_SENT_HOLD_MS
+          : o.status === 'cancelled'
+            ? OUTGOING_CANCEL_HOLD_MS
+            : OUTGOING_ERROR_HOLD_MS;
+      let fired = false;
       const holdTimer = window.setTimeout(() => {
+        fired = true;
         const latest = stateRef.current;
         const curOut = latest.activeOutgoing;
         if (
@@ -1038,12 +1109,17 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           latest.activeOutgoingBatch ||
           latest.activeIncoming ||
           latest.activeIncomingBatch ||
+          latest.pendingPairRequest ||
+          latest.pendingGuestRequest ||
           latest.overlayMode !== 'idle'
         ) {
+          if (outSwallowStartedForRef.current === transferId) {
+            outSwallowStartedForRef.current = null;
+          }
           return;
         }
         const portalAlreadyOpen =
-          !outgoingMinimized && curOut.sizeBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES;
+          !wasMinimized && curOut.sizeBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES;
         startOutgoing3BeatSwallow({
           id: transferId,
           kind: 'single',
@@ -1051,8 +1127,13 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           buildSpec: (rect) => buildOutgoingSingleCanvasSpec(curOut, latest.isDarkTheme, rect),
           getRect: () => outgoingRef.current?.getBoundingClientRect() ?? null,
         });
-      }, OUTGOING_SENT_HOLD_MS);
-      return () => window.clearTimeout(holdTimer);
+      }, holdMs);
+      return () => {
+        window.clearTimeout(holdTimer);
+        if (!fired && outSwallowStartedForRef.current === transferId) {
+          outSwallowStartedForRef.current = null;
+        }
+      };
     }
     return undefined;
   }, [
@@ -1065,6 +1146,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     state.pendingGuestRequest?.requestId,
     state.overlayMode,
     dismissedOutId,
+    clearOutGenieTimers,
     startOutgoing3BeatSwallow,
     buildOutgoingSingleCanvasSpec,
   ]);
@@ -1083,13 +1165,26 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         setDismissedOutId(transferId);
         return;
       }
-      if (o.status === 'sending') {
+      const wasSending = o.status === 'sending';
+      if (wasSending) {
         void window.vela.cancelOutgoingSingle(transferId);
       }
+      const portalAlreadyOpen =
+        !outgoingMinimizedRef.current && o.sizeBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES;
       startOutgoing3BeatSwallow({
         id: transferId,
         kind: 'single',
-        buildSpec: (rect) => buildOutgoingSingleCanvasSpec(o, latest.isDarkTheme, rect),
+        skipBeat1: portalAlreadyOpen,
+        buildSpec: (rect) => {
+          const cur = stateRef.current.activeOutgoing;
+          const specSource =
+            cur && cur.transferId === transferId
+              ? cur
+              : wasSending
+                ? { ...o, status: 'cancelled' as const }
+                : o;
+          return buildOutgoingSingleCanvasSpec(specSource, stateRef.current.isDarkTheme, rect);
+        },
         getRect: () => outgoingRef.current?.getBoundingClientRect() ?? null,
       });
     },
@@ -1104,13 +1199,26 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         setDismissedOutBatchId(batchId);
         return;
       }
-      if (b.status === 'sending') {
+      const wasSending = b.status === 'sending';
+      if (wasSending) {
         void window.vela.cancelOutgoingBatch(batchId);
       }
+      const portalAlreadyOpen =
+        !outgoingMinimizedRef.current && b.totalBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES;
       startOutgoing3BeatSwallow({
         id: batchId,
         kind: 'batch',
-        buildSpec: () => buildOutgoingBatchCanvasSpec(b, latest.isDarkTheme),
+        skipBeat1: portalAlreadyOpen,
+        buildSpec: () => {
+          const cur = stateRef.current.activeOutgoingBatch;
+          const specSource =
+            cur && cur.batchId === batchId
+              ? cur
+              : wasSending
+                ? { ...b, status: 'cancelled' as const }
+                : b;
+          return buildOutgoingBatchCanvasSpec(specSource, stateRef.current.isDarkTheme);
+        },
         getRect: () => outgoingBatchRef.current?.getBoundingClientRect() ?? null,
       });
     },
@@ -1385,7 +1493,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         });
         schedulePortalCloseAfterIngest();
         const res = await window.vela.sendFiles(activeTarget.deviceId, paths);
-        if (!res.ok) showTempStatus(res.error || 'Transfer failed');
+        if (!res.ok && res.error !== 'Cancelled') showTempStatus(res.error || 'Transfer failed');
         return;
       }
 
@@ -1423,7 +1531,16 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         startY: 230,
       });
       schedulePortalCloseAfterIngest();
-    } else if (res.error && res.error !== 'Cancelled') {
+    } else if (res.error === 'Cancelled') {
+      const latest = stateRef.current;
+      if (
+        latest.overlayMode === 'portal' &&
+        (latest.activeOutgoing?.status === 'cancelled' ||
+          latest.activeOutgoingBatch?.status === 'cancelled')
+      ) {
+        window.vela.closePortal();
+      }
+    } else if (res.error) {
       showTempStatus(res.error);
     }
   }, [activeTarget, showTempStatus, startWebGLGenieIngestion, schedulePortalCloseAfterIngest]);
@@ -1610,12 +1727,18 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       ((outgoingBatch &&
         outgoingBatch.totalBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES &&
         (outgoingBatch.status === 'sending' ||
-          (outgoingBatch.status === 'complete' && dismissedOutBatchId !== outgoingBatch.batchId))) ||
+          ((outgoingBatch.status === 'complete' ||
+            outgoingBatch.status === 'cancelled' ||
+            outgoingBatch.status === 'error') &&
+            dismissedOutBatchId !== outgoingBatch.batchId))) ||
         (outgoing &&
           !outgoingBatch &&
           outgoing.sizeBytes <= SMALL_OUTGOING_PORTAL_MAX_BYTES &&
           (outgoing.status === 'sending' ||
-            (outgoing.status === 'complete' && dismissedOutId !== outgoing.transferId))))
+            ((outgoing.status === 'complete' ||
+              outgoing.status === 'cancelled' ||
+              outgoing.status === 'error') &&
+              dismissedOutId !== outgoing.transferId))))
   );
 
   const shaderMode =

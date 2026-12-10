@@ -54,7 +54,6 @@ export function OutgoingIsland({
       {outgoingBatch &&
         !isOutgoingMinimized &&
         !hasIncomingOverlay &&
-        outgoingBatch.status !== 'cancelled' &&
         dismissedOutBatchId !== outgoingBatch.batchId &&
         (() => {
           const remainingOut = Math.max(
@@ -66,7 +65,7 @@ export function OutgoingIsland({
           const showMultiCancel = outgoingBatch.status === 'sending' && remainingOut > 1;
           const isOutBelowPortal =
             overlayMode === 'portal' ||
-            outgoingBatch.status === 'complete' ||
+            outgoingBatch.status !== 'sending' ||
             outSwallowPhase !== 'idle';
           const isOutGenieHidden =
             outSwallowPhase === 'beat2-swallow' || outSwallowPhase === 'beat3-collapse';
@@ -142,11 +141,13 @@ export function OutgoingIsland({
                 <div className="island-outgoing-title">
                   {outgoingBatch.status === 'complete'
                     ? `Sent ${outgoingBatch.totalFiles > 1 ? `${outgoingBatch.completedCount} files` : 'file'}`
-                    : outgoingBatch.status === 'error'
-                      ? outgoingBatch.error || 'Transfer failed'
-                      : outgoingBatch.totalFiles > 1
-                        ? `Sending ${Math.min(outgoingBatch.totalFiles, outgoingBatch.currentIndex + 1)} / ${outgoingBatch.totalFiles} · ${outgoingBatch.pct}%`
-                        : `Sending · ${outgoingBatch.pct}%`}
+                    : outgoingBatch.status === 'cancelled'
+                      ? 'Cancelled'
+                      : outgoingBatch.status === 'error'
+                        ? outgoingBatch.error || 'Transfer failed'
+                        : outgoingBatch.totalFiles > 1
+                          ? `Sending ${Math.min(outgoingBatch.totalFiles, outgoingBatch.currentIndex + 1)} / ${outgoingBatch.totalFiles} · ${outgoingBatch.pct}%`
+                          : `Sending · ${outgoingBatch.pct}%`}
                 </div>
                 <div className="island-outgoing-meta" title={outgoingBatch.currentFilename}>
                   <span className="island-outgoing-file">{outgoingBatch.currentFilename}</span>
@@ -234,7 +235,11 @@ export function OutgoingIsland({
                   className="island-filament-fill"
                   style={{
                     width: `${
-                      outgoingBatch.status === 'complete' ? 100 : Math.max(4, outgoingBatch.pct)
+                      outgoingBatch.status === 'complete'
+                        ? 100
+                        : outgoingBatch.status === 'cancelled' || outgoingBatch.status === 'error'
+                          ? 0
+                          : Math.max(4, outgoingBatch.pct)
                     }%`,
                   }}
                 />
@@ -249,11 +254,10 @@ export function OutgoingIsland({
         !outgoingBatch &&
         overlayMode === 'idle' &&
         !hasIncomingOverlay &&
-        outgoing.status !== 'cancelled' &&
         dismissedOutId !== outgoing.transferId &&
         (() => {
           const isSingleOutBelowPortal =
-            outgoing.status === 'complete' || outSwallowPhase !== 'idle';
+            outgoing.status !== 'sending' || outSwallowPhase !== 'idle';
           const isSingleOutGenieHidden =
             outSwallowPhase === 'beat2-swallow' || outSwallowPhase === 'beat3-collapse';
           return (
@@ -317,30 +321,34 @@ export function OutgoingIsland({
               <span className="hmos-outgoing-text">
                 {outgoing.status === 'complete'
                   ? `Sent ${outgoing.filename}`
-                  : outgoing.status === 'error'
-                    ? outgoing.error || 'Transfer failed'
-                    : `Sending ${outgoing.filename} · ${outgoing.pct}%`}
+                  : outgoing.status === 'cancelled'
+                    ? 'Cancelled'
+                    : outgoing.status === 'error'
+                      ? outgoing.error || 'Transfer failed'
+                      : `Sending ${outgoing.filename} · ${outgoing.pct}%`}
               </span>
-              <button
-                type="button"
-                className="island-circle-btn is-sm"
-                title="Dismiss"
-                onMouseDown={(e) => e.stopPropagation()}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  if (e.button !== 0) return;
-                  runButtonOnce(`out-dismiss:${outgoing.transferId}`, () => {
-                    triggerOutgoingSmoothDismiss(outgoing.transferId);
-                  });
-                }}
-                onClick={() =>
-                  runButtonOnce(`out-dismiss:${outgoing.transferId}`, () => {
-                    triggerOutgoingSmoothDismiss(outgoing.transferId);
-                  })
-                }
-              >
-                <X size={11} />
-              </button>
+              {(outgoing.status === 'sending' || outgoing.status === 'complete') && (
+                <button
+                  type="button"
+                  className="island-circle-btn is-sm"
+                  title={outgoing.status === 'sending' ? 'Cancel transfer' : 'Dismiss'}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (e.button !== 0) return;
+                    runButtonOnce(`out-dismiss:${outgoing.transferId}`, () => {
+                      triggerOutgoingSmoothDismiss(outgoing.transferId);
+                    });
+                  }}
+                  onClick={() =>
+                    runButtonOnce(`out-dismiss:${outgoing.transferId}`, () => {
+                      triggerOutgoingSmoothDismiss(outgoing.transferId);
+                    })
+                  }
+                >
+                  <X size={11} />
+                </button>
+              )}
             </div>
           );
         })()}

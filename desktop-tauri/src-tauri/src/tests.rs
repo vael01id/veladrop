@@ -1057,3 +1057,199 @@ fn start_on_login_defaults_on_fresh_windows_and_respects_manual_off() {
         r"C:\Program Files\Vela\vela-desktop.exe"
     )));
 }
+
+#[tokio::test]
+async fn remote_cancel_aborts_outgoing_single_and_batch_and_stale_gen_never_clobbers() {
+    use crate::protocol::{
+        BatchCancelPayload, DeviceKind, DeviceRecord, OutgoingBatchState, OutgoingTransferState,
+    };
+    use crate::sender::BeamSender;
+    use std::sync::{Arc, RwLock};
+    use tokio::net::TcpListener;
+
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("outgoing-cancel-gen");
+    let f1 = dir.join("alpha.bin");
+    let f2 = dir.join("beta.bin");
+    fs::write(&f1, vec![0x41u8; 64 * 1024]).unwrap();
+    fs::write(&f2, vec![0x42u8; 64 * 1024]).unwrap();
+
+    // Mock peer that accepts TCP connections and intentionally stalls (holds socket open)
+    // so the upload stays in-flight until handle_remote_batch_cancel aborts it.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = listener.accept().await {
+            held.push(sock);
+        }
+    });
+
+    let last_single: Arc<RwLock<Option<OutgoingTransferState>>> = Arc::new(RwLock::new(None));
+    let last_batch: Arc<RwLock<Option<OutgoingBatchState>>> = Arc::new(RwLock::new(None));
+    let single_slot = last_single.clone();
+    let batch_slot = last_batch.clone();
+
+    let cfg = make_test_config(&dir);
+    let sender = BeamSender::new(
+        cfg,
+        |_| Some("test-secret".to_string()),
+        |_| None,
+        |_, _, _| {},
+        move |st| {
+            *single_slot.write().unwrap() = st;
+        },
+        move |b| {
+            *batch_slot.write().unwrap() = b;
+        },
+        |_| {},
+    );
+
+    let target = DeviceRecord {
+        device_id: "peer-phone".to_string(),
+        name: "Pixel 9 Pro".to_string(),
+        kind: DeviceKind::Phone,
+        online: true,
+        paired: Some(true),
+        always_on: None,
+        lan_ip: "127.0.0.1".to_string(),
+        tailscale_ip: String::new(),
+        http_port: port,
+        https_port: None,
+        cert_fingerprint: None,
+        guest_mode: None,
+        guest_expires_in_sec: None,
+        rtt_ms: None,
+        last_seen: 0,
+        accent_color: "#0A59F7".to_string(),
+    };
+
+    // 1. Single outgoing transfer aborted by remote receiver /batch-cancel -> status == "cancelled"
+    let s1 = sender.clone();
+    let t1 = target.clone();
+    let p1 = vec![f1.to_string_lossy().into_owned()];
+    let send_single_task = tokio::spawn(async move { s1.send_batch(&t1, &p1).await });
+
+    let single_tid = {
+        let mut found = None;
+        for _ in 0..80 {
+            if let Some(st) = last_single.read().unwrap().as_ref() {
+                if st.status == "sending" {
+                    found = Some(st.transfer_id.clone());
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        found.expect("single outgoing transfer should emit sending state")
+    };
+    let gen_after_single = sender.outgoing_gen_value();
+    assert!(gen_after_single >= 1);
+
+    let handled_single = sender.handle_remote_batch_cancel(&BatchCancelPayload {
+        batch_id: None,
+        from_id: "peer-phone".to_string(),
+        scope: Some("all".to_string()),
+        transfer_id: Some(single_tid.clone()),
+        reason: Some("receiver_cancelled".to_string()),
+    });
+    assert!(handled_single, "remote cancel must match active single outgoing transfer");
+
+    let single_res = tokio::time::timeout(std::time::Duration::from_secs(2), send_single_task)
+        .await
+        .expect("cancelled single upload must unwind promptly")
+        .unwrap();
+    assert!(!single_res.ok);
+    assert_eq!(single_res.error.as_deref(), Some("Cancelled"));
+    {
+        let st = last_single.read().unwrap();
+        let st = st.as_ref().expect("cancelled single state must remain visible for 3-beat swallow");
+        assert_eq!(st.transfer_id, single_tid);
+        assert_eq!(st.status, "cancelled");
+    }
+
+    // 2. Stale outgoing_gen clear timer must NOT wipe a newer outgoing transfer
+    let stale_single_gen = sender.outgoing_gen_value();
+    sender.schedule_outgoing_clear_for_test(stale_single_gen, 60);
+    let newer_single_gen = sender.bump_outgoing_gen_for_test();
+    assert!(newer_single_gen > stale_single_gen);
+    tokio::time::sleep(std::time::Duration::from_millis(110)).await;
+    assert!(
+        last_single.read().unwrap().is_some(),
+        "stale outgoing_gen timer must NOT clobber newer transfer"
+    );
+    // Matching current gen clears cleanly
+    sender.schedule_outgoing_clear_for_test(newer_single_gen, 40);
+    tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+    assert!(
+        last_single.read().unwrap().is_none(),
+        "matching outgoing_gen timer must clear state"
+    );
+
+    // 3. Batch outgoing transfer aborted by remote receiver /batch-cancel -> status == "cancelled"
+    let s2 = sender.clone();
+    let t2 = target.clone();
+    let p2 = vec![
+        f1.to_string_lossy().into_owned(),
+        f2.to_string_lossy().into_owned(),
+    ];
+    let send_batch_task = tokio::spawn(async move { s2.send_batch(&t2, &p2).await });
+
+    let batch_id = {
+        let mut found = None;
+        for _ in 0..250 {
+            if let Some(b) = last_batch.read().unwrap().as_ref() {
+                if b.status == "sending" {
+                    found = Some(b.batch_id.clone());
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        found.expect("batch outgoing transfer should emit sending state")
+    };
+    let gen_after_batch = sender.outgoing_batch_gen_value();
+    assert!(gen_after_batch >= 1);
+
+    let handled_batch = sender.handle_remote_batch_cancel(&BatchCancelPayload {
+        batch_id: Some(batch_id.clone()),
+        from_id: "peer-phone".to_string(),
+        scope: Some("all".to_string()),
+        transfer_id: None,
+        reason: Some("receiver_cancelled".to_string()),
+    });
+    assert!(handled_batch, "remote cancel must match active batch outgoing transfer");
+
+    let batch_res = tokio::time::timeout(std::time::Duration::from_secs(2), send_batch_task)
+        .await
+        .expect("cancelled batch upload must unwind promptly")
+        .unwrap();
+    assert!(!batch_res.ok);
+    assert_eq!(batch_res.error.as_deref(), Some("Cancelled"));
+    {
+        let b = last_batch.read().unwrap();
+        let b = b.as_ref().expect("cancelled batch state must remain visible for 3-beat swallow");
+        assert_eq!(b.batch_id, batch_id);
+        assert_eq!(b.status, "cancelled");
+    }
+
+    // 4. Stale outgoing_batch_gen clear timer must NOT wipe a newer batch transfer
+    let stale_batch_gen = sender.outgoing_batch_gen_value();
+    sender.schedule_outgoing_batch_clear_for_test(stale_batch_gen, 60);
+    let newer_batch_gen = sender.bump_outgoing_batch_gen_for_test();
+    assert!(newer_batch_gen > stale_batch_gen);
+    tokio::time::sleep(std::time::Duration::from_millis(110)).await;
+    assert!(
+        last_batch.read().unwrap().is_some(),
+        "stale outgoing_batch_gen timer must NOT clobber newer batch transfer"
+    );
+    sender.schedule_outgoing_batch_clear_for_test(newer_batch_gen, 40);
+    tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+    assert!(
+        last_batch.read().unwrap().is_none(),
+        "matching outgoing_batch_gen timer must clear batch state"
+    );
+
+    server_task.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

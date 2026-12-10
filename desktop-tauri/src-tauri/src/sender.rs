@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -22,6 +22,18 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 const SKIPPED_ENTRIES: &[&str] = &[".ds_store", "thumbs.db", "desktop.ini"];
+
+async fn wait_for_cancel(batch_cancel: &AtomicBool, item_cancel: &AtomicBool) -> &'static str {
+    loop {
+        if batch_cancel.load(Ordering::SeqCst) {
+            return "CANCELLED";
+        }
+        if item_cancel.load(Ordering::SeqCst) {
+            return "SKIPPED";
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PeerTlsInfo {
@@ -150,6 +162,9 @@ pub struct BeamSender {
     active_item_cancel: RwLock<Option<Arc<AtomicBool>>>,
     active_batch_target: RwLock<Option<DeviceRecord>>,
     skipped_items: RwLock<HashSet<String>>,
+
+    outgoing_gen: Arc<AtomicU64>,
+    outgoing_batch_gen: Arc<AtomicU64>,
 }
 
 impl BeamSender {
@@ -180,7 +195,61 @@ impl BeamSender {
             active_item_cancel: RwLock::new(None),
             active_batch_target: RwLock::new(None),
             skipped_items: RwLock::new(HashSet::new()),
+            outgoing_gen: Arc::new(AtomicU64::new(0)),
+            outgoing_batch_gen: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    fn schedule_outgoing_clear(&self, expected_gen: u64, delay_ms: u64) {
+        let cb = self.on_outgoing.clone();
+        let gen_counter = self.outgoing_gen.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            if gen_counter.load(Ordering::SeqCst) == expected_gen {
+                cb(None);
+            }
+        });
+    }
+
+    fn schedule_outgoing_batch_clear(&self, expected_gen: u64, delay_ms: u64) {
+        let cb = self.on_outgoing_batch.clone();
+        let gen_counter = self.outgoing_batch_gen.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            if gen_counter.load(Ordering::SeqCst) == expected_gen {
+                cb(None);
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn outgoing_gen_value(&self) -> u64 {
+        self.outgoing_gen.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn outgoing_batch_gen_value(&self) -> u64 {
+        self.outgoing_batch_gen.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bump_outgoing_gen_for_test(&self) -> u64 {
+        self.outgoing_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bump_outgoing_batch_gen_for_test(&self) -> u64 {
+        self.outgoing_batch_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn schedule_outgoing_clear_for_test(&self, expected_gen: u64, delay_ms: u64) {
+        self.schedule_outgoing_clear(expected_gen, delay_ms);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn schedule_outgoing_batch_clear_for_test(&self, expected_gen: u64, delay_ms: u64) {
+        self.schedule_outgoing_batch_clear(expected_gen, delay_ms);
     }
 
     fn auth_token_for(&self, target_id: &str) -> String {
@@ -498,6 +567,7 @@ impl BeamSender {
             return self.send_single_file(target, &entries[0]).await;
         }
 
+        let my_batch_gen = self.outgoing_batch_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let batch_id = uuid::Uuid::new_v4().to_string();
         let total_files = entries.len();
         let total_bytes: u64 = entries.iter().map(|e| e.size_bytes).sum();
@@ -703,12 +773,9 @@ impl BeamSender {
             });
         }
 
-        // Auto-clear outgoing batch banner after 2.6s
-        let cb = self.on_outgoing_batch.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(2600)).await;
-            cb(None);
-        });
+        // Generation-guarded auto-clear after outgoing 3-beat swallow finishes
+        let clear_delay_ms = if final_status == "error" { 2800 } else { 2600 };
+        self.schedule_outgoing_batch_clear(my_batch_gen, clear_delay_ms);
 
         OkResult {
             ok: !cancelled && completed_count > 0,
@@ -725,6 +792,7 @@ impl BeamSender {
         target: &DeviceRecord,
         entry: &ExpandedUploadEntry,
     ) -> OkResult {
+        let my_gen = self.outgoing_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let tid = uuid::Uuid::new_v4().to_string();
         let started_at = now_ms();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -815,15 +883,17 @@ impl BeamSender {
                     error: None,
                     timestamp: now_ms(),
                 });
-                let cb = self.on_outgoing.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(2200)).await;
-                    cb(None);
-                });
+                self.schedule_outgoing_clear(my_gen, 2600);
                 OkResult { ok: true, error: None }
             }
             Err(e) => {
-                let status = if e == "CANCELLED" { "cancelled" } else { "error" };
+                let cancelled = cancel.load(Ordering::SeqCst) || e == "CANCELLED";
+                let status = if cancelled { "cancelled" } else { "error" };
+                let err_msg = if cancelled {
+                    "Cancelled".to_string()
+                } else {
+                    e
+                };
                 (self.on_outgoing)(Some(OutgoingTransferState {
                     transfer_id: tid,
                     to_id: target.device_id.clone(),
@@ -835,17 +905,14 @@ impl BeamSender {
                     pct: 0,
                     via: None,
                     status: status.to_string(),
-                    error: Some(e.clone()),
+                    error: Some(err_msg.clone()),
                     started_at,
                 }));
-                let cb = self.on_outgoing.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(2600)).await;
-                    cb(None);
-                });
+                let clear_delay_ms = if status == "error" { 2800 } else { 2600 };
+                self.schedule_outgoing_clear(my_gen, clear_delay_ms);
                 OkResult {
                     ok: false,
-                    error: Some(e),
+                    error: Some(err_msg),
                 }
             }
         }
@@ -865,6 +932,7 @@ impl BeamSender {
                 error: Some("Only single files supported for Guest Share".to_string()),
             };
         }
+        self.outgoing_gen.fetch_add(1, Ordering::SeqCst);
         let filename = p
             .file_name()
             .and_then(|s| s.to_str())
@@ -1203,10 +1271,24 @@ impl BeamSender {
             tokio::spawn(async move {
                 let _ = conn.await;
             });
-            sender
-                .send_request(req)
-                .await
-                .map_err(|e| format!("Upload failed: {e}"))?
+            tokio::select! {
+                res = sender.send_request(req) => match res {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if batch_cancel.load(Ordering::SeqCst) {
+                            return Err("CANCELLED".to_string());
+                        }
+                        if item_cancel.load(Ordering::SeqCst) {
+                            return Err("SKIPPED".to_string());
+                        }
+                        return Err(format!("Upload failed: {e}"));
+                    }
+                },
+                reason = wait_for_cancel(batch_cancel, item_cancel) => {
+                    reader_handle.abort();
+                    return Err(reason.to_string());
+                }
+            }
         } else {
             let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
                 .await
@@ -1214,10 +1296,24 @@ impl BeamSender {
             tokio::spawn(async move {
                 let _ = conn.await;
             });
-            sender
-                .send_request(req)
-                .await
-                .map_err(|e| format!("Upload failed: {e}"))?
+            tokio::select! {
+                res = sender.send_request(req) => match res {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if batch_cancel.load(Ordering::SeqCst) {
+                            return Err("CANCELLED".to_string());
+                        }
+                        if item_cancel.load(Ordering::SeqCst) {
+                            return Err("SKIPPED".to_string());
+                        }
+                        return Err(format!("Upload failed: {e}"));
+                    }
+                },
+                reason = wait_for_cancel(batch_cancel, item_cancel) => {
+                    reader_handle.abort();
+                    return Err(reason.to_string());
+                }
+            }
         };
 
         let _ = reader_handle.await;
@@ -1362,18 +1458,22 @@ impl BeamSender {
                 hdrs.push((headers::BATCH_TOTAL_BYTES.to_string(), bbytes.to_string()));
             }
 
-            match send_http_request(
-                &ep.host,
-                ep.port,
-                Method::POST,
-                paths::PEER_UPLOAD_CHUNK,
-                &hdrs,
-                chunk_bytes,
-                ep.pinned_fp.as_deref(),
-                30_000,
-            )
-            .await
-            {
+            let chunk_res = tokio::select! {
+                res = send_http_request(
+                    &ep.host,
+                    ep.port,
+                    Method::POST,
+                    paths::PEER_UPLOAD_CHUNK,
+                    &hdrs,
+                    chunk_bytes,
+                    ep.pinned_fp.as_deref(),
+                    30_000,
+                ) => res,
+                reason = wait_for_cancel(batch_cancel, item_cancel) => {
+                    return Err(reason.to_string());
+                }
+            };
+            match chunk_res {
                 Ok(resp) if resp.status == 200 => {
                     retries = 0;
                     if let Some(parsed) = resp.json::<UploadChunkResponse>() {
@@ -1388,6 +1488,12 @@ impl BeamSender {
                     }
                 }
                 Ok(resp) if resp.status == 409 => {
+                    if batch_cancel.load(Ordering::SeqCst) {
+                        return Err("CANCELLED".to_string());
+                    }
+                    if item_cancel.load(Ordering::SeqCst) {
+                        return Err("SKIPPED".to_string());
+                    }
                     if let Some(parsed) = resp.json::<UploadChunkResponse>() {
                         if parsed.error.as_deref() == Some("offset_mismatch") {
                             offset = parsed.received_bytes.min(entry.size_bytes);
@@ -1413,6 +1519,12 @@ impl BeamSender {
                     return Err(format!("Chunk upload HTTP {}", resp.status));
                 }
                 Err(e) => {
+                    if batch_cancel.load(Ordering::SeqCst) {
+                        return Err("CANCELLED".to_string());
+                    }
+                    if item_cancel.load(Ordering::SeqCst) {
+                        return Err("SKIPPED".to_string());
+                    }
                     if is_tls_pin_mismatch_err(&e) {
                         return Err(e);
                     }
