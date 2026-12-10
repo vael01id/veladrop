@@ -1,4 +1,4 @@
 # BEGIN VELADROP-ARCH
-/arch/x86_64/veladrop-bin-2.1.6-1-x86_64.pkg.tar.zst https://github.com/vael01id/veladrop/releases/download/v2.1.6/veladrop-bin-2.1.6-1-x86_64.pkg.tar.zst 302
-/arch/aarch64/veladrop-bin-2.1.6-1-aarch64.pkg.tar.zst https://github.com/vael01id/veladrop/releases/download/v2.1.6/veladrop-bin-2.1.6-1-aarch64.pkg.tar.zst 302
+/linux/x86_64/veladrop-bin-2.1.6-1-x86_64.pkg.tar.zst https://github.com/vael01id/veladrop/releases/download/v2.1.6/veladrop-bin-2.1.6-1-x86_64.pkg.tar.zst 302
+/linux/aarch64/veladrop-bin-2.1.6-1-aarch64.pkg.tar.zst https://github.com/vael01id/veladrop/releases/download/v2.1.6/veladrop-bin-2.1.6-1-aarch64.pkg.tar.zst 302
 # END VELADROP-ARCH
