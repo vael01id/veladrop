@@ -1,0 +1,43 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Vela
+Label: Vela
+Suite: stable
+Codename: stable
+Date: Thu, 10 Dec 2026 06:10:32 GMT
+Architectures: amd64 arm64
+Components: main
+Description: Vela Linux APT Repository
+MD5Sum:
+ 2c733ad6f67b120ccb05584c9832f257              748 main/binary-amd64/Packages
+ ff2bf6b6d8c4d7a198ae665c7f44e45e              517 main/binary-amd64/Packages.gz
+ 956ec83dad1f698d2761d59650fc0e97              748 main/binary-arm64/Packages
+ a77f5af5d02b7187877fd61747b37ce5              519 main/binary-arm64/Packages.gz
+SHA1:
+ b1f5979dd3b6bf5d281cb5ee5b0ab85effd6bed5              748 main/binary-amd64/Packages
+ 16549625e9d7ad48e132a4e95251f74352a090ab              517 main/binary-amd64/Packages.gz
+ 3adb4b29b2a42bd9a7963cf6bc6a94e7dd663ae6              748 main/binary-arm64/Packages
+ 3c69e11ebdcac4783c8d558eef588c71ec6ac0c1              519 main/binary-arm64/Packages.gz
+SHA256:
+ 3f16cc16331352d38a7c950561040f9e5930915ae0addd391a0ebde4c879c3bb              748 main/binary-amd64/Packages
+ 3e1c00b4b0698b4172c8cee5ba009aecf9ad70713fa51e64f75aa41e61b59f55              517 main/binary-amd64/Packages.gz
+ cf5a2471b9d54a9c5e1fa3fc1c59a966001552b4f55354a78f8174ec9e258391              748 main/binary-arm64/Packages
+ 8401329793efe6324ecaca8fe091bde6aba635159883ee907be6e6bffb1296e7              519 main/binary-arm64/Packages.gz
+
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEEBNdsUiwbLc3mUFIDYbYvdU9+LQFAmsaQlkACgkQDYbYvdU9
++LTJphAAoZxYLo73giMLaEuqWTqIb5ZIN8gmJFPV9mOrH/BAGRP64aDQeUsneGkf
+jTkw+t28NhH5wG/zTbBuPOnMrSuDH786xln2/RyAtb9RmUNvWngAQi/yJsk7j+d8
+tru3RmyyRkNVieiGYODH+a5FnbKg4DD0Jds6bu5CfJsdb3HsVFYW1Br/xVnYgxXc
+tc82Q6nrL/0x41mX9Xr9bVi8fUdm2oplaYiWy9VkD1Di1R8TU1VKjNSU35kBsCEJ
+3wLhGepygVPWushbF4CCVZ9RBhzVJraiLLWJXfhM8I4nwZQc5bl5pZMw5gLU9AUA
+AH7e1xLzweWeZlLGnWhJ7tfAdLQ+WshzjssouhLEWooZLokcyJZbO8M19ep7TMz1
+eM9+oHdcE2K478e1dU7gKBsI1bEIFiU/RPmXyEWQSQ3W9poK0foQtVZaxISg24x9
+4C/Xq3tk1/VlwOiumHoKuJ7Jkr82ZTSn0vsED3sWRNKA9HDvcej4DC0E2D28PHn4
+wQoULGEZn3Et0+mzIbVqZHa7Uh5ZtLXmLHm0EuLWv5RWtTZZSXrQe3wm59YDBjt4
+B6rxkuUocuRrPFrOt8Dl7FwxR4COQObKVnGROEHxqmsbiY74FNWJ21pW6RPd9dda
+KZwMZYZDlh7IayQrHBhHKUfuhM2vcsWTrRpf61WKxs2bG4DX+D0=
+=qYX8
+-----END PGP SIGNATURE-----
