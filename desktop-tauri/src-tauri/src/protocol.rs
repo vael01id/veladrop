@@ -686,6 +686,20 @@ pub struct DemoIngestPreview {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NativeDragPreview {
+    pub id: u64,
+    pub label: String,
+    pub ext: String,
+    pub count: usize,
+    pub is_image: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_data_url: Option<String>,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopStateSnapshot {
     pub connection_state: ConnectionState,
     pub signaling_route: Option<SignalingRoute>,
@@ -728,6 +742,8 @@ pub struct DesktopStateSnapshot {
     pub demo_swipe_x: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub demo_minimized: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_drag_preview: Option<NativeDragPreview>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

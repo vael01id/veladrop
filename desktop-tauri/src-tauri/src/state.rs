@@ -60,6 +60,7 @@ pub struct AppRuntimeState {
     pub last_incoming_clip_img_hash: String,
     pub last_incoming_clip_img_at: u64,
     pub cached_drag_paths: Vec<String>,
+    pub native_drag_preview: Option<NativeDragPreview>,
     pub last_drop_dedupe: Option<(u64, Vec<String>)>,
 }
 
@@ -105,6 +106,7 @@ impl AppRuntimeState {
             demo_ingest: None,
             demo_swipe_x: None,
             demo_minimized: None,
+            native_drag_preview: self.native_drag_preview.clone(),
         }
     }
 

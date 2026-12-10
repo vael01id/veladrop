@@ -644,7 +644,7 @@ fn portal_probe_rect_scales_and_never_shrinks_below_arm_band() {
     };
     let (x, y, w, h) = VelaCore::portal_probe_rect(mon_1080);
     assert_eq!(y, 0);
-    assert_eq!(h, 270);
+    assert_eq!(h, 330);
     assert!(w >= 720 && w <= 1920);
     assert_eq!(x, (1920 - w) / 2);
 
@@ -657,7 +657,7 @@ fn portal_probe_rect_scales_and_never_shrinks_below_arm_band() {
     };
     let (_x2, y2, w2, h2) = VelaCore::portal_probe_rect(mon_150);
     assert_eq!(y2, 0);
-    assert_eq!(h2, 405);
+    assert_eq!(h2, 495);
     assert!(w2 >= 1080);
 }
 

@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { DesktopStateSnapshot, InteractiveRect, VelaApi } from './shared/ipc';
+import type { DesktopStateSnapshot, InteractiveRect, NativeDragPreview, VelaApi } from './shared/ipc';
 
 const NATIVE_DROP_TTL_MS = 3000;
 
@@ -506,6 +506,70 @@ const api: VelaApi = {
   },
 
   hidePopover: () => fireAndForget('vela_hide_popover'),
+
+  onNativeDragPreview: (cb: (preview: NativeDragPreview) => void) => {
+    if (!isTauriRuntime()) return () => {};
+    let unlisten: UnlistenFn | null = null;
+    let disposed = false;
+    void listen<NativeDragPreview>('vela:native-drag-preview', (ev) => {
+      if (!disposed && ev.payload) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+
+  onNativeDragMove: (cb: (pos: { x: number; y: number }) => void) => {
+    if (!isTauriRuntime()) return () => {};
+    let unlisten: UnlistenFn | null = null;
+    let disposed = false;
+    void listen<{ x: number; y: number }>('vela:native-drag-move', (ev) => {
+      if (!disposed && ev.payload) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+
+  onNativeDragDrop: (cb: (preview: NativeDragPreview) => void) => {
+    if (!isTauriRuntime()) return () => {};
+    let unlisten: UnlistenFn | null = null;
+    let disposed = false;
+    void listen<NativeDragPreview>('vela:native-drag-drop', (ev) => {
+      if (!disposed && ev.payload) cb(ev.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
+
+  onNativeDragLeave: (cb: () => void) => {
+    if (!isTauriRuntime()) return () => {};
+    let unlisten: UnlistenFn | null = null;
+    let disposed = false;
+    void listen('vela:native-drag-leave', () => {
+      if (!disposed) cb();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  },
 };
 
 if (typeof window !== 'undefined' && !window.vela) {

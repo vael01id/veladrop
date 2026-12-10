@@ -94,8 +94,8 @@ mod imp {
         HBRUSH, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
+        CoInitializeEx, CoUninitialize, IDataObject, COINIT_APARTMENTTHREADED, DVASPECT_CONTENT,
+        FORMATETC, TYMED_HGLOBAL,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -128,10 +128,10 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        CLSID_DragDropHelper, DefSubclassProc, DragQueryFileW, IDropTargetHelper, ILClone,
-        ILCreateFromPathW, ILFindLastID, ILFree, ILRemoveLastID, RemoveWindowSubclass,
-        SHChangeNotify, SHCreateDataObject, SHOpenFolderAndSelectItems, SetWindowSubclass,
-        ShellExecuteW, DROPFILES, HDROP, SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
+        DefSubclassProc, DragQueryFileW, ILClone, ILCreateFromPathW, ILFindLastID, ILFree,
+        ILRemoveLastID, RemoveWindowSubclass, SHChangeNotify, SHCreateDataObject,
+        SHOpenFolderAndSelectItems, SetWindowSubclass, ShellExecuteW, DROPFILES, HDROP,
+        SHCNE_UPDATEDIR, SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
@@ -327,19 +327,44 @@ mod imp {
         false
     }
 
-    /// Calibrated drag-edge geometry derived from monitor width and DPI scale.
+    /// Calibrated drag-edge geometry derived from monitor width and DPI scale:
+    /// `(top_y, min_upward_px, leave_y, center_min_x, center_max_x)`.
     pub(crate) fn compute_drag_edge_metrics(primary_w: i32, scale: f64) -> (i32, i32, i32, i32, i32) {
         let s = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
             1.0
         };
-        let top_y = (92.0 * s).round().max(92.0) as i32;
-        let below_y = (112.0 * s).round().max(112.0) as i32;
-        let leave_y = (260.0 * s).round().max(260.0) as i32;
+        let top_y = (180.0 * s).round().max(180.0) as i32;
+        let min_upward_px = (24.0 * s).round().max(24.0) as i32;
+        let leave_y = (320.0 * s).round().max(320.0) as i32;
         let center_min_x = (primary_w as f64 * 0.15).round() as i32;
         let center_max_x = (primary_w as f64 * 0.85).round() as i32;
-        (top_y, below_y, leave_y, center_min_x, center_max_x)
+        (top_y, min_upward_px, leave_y, center_min_x, center_max_x)
+    }
+
+    /// Upward-intent portal arm guard: allows grabbing a file from any Explorer row
+    /// (even inside the top 180dp) and nudging it upward >= 24dp while blocking
+    /// horizontal tab drags, downward drags, and window moves.
+    pub(crate) fn should_arm_upward_drag(
+        pt_x: i32,
+        pt_y: i32,
+        drag_start_y: Option<i32>,
+        top_y: i32,
+        min_upward_px: i32,
+        center_min_x: i32,
+        center_max_x: i32,
+        move_size: bool,
+    ) -> bool {
+        if move_size {
+            return false;
+        }
+        let Some(start_y) = drag_start_y else {
+            return false;
+        };
+        let in_center = pt_x >= center_min_x && pt_x <= center_max_x;
+        let in_top_band = pt_y >= -4 && pt_y <= top_y;
+        in_center && in_top_band && (start_y - pt_y) >= min_upward_px
     }
 
     pub fn start_drag_edge_watcher<F>(on_event: F) -> DragWatcherHandle
@@ -353,7 +378,8 @@ mod imp {
             .name("vela-drag-edge".to_string())
             .spawn(move || {
                 let mut in_top_arm = false;
-                let mut was_down_below_top = false;
+                let mut was_lbutton_down = false;
+                let mut drag_start_y: Option<i32> = None;
                 let mut scale = (primary_dpi_scale_x100() as f64 / 100.0).max(1.0);
                 let mut dpi_refresh_ticks: u32 = 0;
 
@@ -368,36 +394,46 @@ mod imp {
                         let mut pt = POINT::default();
                         if GetCursorPos(&mut pt).is_ok() {
                             let primary_w = GetSystemMetrics(SM_CXSCREEN).max(1);
-                            let (top_y, below_y, leave_y, center_min_x, center_max_x) =
+                            let (top_y, min_upward_px, leave_y, center_min_x, center_max_x) =
                                 compute_drag_edge_metrics(primary_w, scale);
 
-                            let in_center_top_band = pt.x >= center_min_x && pt.x <= center_max_x;
                             lbutton_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
-                            let at_top = in_center_top_band && pt.y >= -4 && pt.y <= top_y;
 
                             if !in_top_arm {
                                 if lbutton_down {
                                     let move_size = is_window_move_or_size();
-                                    if !move_size && pt.y > below_y {
-                                        was_down_below_top = true;
-                                    } else if at_top && was_down_below_top && !move_size {
+                                    if !was_lbutton_down {
+                                        drag_start_y = if move_size { None } else { Some(pt.y) };
+                                    } else if move_size {
+                                        drag_start_y = None;
+                                    } else if should_arm_upward_drag(
+                                        pt.x,
+                                        pt.y,
+                                        drag_start_y,
+                                        top_y,
+                                        min_upward_px,
+                                        center_min_x,
+                                        center_max_x,
+                                        move_size,
+                                    ) {
                                         in_top_arm = true;
                                         on_event(DragEdgeEvent::Arm);
                                     }
                                 } else {
-                                    was_down_below_top = false;
+                                    drag_start_y = None;
                                 }
                             } else if !lbutton_down {
                                 in_top_arm = false;
-                                was_down_below_top = false;
+                                drag_start_y = None;
                                 on_event(DragEdgeEvent::End);
                             } else if pt.y > leave_y {
                                 in_top_arm = false;
-                                was_down_below_top = false;
+                                drag_start_y = None;
                                 on_event(DragEdgeEvent::Leave);
                             }
                         }
                     }
+                    was_lbutton_down = lbutton_down;
 
                     // 16ms during active drag for instant response; 24ms idle (~0% CPU)
                     let sleep_ms = if lbutton_down || in_top_arm { 16 } else { 24 };
@@ -871,7 +907,6 @@ mod imp {
     #[implement(IDropTarget)]
     struct NativeProbeDropTarget {
         hwnd_raw: isize,
-        drop_helper: Option<IDropTargetHelper>,
         on_event: Arc<dyn Fn(NativeProbeEvent) + Send + Sync + 'static>,
         current_is_files: AtomicBool,
         created_at: Instant,
@@ -893,9 +928,6 @@ mod imp {
                     if !pdweffect.is_null() {
                         *pdweffect = DROPEFFECT_NONE;
                     }
-                    if let Some(ref helper) = self.drop_helper {
-                        let _ = helper.DragLeave();
-                    }
                     let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
                 }
                 (self.on_event)(NativeProbeEvent::NotFiles);
@@ -909,12 +941,6 @@ mod imp {
             unsafe {
                 if !pdweffect.is_null() {
                     *pdweffect = DROPEFFECT_COPY;
-                }
-                // Pass NULL HWND so Shell renders the Explorer ghost preview on the desktop
-                // compositing layer at full opacity instead of clipping to our alpha=1 probe HWND.
-                if let (Some(ref helper), Some(obj)) = (&self.drop_helper, pdataobj) {
-                    let pt_screen = POINT { x: pt.x, y: pt.y };
-                    let _ = helper.DragEnter(HWND::default(), obj, &pt_screen, DROPEFFECT_COPY);
                 }
             }
             (self.on_event)(NativeProbeEvent::FileEnter(paths));
@@ -938,12 +964,6 @@ mod imp {
                 if !pdweffect.is_null() {
                     *pdweffect = effect;
                 }
-                if is_files {
-                    if let Some(ref helper) = self.drop_helper {
-                        let pt_screen = POINT { x: pt.x, y: pt.y };
-                        let _ = helper.DragOver(&pt_screen, effect);
-                    }
-                }
             }
             if is_files {
                 let now_ms = (self.created_at.elapsed().as_millis() as u64).max(1);
@@ -959,9 +979,6 @@ mod imp {
         fn DragLeave(&self) -> windows::core::Result<()> {
             self.current_is_files.store(false, Ordering::SeqCst);
             unsafe {
-                if let Some(ref helper) = self.drop_helper {
-                    let _ = helper.DragLeave();
-                }
                 let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
             }
             (self.on_event)(NativeProbeEvent::Leave);
@@ -972,7 +989,7 @@ mod imp {
             &self,
             pdataobj: Option<&IDataObject>,
             _grfkeystate: MODIFIERKEYS_FLAGS,
-            pt: &POINTL,
+            _pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows::core::Result<()> {
             self.current_is_files.store(false, Ordering::SeqCst);
@@ -984,10 +1001,6 @@ mod imp {
                 DROPEFFECT_NONE
             };
             unsafe {
-                if let (Some(ref helper), Some(obj)) = (&self.drop_helper, pdataobj) {
-                    let pt_screen = POINT { x: pt.x, y: pt.y };
-                    let _ = helper.Drop(obj, &pt_screen, effect);
-                }
                 let _ = ShowWindow(HWND(self.hwnd_raw as *mut _), SW_HIDE);
                 if !pdweffect.is_null() {
                     *pdweffect = effect;
@@ -1109,12 +1122,8 @@ mod imp {
                 }));
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
-                let drop_helper: Option<IDropTargetHelper> =
-                    CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
-
                 let drop_target: IDropTarget = NativeProbeDropTarget {
                     hwnd_raw: hwnd.0 as isize,
-                    drop_helper,
                     on_event,
                     current_is_files: AtomicBool::new(false),
                     created_at: Instant::now(),
@@ -1982,18 +1991,37 @@ mod tests {
 
     #[test]
     fn drag_edge_geometry_calibration_scales_with_dpi() {
-        let (top_100, below_100, leave_100, min_x, max_x) =
+        let (top_100, up_100, leave_100, min_x, max_x) =
             imp::compute_drag_edge_metrics(1920, 1.0);
-        assert_eq!(top_100, 92);
-        assert_eq!(below_100, 112);
-        assert_eq!(leave_100, 260);
+        assert_eq!(top_100, 180);
+        assert_eq!(up_100, 24);
+        assert_eq!(leave_100, 320);
         assert_eq!(min_x, 288);
         assert_eq!(max_x, 1632);
 
-        let (top_150, below_150, leave_150, _, _) = imp::compute_drag_edge_metrics(2560, 1.5);
-        assert_eq!(top_150, 138);
-        assert_eq!(below_150, 168);
-        assert_eq!(leave_150, 390);
+        let (top_150, up_150, leave_150, _, _) = imp::compute_drag_edge_metrics(2560, 1.5);
+        assert_eq!(top_150, 270);
+        assert_eq!(up_150, 36);
+        assert_eq!(leave_150, 480);
+    }
+
+    #[test]
+    fn upward_intent_drag_trigger_arms_and_rejects_horizontal_or_downward() {
+        let (top, min_up, _leave, min_x, max_x) = imp::compute_drag_edge_metrics(1920, 1.0);
+        // Grabbing from top Explorer row (y=140) and nudging up 24dp -> arms inside 180dp band
+        assert!(imp::should_arm_upward_drag(960, 116, Some(140), top, min_up, min_x, max_x, false));
+        // Grabbing from middle of screen (y=520) and entering y=178 right below portal dome -> arms
+        assert!(imp::should_arm_upward_drag(960, 178, Some(520), top, min_up, min_x, max_x, false));
+        // Horizontal drag inside top band (browser tab drag at y=20) -> MUST NOT arm
+        assert!(!imp::should_arm_upward_drag(800, 20, Some(20), top, min_up, min_x, max_x, false));
+        // Tiny upward jitter (< 24dp) -> MUST NOT arm
+        assert!(!imp::should_arm_upward_drag(960, 120, Some(135), top, min_up, min_x, max_x, false));
+        // Downward drag inside top band -> MUST NOT arm
+        assert!(!imp::should_arm_upward_drag(960, 140, Some(80), top, min_up, min_x, max_x, false));
+        // Active window move/resize -> MUST NOT arm
+        assert!(!imp::should_arm_upward_drag(960, 100, Some(300), top, min_up, min_x, max_x, true));
+        // Outside horizontal center 15%..85% -> MUST NOT arm
+        assert!(!imp::should_arm_upward_drag(100, 100, Some(300), top, min_up, min_x, max_x, false));
     }
 
     #[test]

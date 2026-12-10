@@ -14,10 +14,15 @@ import {
   SMALL_OUTGOING_PORTAL_MAX_BYTES,
   type DesktopStateSnapshot,
   type InteractiveRect,
+  type NativeDragPreview,
   type OutgoingBatchState,
   type OutgoingTransferState,
 } from '../../shared/ipc';
-import { PortalShaderCanvas, type GenieCardPayload } from './PortalShaderCanvas';
+import {
+  PortalShaderCanvas,
+  type GenieCardPayload,
+  type LiveDragCardState,
+} from './PortalShaderCanvas';
 import { type FlyingOutCardState, IncomingBatchIsland } from './overlay/IncomingBatchIsland';
 import { IncomingSingleIsland } from './overlay/IncomingSingleIsland';
 import { OutgoingIsland } from './overlay/OutgoingIsland';
@@ -69,6 +74,10 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [genieCard, setGenieCard] = useState<GenieCardPayload | null>(null);
+  const [liveDragWake, setLiveDragWake] = useState(0);
+  const liveDragCardRef = useRef<LiveDragCardState | null>(null);
+  const liveDragCanvasKeyRef = useRef<string | null>(null);
+  const liveDragInZoneRef = useRef<boolean>(true);
   const [ingestStage, setIngestStage] = useState<IngestStage>('idle');
   const [shaderKeepAlive, setShaderKeepAlive] = useState(false);
   const [viewport, setViewport] = useState(() => ({
@@ -680,23 +689,35 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       previewUrl?: string;
       startX: number;
       startY: number;
+      initialP?: number;
+      prebuiltCanvas?: HTMLCanvasElement;
     }) => {
       clearIngestVisual();
       const token = ingestTokenRef.current;
-      const canvas = await buildIngestCardCanvas({
-        label: opts.label,
-        ext: opts.ext,
-        count: opts.count,
-        isImage: opts.isImage,
-        file: opts.file,
-        previewUrl: opts.previewUrl,
-      });
+      const canvas =
+        opts.prebuiltCanvas ??
+        (await buildIngestCardCanvas({
+          label: opts.label,
+          ext: opts.ext,
+          count: opts.count,
+          isImage: opts.isImage,
+          file: opts.file,
+          previewUrl: opts.previewUrl,
+        }));
       if (token !== ingestTokenRef.current) return;
+
+      const initP = Math.max(0, Math.min(0.85, opts.initialP ?? 0));
+      const durationMs =
+        initP > 0.01 ? Math.round(Math.max(360, 440 * (1 - initP) + 95)) : GENIE_DURATION_MS;
+      const impactDelayMs =
+        initP > 0.01
+          ? Math.round(Math.max(35, ((0.52 - initP) / Math.max(0.15, 1 - initP)) * durationMs))
+          : SEND_IMPACT_DELAY_MS;
 
       // Center portal focus so concave arch peak aligns cleanly at (0.5, archPeakY)
       setPointerX(0.5);
       // Phase 1 (0-70ms Anticipation) + Phase 2 (70-520ms Exponential Gravitational Vacuum)
-      // Do NOT fire u_ingest at 0ms!
+      // On live hover handoff (initP > 0), continues seamlessly from exact hoverP -> 1.0!
       setIngestStage('approaching');
       setGenieCard({
         id: opts.id ?? Date.now(),
@@ -705,20 +726,21 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         startY: opts.startY,
         widthPx: opts.isImage ? 136 : 154,
         heightPx: opts.isImage ? 136 : 132,
-        durationMs: GENIE_DURATION_MS,
+        durationMs,
+        initialP: initP,
       });
 
-      // Phase 3 (~280-980ms Delayed Impact Reaction): trigger ONLY right as leading edge pierces archY
+      // Phase 3: Delayed Impact Reaction right as leading edge pierces archY
       const tImpact = window.setTimeout(() => {
         if (token !== ingestTokenRef.current) return;
         setIngestStage('impact');
         setIngestPulse((p) => p + 1);
-      }, SEND_IMPACT_DELAY_MS);
+      }, impactDelayMs);
 
       const tExhale = window.setTimeout(() => {
         if (token !== ingestTokenRef.current) return;
         setIngestStage('exhale');
-      }, GENIE_DURATION_MS + 20);
+      }, durationMs + 20);
 
       const tClear = window.setTimeout(() => {
         if (token !== ingestTokenRef.current) return;
@@ -1121,7 +1143,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       const inside = e.clientY <= DROP_COMMIT_MAX_Y;
       setInDropZone(inside);
       if (e.dataTransfer) e.dataTransfer.dropEffect = inside ? 'copy' : 'none';
-      if (window.innerWidth > 0) {
+      if (window.innerWidth > 0 && !liveDragCardRef.current?.active) {
         setPointerX(Math.max(0.22, Math.min(0.78, e.clientX / window.innerWidth)));
       }
       if (!draggingFiles) setDraggingFiles(true);
@@ -1176,6 +1198,142 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       window.vela.closePortal();
     }, PORTAL_CLOSE_AFTER_INGEST_MS);
   }, []);
+
+  const applyNativeDragPreview = useCallback((preview: NativeDragPreview) => {
+    const key = `${preview.id}:${preview.previewDataUrl ? 'thumb' : 'meta'}`;
+    const widthPx = preview.isImage ? 136 : 154;
+    const heightPx = preview.isImage ? 136 : 132;
+    const prev = liveDragCardRef.current;
+    if (prev && prev.id === preview.id) {
+      prev.active = true;
+      prev.targetX = preview.x;
+      prev.targetY = preview.y;
+      prev.widthPx = widthPx;
+      prev.heightPx = heightPx;
+    } else {
+      liveDragCardRef.current = {
+        id: preview.id,
+        active: true,
+        canvas: null,
+        widthPx,
+        heightPx,
+        borderRadiusPx: Math.round(heightPx * 0.14),
+        targetX: preview.x,
+        targetY: preview.y,
+        version: 0,
+        renderedX: preview.x,
+        renderedY: preview.y,
+        renderedP: 0,
+      };
+    }
+
+    const inside = preview.y <= DROP_COMMIT_MAX_Y;
+    liveDragInZoneRef.current = inside;
+    setInDropZone(inside);
+    setDraggingFiles(true);
+
+    if (liveDragCanvasKeyRef.current === key && liveDragCardRef.current?.canvas) {
+      setLiveDragWake((w) => w + 1);
+      return;
+    }
+    liveDragCanvasKeyRef.current = key;
+    void buildIngestCardCanvas({
+      label: preview.label,
+      ext: preview.ext,
+      count: preview.count,
+      isImage: preview.isImage,
+      previewUrl: preview.previewDataUrl,
+    }).then((canvas) => {
+      const cur = liveDragCardRef.current;
+      if (!cur || !cur.active || cur.id !== preview.id) return;
+      cur.canvas = canvas;
+      cur.version += 1;
+      setLiveDragWake((w) => w + 1);
+    });
+  }, []);
+
+  const clearLiveDragCard = useCallback(() => {
+    if (liveDragCardRef.current) {
+      liveDragCardRef.current.active = false;
+      liveDragCardRef.current = null;
+    }
+    liveDragCanvasKeyRef.current = null;
+    liveDragInZoneRef.current = true;
+    setLiveDragWake((w) => w + 1);
+  }, []);
+
+  // Cold-start hydration: pick up active nativeDragPreview from initial DesktopStateSnapshot
+  useEffect(() => {
+    const preview = state.nativeDragPreview;
+    if (state.overlayMode === 'portal' && preview) {
+      applyNativeDragPreview(preview);
+    } else if (state.overlayMode !== 'portal' && liveDragCardRef.current?.active) {
+      clearLiveDragCard();
+    }
+  }, [state.overlayMode, state.nativeDragPreview, applyNativeDragPreview, clearLiveDragCard]);
+
+  // 60fps native Windows probe drag card listeners (zero React re-renders during DragOver move!)
+  useEffect(() => {
+    const offPreview = window.vela.onNativeDragPreview?.((preview) => {
+      applyNativeDragPreview(preview);
+    });
+    const offMove = window.vela.onNativeDragMove?.(({ x, y }) => {
+      const cur = liveDragCardRef.current;
+      if (cur && cur.active) {
+        cur.targetX = x;
+        cur.targetY = y;
+      }
+      const inside = y <= DROP_COMMIT_MAX_Y;
+      if (inside !== liveDragInZoneRef.current) {
+        liveDragInZoneRef.current = inside;
+        setInDropZone(inside);
+      }
+    });
+    const offDrop = window.vela.onNativeDragDrop?.((preview) => {
+      const live = liveDragCardRef.current;
+      const hasLive = Boolean(live && live.active);
+      const startX = hasLive && live ? live.renderedX : preview.x;
+      const startY = hasLive && live ? live.renderedY : preview.y;
+      const initialP = hasLive && live ? live.renderedP : 0;
+      const prebuiltCanvas = hasLive && live?.canvas ? live.canvas : undefined;
+
+      clearLiveDragCard();
+      dragDepthRef.current = 0;
+      setDraggingFiles(false);
+      setInDropZone(true);
+
+      void startWebGLGenieIngestion({
+        id: preview.id || Date.now(),
+        label: preview.label,
+        ext: preview.ext,
+        count: preview.count,
+        isImage: preview.isImage,
+        previewUrl: preview.previewDataUrl,
+        startX,
+        startY,
+        initialP,
+        prebuiltCanvas,
+      });
+      schedulePortalCloseAfterIngest();
+    });
+    const offLeave = window.vela.onNativeDragLeave?.(() => {
+      clearLiveDragCard();
+      dragDepthRef.current = 0;
+      setDraggingFiles(false);
+      setInDropZone(true);
+    });
+    return () => {
+      offPreview?.();
+      offMove?.();
+      offDrop?.();
+      offLeave?.();
+    };
+  }, [
+    applyNativeDragPreview,
+    clearLiveDragCard,
+    startWebGLGenieIngestion,
+    schedulePortalCloseAfterIngest,
+  ]);
 
   const handleDropIntoPortal = useCallback(
     async (e: ReactDragEvent) => {
@@ -1569,6 +1727,8 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           pull={portalPull}
           ingestPulse={ingestPulse}
           genieCard={genieCard}
+          liveDragRef={liveDragCardRef}
+          liveDragWake={liveDragWake}
           className={`portal-shader-canvas ${portalDimmedByCancelZone ? 'is-cancel-retract' : ''}`}
         />
       )}

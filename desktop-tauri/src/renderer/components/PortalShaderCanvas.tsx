@@ -1,4 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+
+export interface LiveDragCardState {
+  id: number;
+  active: boolean;
+  canvas: HTMLCanvasElement | null;
+  widthPx: number;
+  heightPx: number;
+  borderRadiusPx: number;
+  targetX: number;
+  targetY: number;
+  version: number;
+  renderedX: number;
+  renderedY: number;
+  renderedP: number;
+}
 
 export interface GenieCardPayload {
   id: number;
@@ -11,6 +26,7 @@ export interface GenieCardPayload {
   heightPx: number; // settled visual height in CSS px
   borderRadiusPx?: number; // exact SDF corner radius in CSS px
   durationMs?: number; // 560 for island 'out', 480 for island 'in', 520 for file drop
+  initialP?: number; // seamless handoff starting progress (0..0.85) from live hover warp
   onComplete?: () => void;
 }
 
@@ -20,6 +36,8 @@ export interface PortalShaderCanvasProps {
   pull?: number; // 0..1 suction pull as file approaches/enters the Celestial Portal
   ingestPulse: number; // increment to trigger luxury dome bloom + silk rim sweep + vortex
   genieCard?: GenieCardPayload | null; // active WebGL2 textured Genie ingestion card
+  liveDragRef?: MutableRefObject<LiveDragCardState | null>; // zero-rerender 60fps live hover drag card
+  liveDragWake?: number; // increment on drag enter/leave/thumb upgrade to wake rAF loop
   className?: string;
 }
 
@@ -554,10 +572,15 @@ export function PortalShaderCanvas({
   pull = 0,
   ingestPulse,
   genieCard = null,
+  liveDragRef,
+  liveDragWake = 0,
   className,
 }: PortalShaderCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [fallbackCss, setFallbackCss] = useState(false);
+
+  const liveDragPropRef = useRef<MutableRefObject<LiveDragCardState | null> | undefined>(liveDragRef);
+  liveDragPropRef.current = liveDragRef;
 
   const targetRef = useRef({
     intensity: 0,
@@ -578,6 +601,12 @@ export function PortalShaderCanvas({
     targetRef.current.pull = pull;
     wakeRef.current?.();
   }, [mode, pointerX, pull]);
+
+  useEffect(() => {
+    if (liveDragWake > 0) {
+      wakeRef.current?.();
+    }
+  }, [liveDragWake]);
 
   useEffect(() => {
     if (ingestPulse > 0) {
@@ -708,6 +737,7 @@ export function PortalShaderCanvas({
       id: -1,
       startMs: 0,
       durationMs: 520,
+      initialP: 0,
       originX: 0.5,
       originY: 0.5,
       sizeW: 0.08,
@@ -717,6 +747,11 @@ export function PortalShaderCanvas({
       radiusNorm: 0.14,
       onComplete: undefined as (() => void) | undefined,
     };
+
+    let liveLastId = -1;
+    let liveTexVersion = -1;
+    let liveCurX = 0;
+    let liveCurY = 0;
 
     // Adaptive resolution guard: crisp <=1.5 DPR by default; gently scales 0.85x only on sustained >14ms frames
     let resScale = 1.0;
@@ -794,8 +829,9 @@ export function PortalShaderCanvas({
       let cardP = 0;
       let completedCb: (() => void) | undefined;
       if (cardState.active) {
-        cardP = (nowMs - cardState.startMs) / Math.max(1, cardState.durationMs);
-        if (cardP >= 1.0) {
+        const rawT = (nowMs - cardState.startMs) / Math.max(1, cardState.durationMs);
+        cardP = cardState.initialP + (1.0 - cardState.initialP) * Math.min(1, Math.max(0, rawT));
+        if (rawT >= 1.0) {
           cardState.active = false;
           cardP = 1.0;
           completedCb = cardState.onComplete;
@@ -803,12 +839,79 @@ export function PortalShaderCanvas({
         }
       }
 
+      const live = liveDragPropRef.current?.current ?? null;
+      const liveActive = Boolean(!cardState.active && live && live.active && live.canvas);
+      const vw = Math.max(1, canvas.clientWidth || window.innerWidth || 1920);
+      const vh = Math.max(1, canvas.clientHeight || window.innerHeight || 520);
+
+      let drawCardActive = cardState.active;
+      let drawCardP = Math.max(0, Math.min(1, cardP));
+      let drawOriginX = cardState.originX;
+      let drawOriginY = cardState.originY;
+      let drawSizeW = cardState.sizeW;
+      let drawSizeH = cardState.sizeH;
+      let drawDirNum = cardState.dirNum;
+      let drawAspect = cardState.aspect;
+      let drawRadiusNorm = cardState.radiusNorm;
+      let drawPull = cur.pull;
+      let drawPointerX = cur.pointerX;
+
+      if (liveActive && live && live.canvas) {
+        if (live.version !== liveTexVersion) {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, cardTex);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, live.canvas);
+          liveTexVersion = live.version;
+        }
+
+        const clampedTargetX = Math.max(vw * 0.08, Math.min(vw * 0.92, live.targetX));
+        const clampedTargetY = Math.max(36, Math.min(vh * 0.88, live.targetY));
+        if (live.id !== liveLastId) {
+          liveCurX = clampedTargetX;
+          liveCurY = clampedTargetY;
+          liveLastId = live.id;
+        } else {
+          const followK = Math.min(1, dt * 24);
+          liveCurX += (clampedTargetX - liveCurX) * followK;
+          liveCurY += (clampedTargetY - liveCurY) * followK;
+        }
+
+        // Live gravitational proximity warp matching Android QuickDragBeamLayer feel:
+        // top edge narrows & bends toward portal archY as user nears the portal mouth.
+        const prox = Math.max(0, Math.min(1, (290 - liveCurY) / 230));
+        const smoothProx = prox * prox * (3 - 2 * prox);
+        const hoverP = smoothProx * 0.42;
+
+        live.renderedX = liveCurX;
+        live.renderedY = liveCurY;
+        live.renderedP = hoverP;
+
+        drawCardActive = true;
+        drawCardP = hoverP;
+        drawOriginX = Math.max(0.08, Math.min(0.92, liveCurX / vw));
+        drawOriginY = Math.max(0.04, Math.min(0.88, liveCurY / vh));
+        drawSizeW = live.widthPx / vw;
+        drawSizeH = live.heightPx / vh;
+        drawDirNum = 0;
+        drawAspect = live.widthPx / Math.max(1, live.heightPx);
+        drawRadiusNorm = Math.max(0.04, Math.min(0.5, live.borderRadiusPx / Math.max(1, live.heightPx)));
+
+        const targetLivePull = 0.24 + smoothProx * 0.62;
+        cur.pull += (Math.max(t.pull, targetLivePull) - cur.pull) * Math.min(1, dt * 11.0);
+        const targetLivePtr = Math.max(0.22, Math.min(0.78, liveCurX / vw));
+        cur.pointerX += (targetLivePtr - cur.pointerX) * Math.min(1, dt * 14.0);
+        drawPull = cur.pull;
+        drawPointerX = cur.pointerX;
+      }
+
       resize();
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
 
-      const isActive = cur.intensity > 0.002 || cur.ingest > 0.002 || cardState.active;
+      const isActive = cur.intensity > 0.002 || cur.ingest > 0.002 || drawCardActive;
       if (isActive) {
         const elapsedSec = (nowMs - startMs) / 1000;
 
@@ -828,15 +931,15 @@ export function PortalShaderCanvas({
         gl.uniform1f(uIntensity, cur.intensity);
         gl.uniform1f(uIngest, cur.ingest);
         gl.uniform1f(uMode, cur.modeNum);
-        gl.uniform1f(uPointerX, cur.pointerX);
-        gl.uniform1f(uPull, cur.pull);
-        gl.uniform1f(uCardActive, cardState.active ? 1.0 : 0.0);
-        gl.uniform1f(uCardP, Math.max(0, Math.min(1, cardP)));
-        gl.uniform2f(uCardOrigin, cardState.originX, cardState.originY);
-        gl.uniform2f(uCardSize, cardState.sizeW, cardState.sizeH);
-        gl.uniform1f(uCardDir, cardState.dirNum);
-        gl.uniform1f(uCardAspect, cardState.aspect);
-        gl.uniform1f(uCardRadius, cardState.radiusNorm);
+        gl.uniform1f(uPointerX, drawPointerX);
+        gl.uniform1f(uPull, drawPull);
+        gl.uniform1f(uCardActive, drawCardActive ? 1.0 : 0.0);
+        gl.uniform1f(uCardP, drawCardP);
+        gl.uniform2f(uCardOrigin, drawOriginX, drawOriginY);
+        gl.uniform2f(uCardSize, drawSizeW, drawSizeH);
+        gl.uniform1f(uCardDir, drawDirNum);
+        gl.uniform1f(uCardAspect, drawAspect);
+        gl.uniform1f(uCardRadius, drawRadiusNorm);
 
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         gl.disableVertexAttribArray(aPos);
@@ -855,8 +958,8 @@ export function PortalShaderCanvas({
           gl.uniform1f(mIntensity, cur.intensity);
           gl.uniform1f(mIngest, cur.ingest);
           gl.uniform1f(mMode, cur.modeNum);
-          gl.uniform1f(mPointerX, cur.pointerX);
-          gl.uniform1f(mPull, cur.pull);
+          gl.uniform1f(mPointerX, drawPointerX);
+          gl.uniform1f(mPull, drawPull);
 
           gl.drawArrays(gl.POINTS, 0, 26);
           gl.disableVertexAttribArray(mIdx);
@@ -900,6 +1003,8 @@ export function PortalShaderCanvas({
       cardState.id = payload.id;
       cardState.active = true;
       cardState.startMs = performance.now();
+      cardState.initialP = Math.max(0, Math.min(0.85, payload.initialP ?? 0));
+      liveTexVersion = -1;
       const dir = payload.direction ?? 'out';
       const kind = payload.kind ?? 'drop';
       cardState.dirNum = kind === 'drop' ? 0 : dir === 'in' ? 2 : 1;

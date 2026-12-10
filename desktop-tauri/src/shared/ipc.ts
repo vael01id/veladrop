@@ -161,6 +161,17 @@ export interface DemoIngestPreview {
   previewDataUrl?: string;
 }
 
+export interface NativeDragPreview {
+  id: number;
+  label: string;
+  ext: string;
+  count: number;
+  isImage: boolean;
+  previewDataUrl?: string;
+  x: number;
+  y: number;
+}
+
 export type OverlayMode = 'idle' | 'portal' | 'capsule';
 export type BleProximityStatus = 'available' | 'disabled' | 'unavailable';
 
@@ -202,11 +213,16 @@ export interface DesktopStateSnapshot {
   demoIngest: DemoIngestPreview | null;
   demoSwipeX?: number;
   demoMinimized?: boolean;
+  nativeDragPreview?: NativeDragPreview | null;
 }
 
 export interface VelaApi {
   getState: () => Promise<DesktopStateSnapshot>;
   onState: (cb: (state: DesktopStateSnapshot) => void) => () => void;
+  onNativeDragPreview?: (cb: (preview: NativeDragPreview) => void) => () => void;
+  onNativeDragMove?: (cb: (pos: { x: number; y: number }) => void) => () => void;
+  onNativeDragDrop?: (cb: (preview: NativeDragPreview) => void) => () => void;
+  onNativeDragLeave?: (cb: () => void) => () => void;
   setOverlayIgnoreMouse: (ignore: boolean) => void;
   setInteractiveRects: (rects: InteractiveRect[]) => void;
   confirmFileDrag: () => void;

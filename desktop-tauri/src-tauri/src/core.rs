@@ -102,10 +102,79 @@ fn hide_overlay_slot(slot: &AppSlot) {
 }
 
 pub const OVERLAY_HEIGHT: i32 = 520;
-pub const PROBE_HEIGHT: i32 = 116;
+pub const PROBE_HEIGHT: i32 = 210;
 pub const PORTAL_PROBE_WIDTH: i32 = 720;
-pub const PORTAL_PROBE_HEIGHT: i32 = 270;
+pub const PORTAL_PROBE_HEIGHT: i32 = 330;
+pub const NATIVE_DROP_COMMIT_MAX_Y: f64 = 300.0;
 pub const DRAG_END_GRACE_MS: u64 = 220;
+
+fn primary_cursor_css_pos() -> (f64, f64) {
+    let mon = win32_native::primary_monitor_bounds();
+    let scale = (mon.scale_factor_x100.max(100) as f64) / 100.0;
+    if let Some(pt) = win32_native::get_cursor_pos() {
+        let cx = ((pt.x - mon.x) as f64 / scale).round();
+        let cy = ((pt.y - mon.y) as f64 / scale).round();
+        (cx, cy)
+    } else {
+        (((mon.width as f64) / scale) * 0.5, 160.0)
+    }
+}
+
+fn build_native_drag_preview(paths: &[String], id: u64, x: f64, y: f64) -> NativeDragPreview {
+    let first = paths.first().map(|s| s.as_str()).unwrap_or("");
+    let p = Path::new(first);
+    let label = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("File")
+        .chars()
+        .take(48)
+        .collect::<String>();
+    let is_dir = !first.is_empty() && p.is_dir();
+    let ext = if is_dir {
+        "DIR".to_string()
+    } else {
+        p.extension()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(5).collect::<String>().to_ascii_uppercase())
+            .unwrap_or_else(|| "FILE".to_string())
+    };
+    let is_image = !is_dir
+        && matches!(
+            ext.as_str(),
+            "PNG" | "JPG" | "JPEG" | "WEBP" | "BMP" | "GIF"
+        );
+    NativeDragPreview {
+        id,
+        label,
+        ext,
+        count: paths.len().max(1),
+        is_image,
+        preview_data_url: None,
+        x,
+        y,
+    }
+}
+
+#[cfg(feature = "tauri-ui")]
+fn generate_drag_thumb_data_url(path: &str) -> Option<String> {
+    use base64::Engine;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > 25 * 1024 * 1024 {
+        return None;
+    }
+    let img = image::open(path).ok()?;
+    let thumb = img.thumbnail(160, 160).to_rgb8();
+    let mut out = Vec::with_capacity(8192);
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 78);
+    enc.encode_image(&thumb).ok()?;
+    Some(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&out)
+    ))
+}
 pub const POPOVER_WIDTH: f64 = 396.0;
 pub const POPOVER_HEIGHT: f64 = 560.0;
 
@@ -233,6 +302,7 @@ impl VelaCore {
             last_incoming_clip_img_hash: String::new(),
             last_incoming_clip_img_at: 0,
             cached_drag_paths: Vec::new(),
+            native_drag_preview: None,
             last_drop_dedupe: None,
         }));
 
@@ -604,8 +674,56 @@ impl VelaCore {
             NativeProbeEvent::FileEnter(paths) => {
                 let my_arm_gen = core_probe.arm_gen.fetch_add(1, Ordering::SeqCst) + 1;
                 core_probe.bump_drop_gen();
+                let (cx, cy) = primary_cursor_css_pos();
+                let drag_id = now_ms().wrapping_shl(12) ^ my_arm_gen;
+                let preview = build_native_drag_preview(&paths, drag_id, cx, cy);
+                let first_img_path = if preview.is_image {
+                    paths.first().cloned()
+                } else {
+                    None
+                };
                 if !paths.is_empty() {
                     core_probe.set_cached_drag_paths(paths);
+                }
+                {
+                    let mut g = core_probe.state.write().unwrap();
+                    g.native_drag_preview = Some(preview.clone());
+                }
+                #[cfg(feature = "tauri-ui")]
+                if let Some(app) = core_probe.app_handle.read().unwrap().as_ref() {
+                    let _ = app.emit_to("overlay", "vela:native-drag-preview", &preview);
+                }
+                #[cfg(feature = "tauri-ui")]
+                if let Some(img_path) = first_img_path {
+                    let core_thumb = core_probe.clone();
+                    spawn_bg(async move {
+                        let thumb_url = tokio::task::spawn_blocking(move || {
+                            generate_drag_thumb_data_url(&img_path)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if let Some(url) = thumb_url {
+                            let updated = {
+                                let mut g = core_thumb.state.write().unwrap();
+                                if let Some(ref mut cur) = g.native_drag_preview {
+                                    if cur.id == drag_id {
+                                        cur.preview_data_url = Some(url);
+                                        Some(cur.clone())
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(up) = updated {
+                                if let Some(app) = core_thumb.app_handle.read().unwrap().as_ref() {
+                                    let _ = app.emit_to("overlay", "vela:native-drag-preview", &up);
+                                }
+                            }
+                        }
+                    });
                 }
                 #[cfg(windows)]
                 {
@@ -655,8 +773,20 @@ impl VelaCore {
                 let scale = (mon.scale_factor_x100.max(100) as f64) / 100.0;
                 let client_x = ((screen_x - mon.x) as f64 / scale).round();
                 let client_y = ((screen_y - mon.y) as f64 / scale).round();
+                {
+                    let mut g = core_probe.state.write().unwrap();
+                    if let Some(ref mut prev) = g.native_drag_preview {
+                        prev.x = client_x;
+                        prev.y = client_y;
+                    }
+                }
                 #[cfg(feature = "tauri-ui")]
                 if let Some(app) = core_probe.app_handle.read().unwrap().as_ref() {
+                    let _ = app.emit_to(
+                        "overlay",
+                        "vela:native-drag-move",
+                        serde_json::json!({ "x": client_x, "y": client_y }),
+                    );
                     let _ = app.emit_to(
                         "overlay",
                         "vela:portal-drag-over",
@@ -667,7 +797,7 @@ impl VelaCore {
                 let _ = (client_x, client_y, &core_probe);
             }
             NativeProbeEvent::FileDrop(paths) => {
-                core_probe.bump_drop_gen();
+                let my_drop_gen = core_probe.bump_drop_gen();
                 core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
                 let resolved = if paths.is_empty() {
                     core_probe.get_cached_drag_paths()
@@ -676,19 +806,57 @@ impl VelaCore {
                 };
                 core_probe.hide_native_probe();
                 core_probe.set_cached_drag_paths(Vec::new());
-                if !resolved.is_empty() {
+                let (drop_x, drop_y) = primary_cursor_css_pos();
+                let (last_preview, has_target) = {
+                    let mut g = core_probe.state.write().unwrap();
+                    (g.native_drag_preview.take(), !g.paired_map.is_empty())
+                };
+                let inside_commit = drop_y <= NATIVE_DROP_COMMIT_MAX_Y;
+                if inside_commit && !resolved.is_empty() && has_target {
+                    let mut drop_preview = last_preview
+                        .unwrap_or_else(|| build_native_drag_preview(&resolved, now_ms(), drop_x, drop_y));
+                    drop_preview.x = drop_x;
+                    drop_preview.y = drop_y;
+                    #[cfg(feature = "tauri-ui")]
+                    if let Some(app) = core_probe.app_handle.read().unwrap().as_ref() {
+                        let _ = app.emit_to("overlay", "vela:native-drag-drop", &drop_preview);
+                    }
                     core_probe.send_dropped_files_direct(resolved);
+                    // Let WebGL2 Genie ingestion play smoothly (hoverP -> 1.0 + exhale); safety fallback closes portal
+                    let core_close = core_probe.clone();
+                    spawn_bg(async move {
+                        tokio::time::sleep(Duration::from_millis(1650)).await;
+                        if core_close.drop_gen.load(Ordering::SeqCst) == my_drop_gen {
+                            let still_portal =
+                                core_close.state.read().unwrap().overlay_mode == OverlayMode::Portal;
+                            if still_portal {
+                                core_close.close_portal();
+                            }
+                        }
+                    });
+                } else {
+                    #[cfg(feature = "tauri-ui")]
+                    if let Some(app) = core_probe.app_handle.read().unwrap().as_ref() {
+                        let _ = app.emit_to("overlay", "vela:native-drag-leave", serde_json::json!({}));
+                    }
+                    core_probe.close_portal();
                 }
-                core_probe.close_portal();
             }
             NativeProbeEvent::NotFiles => {
                 core_probe.bump_drop_gen();
                 core_probe.arm_gen.fetch_add(1, Ordering::SeqCst);
                 #[cfg(not(target_os = "linux"))]
                 core_probe.hide_native_probe();
-                let mut g = core_probe.state.write().unwrap();
-                g.drag_armed = false;
-                g.last_overlay_clickable = false;
+                {
+                    let mut g = core_probe.state.write().unwrap();
+                    g.drag_armed = false;
+                    g.last_overlay_clickable = false;
+                    g.native_drag_preview = None;
+                }
+                #[cfg(feature = "tauri-ui")]
+                if let Some(app) = core_probe.app_handle.read().unwrap().as_ref() {
+                    let _ = app.emit_to("overlay", "vela:native-drag-leave", serde_json::json!({}));
+                }
             }
             NativeProbeEvent::Leave => {
                 let leave_gen = core_probe.bump_drop_gen();
@@ -698,11 +866,16 @@ impl VelaCore {
                 let portal_by_drag = {
                     let mut g = core_probe.state.write().unwrap();
                     g.drag_armed = false;
+                    g.native_drag_preview = None;
                     if g.overlay_mode != OverlayMode::Portal {
                         g.last_overlay_clickable = false;
                     }
                     g.overlay_mode == OverlayMode::Portal && g.portal_opened_by_drag
                 };
+                #[cfg(feature = "tauri-ui")]
+                if let Some(app) = core_probe.app_handle.read().unwrap().as_ref() {
+                    let _ = app.emit_to("overlay", "vela:native-drag-leave", serde_json::json!({}));
+                }
                 if portal_by_drag {
                     let core_leave = core_probe.clone();
                     spawn_bg(async move {
@@ -1578,6 +1751,7 @@ impl VelaCore {
             g.drag_armed = false;
             g.portal_opened_by_drag = false;
             g.cached_drag_paths.clear();
+            g.native_drag_preview = None;
             if g.overlay_mode == OverlayMode::Portal {
                 g.overlay_mode =
                     if g.active_incoming.is_some() || g.active_incoming_batch.is_some() {
