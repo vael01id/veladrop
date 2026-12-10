@@ -1,6 +1,6 @@
 pkgbase = veladrop-bin
 	pkgdesc = Celestial P2P file & clipboard bridge for Linux and Android (Wayland + X11)
-	pkgver = 2.1.6
+	pkgver = 2.1.7
 	pkgrel = 1
 	url = https://github.com/vael01id/veladrop
 	arch = x86_64
@@ -14,9 +14,9 @@ pkgbase = veladrop-bin
 	optdepends = tailscale: zero-config P2P fallback outside local LAN
 	provides = veladrop
 	conflicts = veladrop
-	source_x86_64 = veladrop-2.1.6-linux-x86_64.tar.gz::https://github.com/vael01id/veladrop/releases/download/v2.1.6/veladrop-2.1.6-linux-x86_64.tar.gz
+	source_x86_64 = veladrop-2.1.7-linux-x86_64.tar.gz::https://github.com/vael01id/veladrop/releases/download/v2.1.7/veladrop-2.1.7-linux-x86_64.tar.gz
 	sha256sums_x86_64 = SKIP
-	source_aarch64 = veladrop-2.1.6-linux-aarch64.tar.gz::https://github.com/vael01id/veladrop/releases/download/v2.1.6/veladrop-2.1.6-linux-aarch64.tar.gz
+	source_aarch64 = veladrop-2.1.7-linux-aarch64.tar.gz::https://github.com/vael01id/veladrop/releases/download/v2.1.7/veladrop-2.1.7-linux-aarch64.tar.gz
 	sha256sums_aarch64 = SKIP
 
 pkgname = veladrop-bin

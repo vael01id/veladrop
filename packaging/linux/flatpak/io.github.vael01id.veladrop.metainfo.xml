@@ -25,6 +25,11 @@
   <url type="bugtracker">https://github.com/vael01id/veladrop/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="2.1.7" date="2026-12-10">
+      <description>
+        <p>Modularized desktop renderer and Android codebase, Android calm just-in-time setup card, guaranteed Celestial Portal swallow across all cancel paths, upgraded Android 8-12 portal Canvas rendering, offline Google Play device model catalog, live paired peer name sync, and relaxed Windows top-edge file drag calibration.</p>
+      </description>
+    </release>
     <release version="2.1.6" date="2026-12-09">
       <description>
         <p>Android 8.0+ (minSdk 26) compatibility with progressive just-in-time permissions, 1-tap text-selection Vela clipboard beaming (PROCESS_TEXT), and smooth Celestial Portal swallow cancel fixes across Android and desktop.</p>
