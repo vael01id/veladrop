@@ -1231,8 +1231,8 @@ class VelaApp : Application() {
         val senderId = repository.activeIncomingBatch.value?.fromId
         repository.cancelIncomingBatch(batchId, "receiver_cancelled")
         httpReceiver.abortIncomingBatch(batchId)
-        if (!senderId.isNullOrBlank()) {
-            appScope.launch {
+        appScope.launch {
+            if (!senderId.isNullOrBlank()) {
                 transferEngine.sendBatchCancelToPeer(
                     peerId = senderId,
                     batchId = batchId,
@@ -1241,6 +1241,11 @@ class VelaApp : Application() {
                     reason = "receiver_cancelled",
                 )
             }
+            delay(3_200L)
+            val cur = repository.activeIncomingBatch.value
+            if (cur != null && cur.batchId == batchId && cur.cancelled && cur.completedCount == 0) {
+                repository.dismissIncomingBatch(batchId)
+            }
         }
     }
 
@@ -1248,19 +1253,25 @@ class VelaApp : Application() {
         val senderId = repository.activeIncoming.value
             ?.takeIf { it.transferId == transferId }
             ?.fromId
-        // Record in abortedTransferIds BEFORE closing socket so IOException cannot revive a zombie card!
-        repository.markTransferAborted(transferId)
+        // Mark aborted + cancelled in-place BEFORE closing socket so IOException cannot revive a zombie card
+        // and the Celestial Portal overlay plays the swallow animation cleanly (no 0ms poof).
+        repository.cancelIncomingSingle(transferId, "Cancelled")
         httpReceiver.abortIncomingTransfer(transferId)
-        repository.dismissIncoming()
-        if (!senderId.isNullOrBlank()) {
-            appScope.launch {
+        appScope.launch {
+            if (!senderId.isNullOrBlank()) {
                 transferEngine.sendBatchCancelToPeer(
                     peerId = senderId,
                     batchId = "",
-                    scope = "item",
+                    scope = "all",
                     transferId = transferId,
                     reason = "receiver_cancelled",
                 )
+            }
+            // Safety cleanup if overlay permission is unavailable so state never leaks.
+            delay(3_200L)
+            val cur = repository.activeIncoming.value
+            if (cur != null && cur.transferId == transferId && cur.completed && !cur.ok) {
+                repository.dismissIncoming()
             }
         }
     }

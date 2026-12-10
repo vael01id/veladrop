@@ -4,6 +4,7 @@ import com.veladrop.app.data.AbortedTransferGuard
 import com.veladrop.app.data.AutoMinimizeGate
 import com.veladrop.app.data.CacheHygiene
 import com.veladrop.app.data.GuestTokenStore
+import com.veladrop.app.data.IncomingBeamState
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
@@ -2374,5 +2375,90 @@ class ProtocolAndUtilsTest {
         assertFalse(VelaConfig.shouldShowSetupCard(hasOverlayPermission = false, hasBatteryExemption = true, setupCardDismissed = true))
         assertFalse(VelaConfig.shouldShowSetupCard(hasOverlayPermission = true, hasBatteryExemption = false, setupCardDismissed = true))
         assertFalse(VelaConfig.shouldShowSetupCard(hasOverlayPermission = true, hasBatteryExemption = true, setupCardDismissed = true))
+    }
+
+    @Test
+    fun cancelStatesPreserveOverlayForPortalSwallow() {
+        // 1. Incoming single cancel keeps state in-place as completed=true, ok=false, error="Cancelled" (not null)
+        val activeSingle = IncomingBeamState(
+            transferId = "tx-single-in-1",
+            fromId = "pc-1",
+            fromName = "Workstation",
+            kind = "file",
+            filename = "clip.mp4",
+            mime = "video/mp4",
+            sizeBytes = 24_000_000L,
+            sentBytes = 6_000_000L,
+            pct = 25,
+            completed = false,
+            ok = true,
+        )
+        val guard = AbortedTransferGuard()
+        guard.markAborted(activeSingle.transferId, 5_000L)
+        assertTrue(guard.isAborted(activeSingle.transferId, 5_100L))
+
+        val cancelledSingle = VelaRepository.reduceCancelIncomingSingle(
+            cur = activeSingle,
+            transferId = activeSingle.transferId,
+            reason = "Cancelled",
+            nowMs = 5_010L,
+        )
+        assertTrue(cancelledSingle != null)
+        assertEquals(activeSingle.transferId, cancelledSingle!!.transferId)
+        assertTrue(cancelledSingle.completed)
+        assertFalse(cancelledSingle.ok)
+        assertEquals("Cancelled", cancelledSingle.error)
+
+        // Mismatched transferId does not clobber another active incoming transfer
+        val untouched = VelaRepository.reduceCancelIncomingSingle(
+            cur = activeSingle,
+            transferId = "tx-other",
+            reason = "Cancelled",
+            nowMs = 5_020L,
+        )
+        assertEquals(activeSingle, untouched)
+
+        // 2. Incoming batch cancel with 0 completed files builds cancelled swallow state instead of 0ms poof
+        val announce = BatchAnnouncePayload(
+            batchId = "b-cancel-0",
+            fromId = "pc-1",
+            fromName = "Workstation",
+            totalFiles = 2,
+            totalBytes = 12_000_000L,
+            items = listOf(
+                BatchAnnounceItem(0, "t-0", "a.jpg", "image/jpeg", "image", 6_000_000L, null),
+                BatchAnnounceItem(1, "t-1", "b.jpg", "image/jpeg", "image", 6_000_000L, null),
+            ),
+        )
+        val activeBatch = VelaRepository.reduceBatchAnnounce(announce, ProtocolConstants.VIA_DIRECT_LAN, 6_000L)
+        val cancelledBatch = VelaRepository.buildCancelledEmptyBatch(activeBatch, "receiver_cancelled", 6_050L)
+        assertTrue(cancelledBatch.cancelled)
+        assertTrue(cancelledBatch.finished)
+        assertEquals(0, cancelledBatch.completedCount)
+        assertTrue(cancelledBatch.items.all { it.status == BatchItemStatus.CANCELLED })
+
+        // 3. Outgoing batch cancel with completedFiles == 0 preserves cancelled OutgoingBatchState instead of nulling
+        val activeOut = OutgoingBatchState(
+            batchId = "out-batch-1",
+            targetDeviceId = "pc-1",
+            targetName = "Workstation",
+            totalFiles = 3,
+            completedFiles = 0,
+            currentTransferId = "out-item-0",
+            currentFilename = "video.mp4",
+            sentBytes = 2_000_000L,
+            totalBytes = 40_000_000L,
+            pct = 5,
+            cancelled = false,
+            completed = false,
+            ok = true,
+        )
+        val cancelledOut = BeamTransferEngine.reduceCancelOutgoingBatch(activeOut, "Cancelled", 7_000L)
+        assertEquals("out-batch-1", cancelledOut.batchId)
+        assertEquals(0, cancelledOut.completedFiles)
+        assertTrue(cancelledOut.cancelled)
+        assertTrue(cancelledOut.completed)
+        assertFalse(cancelledOut.ok)
+        assertEquals("Cancelled", cancelledOut.error)
     }
 }

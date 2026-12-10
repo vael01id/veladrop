@@ -146,12 +146,23 @@ fun IncomingAuroraCapsule(
 
     fun triggerWarpDismiss(upward: Boolean = true) {
         if (isDismissing) return
-        val closingId = state.transferId
+        val closingId = latestState.transferId
         dismissStartDragY = animDragY
         isDismissing = true
+        isMinimizingLocal = false
         onInteractionChange?.invoke(true)
         dismissJob?.cancel()
         dismissJob = scope.launch {
+            // Ensure Celestial Portal dome is visibly open (e.g. after un-minimizing from perimeter pill)
+            // before running the liquid swallow into the open portal!
+            if (portalOpen.value < 0.85f) {
+                if (emerge.value < 0.85f) {
+                    launch { emerge.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) }
+                    launch { contentReveal.animateTo(1f, tween(150, easing = FastOutSlowInEasing)) }
+                    launch { actionsReveal.animateTo(1f, tween(150, easing = FastOutSlowInEasing)) }
+                }
+                portalOpen.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+            }
             launch {
                 delay(95L)
                 ingestAnim.snapTo(0f)
@@ -159,7 +170,7 @@ fun IncomingAuroraCapsule(
                 ingestAnim.snapTo(0f)
             }
             dismissAnim.animateTo(1f, tween(560, easing = LinearEasing))
-            if (state.transferId == closingId) {
+            if (latestState.transferId == closingId) {
                 onDismiss()
             }
         }
@@ -184,6 +195,14 @@ fun IncomingAuroraCapsule(
         actionsReveal.snapTo(0f)
         autoHideLine.snapTo(1f)
 
+        if (closing) {
+            // Freshly un-minimized cancelled card: keep card visible while triggerWarpDismiss opens portal & swallows
+            emerge.snapTo(1f)
+            contentReveal.snapTo(1f)
+            actionsReveal.snapTo(1f)
+            return@LaunchedEffect
+        }
+
         launch { portalOpen.animateTo(1f, tween(260, easing = FastOutSlowInEasing)) }
         delay(240L)
         launch {
@@ -201,7 +220,7 @@ fun IncomingAuroraCapsule(
         actionsReveal.animateTo(1f, tween(210, easing = FastOutSlowInEasing))
     }
 
-    LaunchedEffect(closing, state.transferId) {
+    LaunchedEffect(closing, state.transferId, expandNonce) {
         if (closing) triggerWarpDismiss(upward = true)
     }
 

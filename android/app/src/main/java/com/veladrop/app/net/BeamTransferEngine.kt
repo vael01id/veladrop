@@ -324,19 +324,7 @@ class BeamTransferEngine(
         val resolvedBatchId = batchId ?: curBatch ?: curItem
         val cur = repo.activeOutgoingBatch.value
         if (cur != null && !cur.completed && (resolvedBatchId == null || cur.batchId == resolvedBatchId)) {
-            if (cur.completedFiles == 0) {
-                repo.setOutgoingBatch(null)
-            } else {
-                repo.setOutgoingBatch(
-                    cur.copy(
-                        cancelled = true,
-                        completed = true,
-                        ok = false,
-                        error = "Cancelled",
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                )
-            }
+            repo.setOutgoingBatch(reduceCancelOutgoingBatch(cur, "Cancelled"))
         }
         if (target != null && spec != null) {
             withContext(Dispatchers.IO) {
@@ -923,11 +911,13 @@ class BeamTransferEngine(
             val allOk = !wasCancelled && completedFiles > 0 && failedFiles == 0
             val partialOk = !wasCancelled && completedFiles > 0
             val isBatchCancelled = wasCancelled || (completedFiles == 0 && skippedFiles == totalFiles)
-            if (isBatchCancelled && completedFiles == 0) {
-                if (repo.activeOutgoingBatch.value?.batchId == batchId) {
-                    repo.setOutgoingBatch(null)
-                }
-            } else {
+            val existingBatch = repo.activeOutgoingBatch.value
+            val alreadyDismissedAfterCancel = isBatchCancelled && existingBatch == null
+            val alreadyMarkedCancelled = isBatchCancelled &&
+                existingBatch?.batchId == batchId &&
+                existingBatch.completed &&
+                existingBatch.cancelled
+            if (!alreadyDismissedAfterCancel && !alreadyMarkedCancelled) {
                 repo.setOutgoingBatch(
                     OutgoingBatchState(
                         batchId = batchId,
@@ -1775,11 +1765,13 @@ class BeamTransferEngine(
         )
 
         if (isLargeSingle) {
-            if (wasCancelled) {
-                if (repo.activeOutgoingBatch.value?.batchId == transferId) {
-                    repo.setOutgoingBatch(null)
-                }
-            } else {
+            val existingSingle = repo.activeOutgoingBatch.value
+            val alreadyDismissedAfterCancel = wasCancelled && existingSingle == null
+            val alreadyMarkedCancelled = wasCancelled &&
+                existingSingle?.batchId == transferId &&
+                existingSingle.completed &&
+                existingSingle.cancelled
+            if (!alreadyDismissedAfterCancel && !alreadyMarkedCancelled) {
                 repo.setOutgoingBatch(
                     OutgoingBatchState(
                         batchId = transferId,
@@ -1788,15 +1780,16 @@ class BeamTransferEngine(
                         totalFiles = 1,
                         currentIndex = 0,
                         completedFiles = if (ok) 1 else 0,
-                        failedFiles = if (ok) 0 else 1,
+                        failedFiles = if (ok || wasCancelled) 0 else 1,
+                        currentTransferId = transferId,
                         currentFilename = filename,
                         sentBytes = if (ok) sizeBytes else lastSampleBytes,
                         totalBytes = sizeBytes,
-                        pct = if (ok) 100 else 0,
+                        pct = if (ok) 100 else if (sizeBytes > 0L) ((lastSampleBytes * 100L) / sizeBytes).toInt().coerceIn(0, 100) else 0,
                         throughputMbps = emaMbps,
                         via = chosenVia,
                         savedFolder = savedFolder,
-                        cancelled = false,
+                        cancelled = wasCancelled,
                         completed = true,
                         ok = ok,
                         error = errorMsg,
@@ -2110,6 +2103,18 @@ class BeamTransferEngine(
             itemSkipRequested.set(false)
             remoteBatchCancelled?.set(false)
         }
+
+        fun reduceCancelOutgoingBatch(
+            cur: OutgoingBatchState,
+            reason: String = "Cancelled",
+            nowMs: Long = System.currentTimeMillis(),
+        ): OutgoingBatchState = cur.copy(
+            cancelled = true,
+            completed = true,
+            ok = false,
+            error = reason.ifBlank { "Cancelled" },
+            updatedAt = nowMs,
+        )
 
         fun matchesRemoteCancel(
             activeBatchId: String?,

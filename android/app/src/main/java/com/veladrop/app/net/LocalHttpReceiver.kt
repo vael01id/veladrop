@@ -549,11 +549,11 @@ class LocalHttpReceiver(
         val scopeMode = parsed.scope.lowercase(Locale.US).ifBlank { "all" }
         val tid = parsed.transferId?.takeIf { it.isNotBlank() }
         if (tid != null && (scopeMode == "item" || !hasBatch)) {
-            repo.markTransferAborted(tid)
             if (hasBatch) {
+                repo.markTransferAborted(tid)
                 repo.skipIncomingBatchItem(parsed.batchId, tid, parsed.reason)
-            } else if (repo.activeIncoming.value?.transferId == tid) {
-                repo.dismissIncoming()
+            } else {
+                repo.cancelIncomingSingle(tid, parsed.reason?.takeIf { it.isNotBlank() } ?: "Cancelled")
             }
             abortIncomingTransfer(tid)
         } else if (hasBatch) {

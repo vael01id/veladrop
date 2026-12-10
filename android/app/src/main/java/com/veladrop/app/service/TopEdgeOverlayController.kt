@@ -1054,12 +1054,6 @@ class TopEdgeOverlayController(
                 autoMinimizeJob?.cancel()
                 autoMinimizeJob = null
                 incomingMinimizeGate.disarm()
-                if (batch.cancelled && batch.completedCount == 0) {
-                    app.repository.dismissIncomingBatch(batch.batchId)
-                    resetIncomingTransientState()
-                    removeIncomingOverlay()
-                    return
-                }
                 if (incomingMinimized || incomingMinimizing) {
                     incomingMinimized = false
                     incomingMinimizing = false
@@ -1075,8 +1069,14 @@ class TopEdgeOverlayController(
                 }
                 if (batch.cancelled) {
                     incomingInteracting = false
-                }
-                if (!incomingInteracting && !incomingClosing) {
+                    if (batch.completedCount == 0) {
+                        autoDismissJob?.cancel()
+                        autoDismissJob = null
+                        incomingClosing = true
+                    } else if (!incomingClosing) {
+                        scheduleBatchAutoDismiss(batch)
+                    }
+                } else if (!incomingInteracting && !incomingClosing) {
                     scheduleBatchAutoDismiss(batch)
                 }
             } else {
@@ -1100,6 +1100,8 @@ class TopEdgeOverlayController(
                     incomingExpandNonce += 1
                     removePerimeterPillOverlay()
                 }
+                val isCancelledSingle = !single.ok &&
+                    single.error?.contains("cancel", ignoreCase = true) == true
                 if (single.transferId != lastCompletedId) {
                     lastCompletedId = single.transferId
                     incomingInteracting = false
@@ -1107,7 +1109,12 @@ class TopEdgeOverlayController(
                         app.haptics.completeChime()
                     }
                 }
-                if (!incomingInteracting && !incomingClosing) {
+                if (isCancelledSingle) {
+                    autoDismissJob?.cancel()
+                    autoDismissJob = null
+                    incomingInteracting = false
+                    incomingClosing = true
+                } else if (!incomingInteracting && !incomingClosing) {
                     scheduleAutoDismiss(single)
                 }
             } else {
@@ -1492,34 +1499,43 @@ class TopEdgeOverlayController(
             if (outgoingBatchView != null && lastActiveOutgoingBatch != null && !outgoingMinimized) {
                 // Never vanish abruptly in 1 frame: trigger the calm 3-beat portal swallow before removing view
                 outgoingBatchClosing = true
+                return
+            } else if (lastActiveOutgoingBatch != null && (outgoingMinimized || outgoingMinimizing)) {
+                // Un-minimize from perimeter pill and mount closing swallow instead of 0ms vanish
+                outgoingMinimized = false
+                outgoingMinimizing = false
+                outgoingInteracting = false
+                outgoingExpandNonce += 1
+                outgoingBatchClosing = true
             } else {
-                removeOutgoingBatchOverlay()
-            }
-            return
-        }
-        if (lastActiveOutgoingBatch?.batchId != batch.batchId) {
-            resetOutgoingTransientState()
-            removeOutgoingPerimeterPillOverlay()
-        }
-        lastActiveOutgoingBatch = batch
-
-        if (batch.completed) {
-            outgoingAutoMinimizeJob?.cancel()
-            outgoingAutoMinimizeJob = null
-            outgoingMinimizeGate.disarm()
-            if (batch.cancelled && batch.completedFiles == 0) {
                 removeOutgoingBatchOverlay()
                 return
             }
-            if (outgoingMinimized || outgoingMinimizing) {
-                // Auto-expand on 100% completion into "Sent" pill -> 1100ms hold -> calm 3-beat portal swallow!
-                outgoingMinimized = false
-                outgoingMinimizing = false
-                outgoingExpandNonce += 1
+        } else {
+            if (lastActiveOutgoingBatch?.batchId != batch.batchId) {
+                resetOutgoingTransientState()
                 removeOutgoingPerimeterPillOverlay()
             }
-        } else {
-            scheduleOutgoingAutoMinimizeIfNeeded(batch.batchId)
+            lastActiveOutgoingBatch = batch
+
+            if (batch.completed) {
+                outgoingAutoMinimizeJob?.cancel()
+                outgoingAutoMinimizeJob = null
+                outgoingMinimizeGate.disarm()
+                if (outgoingMinimized || outgoingMinimizing) {
+                    // Auto-expand on completion or cancel -> calm 3-beat portal swallow!
+                    outgoingMinimized = false
+                    outgoingMinimizing = false
+                    outgoingExpandNonce += 1
+                    removeOutgoingPerimeterPillOverlay()
+                }
+                if (batch.cancelled) {
+                    outgoingInteracting = false
+                    outgoingBatchClosing = true
+                }
+            } else {
+                scheduleOutgoingAutoMinimizeIfNeeded(batch.batchId)
+            }
         }
 
         if (outgoingMinimized) {

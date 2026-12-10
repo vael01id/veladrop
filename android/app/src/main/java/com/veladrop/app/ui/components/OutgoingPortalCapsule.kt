@@ -160,6 +160,9 @@ fun OutgoingBatchPortalOverlay(
         isMinimizingLocal = false
         swallowJob?.cancel()
         swallowJob = scope.launch {
+            if (enterAnim.value < 0.85f) {
+                launch { enterAnim.animateTo(1f, tween(160, easing = FastOutSlowInEasing)) }
+            }
             // Skip Beat 1 re-open gap when small-file portal dome is ALREADY continuously open!
             if (portalExpand.value < 0.85f) {
                 launch { portalPull.animateTo(0.28f, tween(320, easing = FastOutSlowInEasing)) }
@@ -264,9 +267,10 @@ fun OutgoingBatchPortalOverlay(
         }
     }
 
-    // Hold "Sent" pill (1.1s) with pearl checkmark, then calmly trigger 3-beat portal swallow
-    LaunchedEffect(batch.batchId, batch.completed, isTouching, expandNonce, demoStage) {
-        if (batch.completed && !isTouching && !isSwallowing && (demoStage == null || demoStage == "sent")) {
+    // Hold "Sent" pill (1.1s) with pearl checkmark, then calmly trigger 3-beat portal swallow.
+    // Cancelled batches skip the 1.1s hold and swallow immediately!
+    LaunchedEffect(batch.batchId, batch.completed, batch.cancelled, isTouching, expandNonce, demoStage) {
+        if (batch.completed && !batch.cancelled && !isTouching && !isSwallowing && (demoStage == null || demoStage == "sent")) {
             delay(1_100L)
             if (!isTouching && !isSwallowing) {
                 triggerThreeBeatSwallow()
@@ -274,8 +278,8 @@ fun OutgoingBatchPortalOverlay(
         }
     }
 
-    LaunchedEffect(closing, batch.batchId) {
-        if (closing && !isSwallowing && demoStage == null) {
+    LaunchedEffect(closing, batch.cancelled, batch.batchId, expandNonce, demoStage) {
+        if ((closing || batch.cancelled) && !isSwallowing && demoStage == null) {
             triggerThreeBeatSwallow()
         }
     }

@@ -149,12 +149,23 @@ fun IncomingBatchDeckCapsule(
 
     fun triggerWarpDismiss(upward: Boolean = true) {
         if (isDismissing) return
-        val closingId = batch.batchId
+        val closingId = latestBatch.batchId
         dismissStartDragY = animDragY
         isDismissing = true
+        isMinimizingLocal = false
         onInteractionChange?.invoke(true)
         dismissJob?.cancel()
         dismissJob = scope.launch {
+            // Ensure Celestial Portal dome is visibly open (e.g. after un-minimizing from perimeter pill)
+            // before running the liquid swallow into the open portal!
+            if (portalOpen.value < 0.85f) {
+                if (emerge.value < 0.85f) {
+                    launch { emerge.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) }
+                    launch { contentReveal.animateTo(1f, tween(150, easing = FastOutSlowInEasing)) }
+                    launch { actionsReveal.animateTo(1f, tween(150, easing = FastOutSlowInEasing)) }
+                }
+                portalOpen.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+            }
             launch {
                 delay(95L)
                 ingestAnim.snapTo(0f)
@@ -162,7 +173,7 @@ fun IncomingBatchDeckCapsule(
                 ingestAnim.snapTo(0f)
             }
             dismissAnim.animateTo(1f, tween(560, easing = LinearEasing))
-            if (batch.batchId == closingId) {
+            if (latestBatch.batchId == closingId) {
                 onDismiss()
             }
         }
@@ -191,6 +202,14 @@ fun IncomingBatchDeckCapsule(
         actionsReveal.snapTo(0f)
         autoHideLine.snapTo(1f)
 
+        if (closing) {
+            // Freshly un-minimized cancelled batch: keep card visible while triggerWarpDismiss opens portal & swallows
+            emerge.snapTo(1f)
+            contentReveal.snapTo(1f)
+            actionsReveal.snapTo(1f)
+            return@LaunchedEffect
+        }
+
         launch { portalOpen.animateTo(1f, tween(260, easing = FastOutSlowInEasing)) }
         delay(240L)
         launch {
@@ -208,7 +227,7 @@ fun IncomingBatchDeckCapsule(
         actionsReveal.animateTo(1f, tween(210, easing = FastOutSlowInEasing))
     }
 
-    LaunchedEffect(closing, batch.batchId) {
+    LaunchedEffect(closing, batch.batchId, expandNonce) {
         if (closing) triggerWarpDismiss(upward = true)
     }
 
@@ -775,7 +794,9 @@ private fun BatchSummaryIslandCard(
 ) {
     val islandShape = RoundedCornerShape(22.dp)
     val savedCount = batch.completedCount
+    val cancelledEmpty = batch.cancelled && savedCount == 0
     val headline = when {
+        cancelledEmpty -> "Cancelled"
         batch.cancelled -> "$savedCount saved · Cancelled"
         batch.failedCount > 0 -> "$savedCount of ${batch.totalFiles} saved"
         else -> "$savedCount files saved"
@@ -806,9 +827,9 @@ private fun BatchSummaryIslandCard(
             ) {
                 CelestialSquircleThumb(
                     thumb = previewThumb,
-                    icon = Icons.Rounded.Check,
+                    icon = if (cancelledEmpty) Icons.Rounded.Close else Icons.Rounded.Check,
                     progress = null,
-                    checkBadge = previewThumb != null,
+                    checkBadge = previewThumb != null && !cancelledEmpty,
                 )
             }
 
@@ -854,19 +875,21 @@ private fun BatchSummaryIslandCard(
                 }
             }
 
-            Spacer(Modifier.width(6.dp))
+            if (!cancelledEmpty) {
+                Spacer(Modifier.width(6.dp))
 
-            // Compact inline Frosted Pearl-Glass Open pill (zero duplicate Dismiss button — swipe or auto-hide!)
-            Box(
-                modifier = Modifier.graphicsLayer {
-                    alpha = actionsP
-                    translationY = (1f - actionsP) * 10f * density
-                },
-            ) {
-                CelestialPearlPillButton(
-                    label = "Open",
-                    onClick = onOpenFolder,
-                )
+                // Compact inline Frosted Pearl-Glass Open pill (zero duplicate Dismiss button — swipe or auto-hide!)
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = actionsP
+                        translationY = (1f - actionsP) * 10f * density
+                    },
+                ) {
+                    CelestialPearlPillButton(
+                        label = "Open",
+                        onClick = onOpenFolder,
+                    )
+                }
             }
         }
 

@@ -440,9 +440,38 @@ class VelaRepository(
                 skippedTransferIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
             }
         }
-        if (_activeIncoming.value?.transferId == transferId) {
-            _activeIncoming.value = null
+        // Keep cancelled state in-place so the Celestial Portal swallow plays instead of 0ms poof.
+        _activeIncoming.update { cur ->
+            if (cur != null && cur.transferId == transferId && !(cur.completed && !cur.ok)) {
+                reduceCancelIncomingSingle(cur, transferId, cur.error ?: "Cancelled", nowMs)
+            } else {
+                cur
+            }
         }
+    }
+
+    fun cancelIncomingSingle(
+        transferId: String,
+        reason: String = "Cancelled",
+        nowMs: Long = System.currentTimeMillis(),
+    ): IncomingBeamState? {
+        if (transferId.isBlank()) return _activeIncoming.value
+        abortedTransferGuard.markAborted(transferId, nowMs)
+        synchronized(incomingBatchLock) {
+            skippedTransferIds.add(transferId)
+            if (skippedTransferIds.size > 128) {
+                skippedTransferIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            }
+        }
+        var updated: IncomingBeamState? = null
+        _activeIncoming.update { cur ->
+            val next = reduceCancelIncomingSingle(cur, transferId, reason, nowMs)
+            if (next != null && next.transferId == transferId) {
+                updated = next
+            }
+            next
+        }
+        return updated
     }
 
     fun isTransferAborted(transferId: String?, nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -607,7 +636,9 @@ class VelaRepository(
             }
             val cur = _activeIncomingBatch.value ?: return null
             if (cur.batchId != batchId) return cur
-            val next = reduceBatchSkipItem(cur, transferId, reason, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val next = reduceBatchSkipItem(cur, transferId, reason, now)
+                ?: buildCancelledEmptyBatch(cur, reason ?: "Skipped", now)
             _activeIncomingBatch.value = next
             return next
         }
@@ -748,7 +779,9 @@ class VelaRepository(
                     abortedTransferGuard.markAborted(item.transferId)
                 }
             }
-            _activeIncomingBatch.value = reduceBatchCancel(cur, reason, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            _activeIncomingBatch.value = reduceBatchCancel(cur, reason, now)
+                ?: buildCancelledEmptyBatch(cur, reason ?: "Cancelled", now)
         }
     }
 
@@ -1370,6 +1403,47 @@ class VelaRepository(
                 completedCount = completed,
                 failedCount = failed,
                 finished = done,
+                updatedAt = nowMs,
+            )
+        }
+
+        fun reduceCancelIncomingSingle(
+            cur: IncomingBeamState?,
+            transferId: String,
+            reason: String = "Cancelled",
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBeamState? {
+            if (cur == null || transferId.isBlank() || cur.transferId != transferId) return cur
+            return cur.copy(
+                completed = true,
+                ok = false,
+                error = reason.ifBlank { "Cancelled" },
+                updatedAt = nowMs,
+            )
+        }
+
+        fun buildCancelledEmptyBatch(
+            cur: IncomingBatchState,
+            reason: String? = null,
+            nowMs: Long = System.currentTimeMillis(),
+        ): IncomingBatchState {
+            val resolvedReason = reason?.takeIf { it.isNotBlank() } ?: "Cancelled"
+            val list = cur.items.map { item ->
+                when (item.status) {
+                    BatchItemStatus.QUEUED, BatchItemStatus.RECEIVING, BatchItemStatus.PEELING -> item.copy(
+                        status = BatchItemStatus.CANCELLED,
+                        error = resolvedReason,
+                    )
+                    else -> item
+                }
+            }
+            val failedCount = list.count { it.status == BatchItemStatus.ERROR }
+            return cur.copy(
+                items = list,
+                completedCount = 0,
+                failedCount = failedCount,
+                cancelled = true,
+                finished = true,
                 updatedAt = nowMs,
             )
         }
