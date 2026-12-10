@@ -6,3 +6,7 @@
 /apt/pool/main/v/veladrop/veladrop_2.1.8_amd64.deb https://github.com/vael01id/veladrop/releases/download/v2.1.8/veladrop_2.1.8_amd64.deb 302
 /apt/pool/main/v/veladrop/veladrop_2.1.8_arm64.deb https://github.com/vael01id/veladrop/releases/download/v2.1.8/veladrop_2.1.8_arm64.deb 302
 # END VELADROP-APT
+# BEGIN VELADROP-RPM
+/rpm/aarch64/veladrop-2.1.8-1.aarch64.rpm https://github.com/vael01id/veladrop/releases/download/v2.1.8/veladrop-2.1.8-1.aarch64.rpm 302
+/rpm/x86_64/veladrop-2.1.8-1.x86_64.rpm https://github.com/vael01id/veladrop/releases/download/v2.1.8/veladrop-2.1.8-1.x86_64.rpm 302
+# END VELADROP-RPM

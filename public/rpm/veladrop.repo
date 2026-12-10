@@ -1,0 +1,7 @@
+[veladrop]
+name=Vela Linux Repository
+baseurl=https://usevela.pages.dev/rpm/$basearch
+enabled=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=https://usevela.pages.dev/rpm/veladrop.asc
