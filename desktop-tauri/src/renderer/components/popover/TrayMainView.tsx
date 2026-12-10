@@ -153,6 +153,16 @@ export function TrayMainView({
           >
             <Settings size={16} />
           </button>
+          <span className="tray-header-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="tray-icon-btn"
+            title="Close (Esc)"
+            aria-label="Close"
+            onClick={() => window.vela.hidePopover()}
+          >
+            <X size={16} />
+          </button>
         </div>
       </header>
 

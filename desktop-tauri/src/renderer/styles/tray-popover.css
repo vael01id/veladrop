@@ -177,6 +177,14 @@
   flex-shrink: 0;
 }
 
+.tray-header-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--tray-divider);
+  flex-shrink: 0;
+}
+
 .tray-icon-btn {
   width: 28px;
   height: 28px;
