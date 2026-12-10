@@ -57,13 +57,20 @@ Prebuilt `.AppImage`, `.deb`, `.rpm`, and `.pkg.tar.zst` artifacts are published
 chmod +x Vela-<version>-linux-x86_64.AppImage
 ./Vela-<version>-linux-x86_64.AppImage
 
-# Arch Linux (one-line repo setup & install — auto-updates via pacman -Syu)
+# Arch Linux (one-line GPG-verified repo setup & install — auto-updates via pacman -Syu)
 curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/arch.sh | bash
 
-# Arch Linux (manual /etc/pacman.conf setup)
-#   [veladrop]
-#   SigLevel = Optional TrustAll
-#   Server = https://usevela.pages.dev/linux/$arch
+# Arch Linux (manual GPG key + /etc/pacman.conf setup)
+#   curl -fsSL https://usevela.pages.dev/linux/veladrop.asc -o veladrop.asc
+#   gpg --with-colons --import-options show-only --import veladrop.asc \
+#     | awk -F: '$1=="fpr" && $10=="10135DB148B06CB7379941480D86D8BDD53DF8B4" {found=1} END{exit !found}' \
+#     && sudo pacman-key --add veladrop.asc \
+#     && sudo pacman-key --lsign-key 10135DB148B06CB7379941480D86D8BDD53DF8B4
+#   rm -f veladrop.asc
+#   # Add to /etc/pacman.conf:
+#   #   [veladrop]
+#   #   SigLevel = Required
+#   #   Server = https://usevela.pages.dev/linux/$arch
 sudo pacman -Syu veladrop-bin
 
 # Arch Linux (manual package install)

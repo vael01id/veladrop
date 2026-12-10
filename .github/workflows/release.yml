@@ -315,15 +315,24 @@ jobs:
         with:
           path: dist-artifacts
       - name: Publish Arch Pacman repo metadata to web branch (usevela.pages.dev)
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           mkdir -p /tmp/arch-pkgs
           rm -rf /tmp/web-site
           cp dist-artifacts/linux-release-x86_64/*.pkg.tar.zst dist-artifacts/linux-release-aarch64/*.pkg.tar.zst /tmp/arch-pkgs/
 
+          GPG_KEY_ID=""
+          if [ -n "$GPG_PRIVATE_KEY" ]; then
+            printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+            GPG_KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')
+          fi
+
           git fetch origin web:web
           git worktree add /tmp/web-site web
 
-          ./packaging/linux/repo/build-arch-repo.sh /tmp/arch-pkgs /tmp/web-site/public "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+          ./packaging/linux/repo/build-arch-repo.sh /tmp/arch-pkgs /tmp/web-site/public "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$GPG_KEY_ID" "$GPG_PASSPHRASE"
 
           cd /tmp/web-site
           git config user.name "github-actions[bot]"

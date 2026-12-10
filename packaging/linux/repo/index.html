@@ -54,13 +54,21 @@ sudo dnf install veladrop</pre>
   </section>
 
   <section>
-    <h2>Arch Linux (One-Line Installer, Pacman Repo &amp; AUR)</h2>
-    <pre># One-line Pacman repo setup &amp; install:
+    <h2>Arch Linux (One-Line Installer, GPG-Signed Pacman Repo &amp; AUR)</h2>
+    <pre># One-line GPG-verified Pacman repo setup &amp; install:
 curl -fsSL https://raw.githubusercontent.com/vael01id/veladrop/main/packaging/linux/arch.sh | bash
 
-# Or add manually to /etc/pacman.conf:
+# Or verify &amp; trust the signing key manually (10135DB148B06CB7379941480D86D8BDD53DF8B4):
+curl -fsSL https://usevela.pages.dev/linux/veladrop.asc -o veladrop.asc
+gpg --with-colons --import-options show-only --import veladrop.asc \
+  | awk -F: '$1=="fpr" &amp;&amp; $10=="10135DB148B06CB7379941480D86D8BDD53DF8B4" {found=1} END{exit !found}' \
+  &amp;&amp; sudo pacman-key --add veladrop.asc \
+  &amp;&amp; sudo pacman-key --lsign-key 10135DB148B06CB7379941480D86D8BDD53DF8B4
+rm -f veladrop.asc
+
+# Add to /etc/pacman.conf:
 [veladrop]
-SigLevel = Optional TrustAll
+SigLevel = Required
 Server = https://usevela.pages.dev/linux/$arch
 
 sudo pacman -Syu veladrop-bin

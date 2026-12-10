@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build an Arch Linux Pacman repository (metadata only, zero binary bloat in Git)
-# for Cloudflare Pages (`usevela.pages.dev/linux/$arch`), with 302 redirects in
-# `_redirects` pointing `.pkg.tar.zst` downloads to GitHub Releases.
+# Build an Arch Linux Pacman repository (metadata + optional PGP signatures,
+# zero binary bloat in Git) for Cloudflare Pages (`usevela.pages.dev/linux/$arch`),
+# with 302 redirects in `_redirects` pointing `.pkg.tar.zst` downloads to GitHub Releases.
 #
 # Usage:
-#   build-arch-repo.sh <pkg_dir> <public_dir> <tag> [github_repo]
+#   build-arch-repo.sh <pkg_dir> <public_dir> <tag> [github_repo] [gpg_key_id] [gpg_passphrase]
 
 if [[ $# -lt 3 ]]; then
-  echo "Usage: $0 <pkg_dir> <public_dir> <tag> [github_repo]" >&2
+  echo "Usage: $0 <pkg_dir> <public_dir> <tag> [github_repo] [gpg_key_id] [gpg_passphrase]" >&2
   exit 1
 fi
 
@@ -17,6 +17,8 @@ PKG_DIR="$1"
 PUBLIC_DIR="$2"
 TAG="$3"
 GITHUB_REPO="${4:-vael01id/veladrop}"
+GPG_KEY_ID="${5:-}"
+GPG_PASS="${6:-}"
 REPO_NAME="veladrop"
 
 if [[ ! -d "$PKG_DIR" ]]; then
@@ -28,6 +30,14 @@ mkdir -p "$PUBLIC_DIR"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
+
+GPG_ARGS=()
+if [[ -n "$GPG_KEY_ID" ]]; then
+  GPG_ARGS=(--batch --yes --pinentry-mode loopback -u "$GPG_KEY_ID")
+  if [[ -n "$GPG_PASS" ]]; then
+    GPG_ARGS+=(--passphrase "$GPG_PASS")
+  fi
+fi
 
 REDIRECT_LINES=()
 FOUND_ANY=0
@@ -46,6 +56,13 @@ for ARCH in x86_64 aarch64; do
   mkdir -p "$ARCH_WORK"
   cp -f "${PKGS[@]}" "${ARCH_WORK}/"
 
+  # Sign packages BEFORE repo-add so %PGPSIG% is embedded in veladrop.db
+  if [[ -n "$GPG_KEY_ID" ]]; then
+    for PKG_FILE in "${ARCH_WORK}"/*.pkg.tar.zst; do
+      gpg "${GPG_ARGS[@]}" --detach-sign --no-armor -o "${PKG_FILE}.sig" "$PKG_FILE"
+    done
+  fi
+
   if command -v repo-add >/dev/null 2>&1; then
     repo-add "${ARCH_WORK}/${REPO_NAME}.db.tar.gz" "${ARCH_WORK}"/*.pkg.tar.zst
   elif command -v docker >/dev/null 2>&1; then
@@ -56,17 +73,35 @@ for ARCH in x86_64 aarch64; do
     exit 1
   fi
 
+  if [[ -n "$GPG_KEY_ID" ]]; then
+    gpg "${GPG_ARGS[@]}" --detach-sign --no-armor -o "${ARCH_WORK}/${REPO_NAME}.db.tar.gz.sig" "${ARCH_WORK}/${REPO_NAME}.db.tar.gz"
+    gpg "${GPG_ARGS[@]}" --detach-sign --no-armor -o "${ARCH_WORK}/${REPO_NAME}.files.tar.gz.sig" "${ARCH_WORK}/${REPO_NAME}.files.tar.gz"
+  fi
+
   ARCH_OUT="${PUBLIC_DIR}/linux/${ARCH}"
   mkdir -p "$ARCH_OUT"
   rm -f "${ARCH_OUT}/${REPO_NAME}.db" \
+        "${ARCH_OUT}/${REPO_NAME}.db.sig" \
         "${ARCH_OUT}/${REPO_NAME}.db.tar.gz" \
+        "${ARCH_OUT}/${REPO_NAME}.db.tar.gz.sig" \
         "${ARCH_OUT}/${REPO_NAME}.files" \
-        "${ARCH_OUT}/${REPO_NAME}.files.tar.gz"
+        "${ARCH_OUT}/${REPO_NAME}.files.sig" \
+        "${ARCH_OUT}/${REPO_NAME}.files.tar.gz" \
+        "${ARCH_OUT}/${REPO_NAME}.files.tar.gz.sig" \
+        "${ARCH_OUT}"/*.pkg.tar.zst.sig
 
   cp -f "${ARCH_WORK}/${REPO_NAME}.db.tar.gz" "${ARCH_OUT}/${REPO_NAME}.db.tar.gz"
   cp -f "${ARCH_WORK}/${REPO_NAME}.db.tar.gz" "${ARCH_OUT}/${REPO_NAME}.db"
   cp -f "${ARCH_WORK}/${REPO_NAME}.files.tar.gz" "${ARCH_OUT}/${REPO_NAME}.files.tar.gz"
   cp -f "${ARCH_WORK}/${REPO_NAME}.files.tar.gz" "${ARCH_OUT}/${REPO_NAME}.files"
+
+  if [[ -n "$GPG_KEY_ID" ]]; then
+    cp -f "${ARCH_WORK}/${REPO_NAME}.db.tar.gz.sig" "${ARCH_OUT}/${REPO_NAME}.db.tar.gz.sig"
+    cp -f "${ARCH_WORK}/${REPO_NAME}.db.tar.gz.sig" "${ARCH_OUT}/${REPO_NAME}.db.sig"
+    cp -f "${ARCH_WORK}/${REPO_NAME}.files.tar.gz.sig" "${ARCH_OUT}/${REPO_NAME}.files.tar.gz.sig"
+    cp -f "${ARCH_WORK}/${REPO_NAME}.files.tar.gz.sig" "${ARCH_OUT}/${REPO_NAME}.files.sig"
+    cp -f "${ARCH_WORK}"/*.pkg.tar.zst.sig "${ARCH_OUT}/"
+  fi
 
   for PKG_PATH in "${PKGS[@]}"; do
     PKG_BASE="$(basename "$PKG_PATH")"
@@ -77,6 +112,11 @@ done
 if [[ "$FOUND_ANY" -eq 0 ]]; then
   echo "No veladrop-bin-*-{x86_64,aarch64}.pkg.tar.zst packages found in $PKG_DIR" >&2
   exit 1
+fi
+
+if [[ -n "$GPG_KEY_ID" ]]; then
+  mkdir -p "${PUBLIC_DIR}/linux"
+  gpg --armor --export "$GPG_KEY_ID" > "${PUBLIC_DIR}/linux/veladrop.asc"
 fi
 
 REDIRECTS_FILE="${PUBLIC_DIR}/_redirects"
