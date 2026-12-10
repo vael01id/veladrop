@@ -5,10 +5,10 @@ Maintainer: Vela Contributors <vael01id@users.noreply.github.com>
 Installed-Size: 10432
 Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libgtk-layer-shell0, libc6
 Filename: pool/main/v/veladrop/veladrop_2.2.0_amd64.deb
-Size: 3693144
-MD5sum: a8ff38d5491d6df3d64e6d1c785330b9
-SHA1: b20c93a6c79d7ae2a0235617cf75274e0360d9ff
-SHA256: 46d22266e5613c5114f5936ff22f845da16123d666ea613201e69391128ab958
+Size: 3693508
+MD5sum: 8dab3d6559421432f044525694304b58
+SHA1: 30f5f4217205f19aff21526dc40ec98cc9e32858
+SHA256: 4f3cca1dc2fe90cdf1b6e52c7c357285e92451cd995e3b46dc13d2c1a5a39fc6
 Section: net
 Priority: optional
 Homepage: https://github.com/vael01id/veladrop
