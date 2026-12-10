@@ -4,7 +4,7 @@
 
 ## Branding & Arsitektur
 - **Nama app**: **Vela** (`veladrop`, `com.veladrop.desktop`, `com.veladrop.android`)
-- Arsitektur bersih: monorepo P2P murni (`shared/`, `desktop-tauri/` Pure Rust Tauri v2 + native Win32/WinRT BLE, `desktop/` Electron legacy fallback, `android/`, `server/` opsional).
+- Arsitektur bersih: monorepo P2P murni (`shared/`, `desktop-tauri/` Pure Rust Tauri v2 + native Win32/WinRT BLE + split Linux daemon/UI, `android/`, `packaging/`).
 
 ---
 
@@ -71,3 +71,21 @@
   - Auto-discovery port acak `_adb-tls-connect._tcp.local` lewat mDNS daemon Rust di PC Vela (plus fallback endpoint dari companion Android) untuk otomatis `adb connect <ip>:<port>` begitu HP online di LAN — tanpa pernah ketik IP/port manual lagi.
   - Opsional auto-grant `WRITE_SECURE_SETTINGS` (non-root, sekali saat pair awal) agar Vela Android dapat mencoba menyalakan ulang `adb_wifi_enabled` otomatis pasca-reboot/reconnect Wi-Fi (dengan fallback 1-tap Quick Settings tile jika ROM membatasi).
   - Terintegrasi rapi di menu `Actions [Ctrl K]` PC Tray (`Connect Wireless ADB`, status indicator) dan disembunyikan default (opt-in di Settings) agar UX end-user tetap bersih.
+
+---
+
+## Milestone 7: Lightweight In-App Update Checker & 1-Click Updater (Planned)
+- [ ] **Zero-Telemetry Update Checker (Windows, Linux, Android)**:
+  - Cek versi terbaru secara ringan ke `https://usevela.pages.dev/api/latest-release` (otomatis 1x/24 jam + tombol manual *Check for Updates* di Settings, dilengkapi toggle OFF untuk mode 100% offline).
+  - Banner monochrome tipis di atas PC Tray Popover dan Android Home jika versi lebih baru tersedia (tidak mengganggu saat idle).
+- [ ] **1-Click Install Flow per Platform**:
+  - **Windows**: dukung *Update & Restart* 1 klik (`tauri-plugin-updater` dengan signing key CI, atau download + jalankan `Vela-Setup-*.exe` langsung).
+  - **Android**: download signed APK terbaru langsung di app dengan verifikasi SHA-256 lalu buka installer sistem Android (`REQUEST_INSTALL_PACKAGES` opsional / JIT).
+  - **Linux**: arahkan ke package manager (`apt`/`dnf`/AUR) atau download `.AppImage` terbaru.
+
+---
+
+## Milestone 8: Codebase Modularization Stage 2b & Rust Core Split (Planned)
+- [ ] **Rust Core Split (`desktop-tauri/src-tauri/src/`)**: pecah `core.rs` dan `receiver.rs` menjadi sub-modul (`core/overlay.rs`, `core/transfer.rs`, `core/pairing.rs`, `core/clipboard.rs`) setelah koordinasi dengan maintainer Linux (`Rasyid2567`).
+- [ ] **Android Stage 2b**: pecah `TopEdgeOverlayController.kt` dan `VelaApp.kt` menjadi helper fokus tanpa perubahan perilaku.
+- [ ] **Distribusi Android Terpercaya**: publikasi ke **IzzyOnDroid / F-Droid** (gratis, GPL-3.0) dan/atau **Google Play Console** untuk menghilangkan peringatan Play Protect secara permanen.
