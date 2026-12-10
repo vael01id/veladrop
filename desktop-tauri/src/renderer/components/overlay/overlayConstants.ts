@@ -1,0 +1,26 @@
+export type ReceivePhase = 'idle' | 'portal-open' | 'genie-in' | 'settled';
+export type IngestStage = 'idle' | 'approaching' | 'impact' | 'exhale';
+export type SwallowPhase = 'idle' | 'swallowing' | 'collapsing';
+export type OutSwallowPhase = 'idle' | 'beat1-portal' | 'beat2-swallow' | 'beat3-collapse';
+export type DragAxis = 'none' | 'x' | 'y';
+
+export const ISLAND_SETTLED_TOP_PX = 86;
+export const INCOMING_CLOSE_MS = 560;
+export const INCOMING_COLLAPSE_START_MS = 252; // 45% of 560ms: dome holds open 0-45%, collapses 45-100%
+export const INCOMING_LIP_PULSE_MS = 95;
+export const OUTGOING_SENT_HOLD_MS = 1100;
+export const OUTGOING_BEAT1_PORTAL_MS = 320; // 0-320ms: portal opens calmly above steady "Sent" pill
+export const OUTGOING_BEAT2_SWALLOW_MS = 460; // 320-780ms: WebGL2 S-curve Genie suction UP across archY
+export const OUTGOING_BEAT3_COLLAPSE_MS = 420; // 780-1200ms: dome exhales smoothly after pill swallowed
+export const OUTGOING_LIP_PULSE_MS = 110;
+export const RECEIVE_BIRTH_PULSE_MS = 240;
+export const RECEIVE_UNFURL_START_MS = 260;
+export const RECEIVE_UNFURL_DURATION_MS = 480;
+export const RECEIVE_SETTLE_MS = 740;
+export const GENIE_DURATION_MS = 520;
+export const SEND_IMPACT_DELAY_MS = 280;
+export const PORTAL_CLOSE_AFTER_INGEST_MS = 1380;
+export const DROP_COMMIT_MAX_Y = 210;
+export const SKIP_SWIPE_THRESHOLD_PX = 64;
+export const MINIMIZE_SWIPE_UP_PX = 44;
+export const AUTO_MINIMIZE_DELAY_MS = 3500;

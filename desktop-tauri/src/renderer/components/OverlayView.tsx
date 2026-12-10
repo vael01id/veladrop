@@ -1,921 +1,65 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Clipboard } from 'lucide-react';
 import {
-  ArrowUp,
-  Check,
-  Clipboard,
-  Copy,
-  ExternalLink,
-  FileText,
-  FolderOpen,
-  GripHorizontal,
-  HardDrive,
-  Image as ImageIcon,
-  Laptop,
-  Link2,
-  Radio,
-  Smartphone,
-  X,
-} from 'lucide-react';
+  type CSSProperties,
+  type DragEvent as ReactDragEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   SMALL_OUTGOING_PORTAL_MAX_BYTES,
-  extractSingleHandoffUrl,
   type DesktopStateSnapshot,
-  type EnrichedDevice,
-  type IncomingBatchItemState,
-  type IncomingBatchState,
-  type IncomingCapsuleState,
   type InteractiveRect,
   type OutgoingBatchState,
   type OutgoingTransferState,
 } from '../../shared/ipc';
-import { formatBytes } from '../utils/format';
 import { PortalShaderCanvas, type GenieCardPayload } from './PortalShaderCanvas';
-
-const SQUIRCLE_RING_PATH =
-  'M 23 1.4 L 31.2 1.4 A 13.4 13.4 0 0 1 44.6 14.8 L 44.6 31.2 A 13.4 13.4 0 0 1 31.2 44.6 L 14.8 44.6 A 13.4 13.4 0 0 1 1.4 31.2 L 1.4 14.8 A 13.4 13.4 0 0 1 14.8 1.4 Z';
-
-function SquircleProgressRing({ pct }: { pct: number }) {
-  const clamped = Math.max(4, Math.min(100, pct));
-  return (
-    <svg className="island-squircle-ring" viewBox="0 0 46 46" aria-hidden="true">
-      <path d={SQUIRCLE_RING_PATH} className="island-ring-track" />
-      <path
-        d={SQUIRCLE_RING_PATH}
-        pathLength={100}
-        className="island-ring-arc"
-        strokeDasharray="100"
-        strokeDashoffset={100 - clamped}
-      />
-    </svg>
-  );
-}
-
-function computeStadiumPerimeterPoint(
-  w: number,
-  h: number,
-  inset: number,
-  frac: number
-): { d: string; tipX: number; tipY: number } {
-  const rx = Math.max(2, (h - inset * 2) * 0.5);
-  const xL = inset + rx;
-  const xR = Math.max(xL, w - inset - rx);
-  const yT = inset;
-  const yB = h - inset;
-  const cx = w * 0.5;
-  const cy = h * 0.5;
-
-  // Clockwise path starting at exact 12 o'clock (top-center) around entire capsule perimeter
-  const d = `M ${cx.toFixed(2)} ${yT.toFixed(2)} L ${xR.toFixed(2)} ${yT.toFixed(2)} A ${rx.toFixed(2)} ${rx.toFixed(2)} 0 0 1 ${xR.toFixed(2)} ${yB.toFixed(2)} L ${xL.toFixed(2)} ${yB.toFixed(2)} A ${rx.toFixed(2)} ${rx.toFixed(2)} 0 0 1 ${xL.toFixed(2)} ${yT.toFixed(2)} Z`;
-
-  const sTopHalf = Math.max(0, xR - cx);
-  const sFull = Math.max(0, xR - xL);
-  const sArc = Math.PI * rx;
-  const totalLen = Math.max(1, 2 * sFull + 2 * sArc);
-  const dist = Math.max(0, Math.min(1, frac)) * totalLen;
-
-  let tipX = cx;
-  let tipY = yT;
-  if (dist <= sTopHalf) {
-    tipX = cx + dist;
-    tipY = yT;
-  } else if (dist <= sTopHalf + sArc) {
-    const a = -Math.PI * 0.5 + (dist - sTopHalf) / rx;
-    tipX = xR + rx * Math.cos(a);
-    tipY = cy + rx * Math.sin(a);
-  } else if (dist <= sTopHalf + sArc + sFull) {
-    tipX = xR - (dist - sTopHalf - sArc);
-    tipY = yB;
-  } else if (dist <= sTopHalf + 2 * sArc + sFull) {
-    const a = Math.PI * 0.5 + (dist - sTopHalf - sArc - sFull) / rx;
-    tipX = xL + rx * Math.cos(a);
-    tipY = cy + rx * Math.sin(a);
-  } else {
-    tipX = xL + (dist - sTopHalf - 2 * sArc - sFull);
-    tipY = yT;
-  }
-
-  return { d, tipX, tipY };
-}
-
-function CelestialPerimeterPill({
-  pillRef,
-  pct,
-  label,
-  thumbBase64,
-  isImage,
-  isOutgoing = false,
-  onExpand,
-}: {
-  pillRef: React.RefObject<HTMLButtonElement | null>;
-  pct: number;
-  label: string;
-  thumbBase64?: string;
-  isImage: boolean;
-  isOutgoing?: boolean;
-  onExpand: () => void;
-}) {
-  const [size, setSize] = useState(() => ({ w: label.includes('/') ? 96 : 80, h: 26 }));
-
-  useLayoutEffect(() => {
-    const el = pillRef.current;
-    if (!el) return;
-    const measure = () => {
-      const r = el.getBoundingClientRect();
-      if (r.width > 20 && r.height > 10) {
-        setSize((prev) =>
-          Math.abs(prev.w - r.width) > 0.5 || Math.abs(prev.h - r.height) > 0.5
-            ? { w: r.width, h: r.height }
-            : prev
-        );
-      }
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [pillRef, label]);
-
-  const clampedPct = Math.max(2, Math.min(100, pct));
-  const { d, tipX, tipY } = useMemo(
-    () => computeStadiumPerimeterPoint(size.w, size.h, 1.25, clampedPct / 100),
-    [size.w, size.h, clampedPct]
-  );
-
-  const expandedRef = useRef(0);
-  const triggerExpand = () => {
-    const now = Date.now();
-    if (now - expandedRef.current < 350) return;
-    expandedRef.current = now;
-    onExpand();
-  };
-
-  return (
-    <button
-      ref={pillRef}
-      type="button"
-      className="celestial-perimeter-pill"
-      title="Click to expand active transfer"
-      onMouseDown={(e) => e.stopPropagation()}
-      onPointerDown={(e) => {
-        e.stopPropagation();
-        if (e.button === 0) triggerExpand();
-      }}
-      onClick={(e) => {
-        e.stopPropagation();
-        triggerExpand();
-      }}
-    >
-      <svg
-        className="celestial-perimeter-svg"
-        viewBox={`0 0 ${size.w.toFixed(1)} ${size.h.toFixed(1)}`}
-        aria-hidden="true"
-      >
-        <path d={d} className="celestial-perimeter-track" />
-        <path
-          d={d}
-          pathLength={100}
-          className="celestial-perimeter-stroke"
-          strokeDasharray="100"
-          strokeDashoffset={100 - clampedPct}
-        />
-        <circle cx={tipX} cy={tipY} r={4.2} fill="rgba(245, 247, 250, 0.28)" />
-        <circle cx={tipX} cy={tipY} r={1.85} fill="#FFFFFF" />
-      </svg>
-
-      <span className="celestial-perimeter-thumb" aria-hidden="true">
-        {thumbBase64 ? (
-          <img src={thumbSrcFromBase64(thumbBase64)} alt="" />
-        ) : isOutgoing ? (
-          <ArrowUp size={10} strokeWidth={2.4} />
-        ) : isImage ? (
-          <ImageIcon size={10} strokeWidth={2.1} />
-        ) : (
-          <FileText size={10} strokeWidth={2.1} />
-        )}
-      </span>
-      <span className="celestial-perimeter-label">{label}</span>
-    </button>
-  );
-}
-
-function DeviceIcon({ kind, size = 15 }: { kind: EnrichedDevice['kind']; size?: number }) {
-  if (kind === 'phone') return <Smartphone size={size} strokeWidth={1.9} />;
-  if (kind === 'server') return <HardDrive size={size} strokeWidth={1.9} />;
-  return <Laptop size={size} strokeWidth={1.9} />;
-}
-
-type ReceivePhase = 'idle' | 'portal-open' | 'genie-in' | 'settled';
-type IngestStage = 'idle' | 'approaching' | 'impact' | 'exhale';
-type SwallowPhase = 'idle' | 'swallowing' | 'collapsing';
-type OutSwallowPhase = 'idle' | 'beat1-portal' | 'beat2-swallow' | 'beat3-collapse';
-type DragAxis = 'none' | 'x' | 'y';
-
-const ISLAND_SETTLED_TOP_PX = 86;
-const INCOMING_CLOSE_MS = 560;
-const INCOMING_COLLAPSE_START_MS = 252; // 45% of 560ms: dome holds open 0-45%, collapses 45-100%
-const INCOMING_LIP_PULSE_MS = 95;
-const OUTGOING_SENT_HOLD_MS = 1100;
-const OUTGOING_BEAT1_PORTAL_MS = 320; // 0-320ms: portal opens calmly above steady "Sent" pill
-const OUTGOING_BEAT2_SWALLOW_MS = 460; // 320-780ms: WebGL2 S-curve Genie suction UP across archY
-const OUTGOING_BEAT3_COLLAPSE_MS = 420; // 780-1200ms: dome exhales smoothly after pill swallowed
-const OUTGOING_LIP_PULSE_MS = 110;
-const RECEIVE_BIRTH_PULSE_MS = 240;
-const RECEIVE_UNFURL_START_MS = 260;
-const RECEIVE_UNFURL_DURATION_MS = 480;
-const RECEIVE_SETTLE_MS = 740;
-const GENIE_DURATION_MS = 520;
-const SEND_IMPACT_DELAY_MS = 280;
-const PORTAL_CLOSE_AFTER_INGEST_MS = 1380;
-const DROP_COMMIT_MAX_Y = 210;
-const SKIP_SWIPE_THRESHOLD_PX = 64;
-const MINIMIZE_SWIPE_UP_PX = 44;
-const AUTO_MINIMIZE_DELAY_MS = 3500;
-
-function thumbSrcFromBase64(b64: string): string {
-  if (b64.startsWith('data:')) return b64;
-  const mime = b64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
-  return `data:${mime};base64,${b64}`;
-}
-
-function extractUpperExt(filename: string): string {
-  const idx = filename.lastIndexOf('.');
-  if (idx < 0 || idx === filename.length - 1) return 'FILE';
-  return filename.slice(idx + 1, idx + 6).toUpperCase();
-}
-
-function isImageFile(file: File): boolean {
-  if (file.type && file.type.startsWith('image/')) return true;
-  return /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name || '');
-}
-
-function traceRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
-}
-
-function drawTruncatedText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  maxWidth: number
-) {
-  let out = text;
-  if (ctx.measureText(out).width > maxWidth) {
-    while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
-      out = out.slice(0, -1);
-    }
-    out = `${out}…`;
-  }
-  ctx.fillText(out, x, y);
-}
-
-async function loadImageSource(opts: {
-  file?: File;
-  previewUrl?: string;
-}): Promise<{ source: CanvasImageSource; w: number; h: number; cleanup?: () => void } | null> {
-  if (opts.file && typeof createImageBitmap === 'function') {
-    try {
-      const bmp = await createImageBitmap(opts.file);
-      return { source: bmp, w: bmp.width, h: bmp.height, cleanup: () => bmp.close() };
-    } catch {
-      // Fallback to HTMLImageElement + object URL below
-    }
-  }
-  let url = opts.previewUrl;
-  let createdObjectUrl: string | null = null;
-  if (!url && opts.file) {
-    try {
-      createdObjectUrl = URL.createObjectURL(opts.file);
-      url = createdObjectUrl;
-    } catch {
-      return null;
-    }
-  }
-  if (!url) return null;
-
-  try {
-    const img = new Image();
-    img.decoding = 'async';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Image load failed'));
-      img.src = url!;
-    });
-    return {
-      source: img,
-      w: img.naturalWidth || img.width || 256,
-      h: img.naturalHeight || img.height || 256,
-      cleanup: createdObjectUrl ? () => URL.revokeObjectURL(createdObjectUrl!) : undefined,
-    };
-  } catch {
-    if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
-    return null;
-  }
-}
-
-async function buildIngestCardCanvas(opts: {
-  label: string;
-  ext: string;
-  count: number;
-  isImage: boolean;
-  file?: File;
-  previewUrl?: string;
-}): Promise<HTMLCanvasElement> {
-  const S = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = S;
-  canvas.height = S;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  const imgAsset = opts.isImage
-    ? await loadImageSource({ file: opts.file, previewUrl: opts.previewUrl })
-    : null;
-
-  try {
-    ctx.clearRect(0, 0, S, S);
-    ctx.save();
-    traceRoundedRect(ctx, 2, 2, S - 4, S - 4, 34);
-    ctx.clip();
-
-    if (imgAsset) {
-      const scale = Math.max(S / Math.max(1, imgAsset.w), S / Math.max(1, imgAsset.h));
-      const dw = imgAsset.w * scale;
-      const dh = imgAsset.h * scale;
-      ctx.drawImage(imgAsset.source, (S - dw) * 0.5, (S - dh) * 0.5, dw, dh);
-
-      // Luminous top glass specular sheen (clean full-bleed photo tile)
-      const sheen = ctx.createLinearGradient(0, 0, 0, S * 0.48);
-      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.36)');
-      sheen.addColorStop(0.52, 'rgba(235, 246, 255, 0.08)');
-      sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = sheen;
-      ctx.fillRect(0, 0, S, S * 0.48);
-    } else {
-      // Sleek frosted glass file card
-      const bg = ctx.createLinearGradient(0, 0, S, S);
-      bg.addColorStop(0, 'rgba(255, 255, 255, 0.97)');
-      bg.addColorStop(0.55, 'rgba(241, 247, 255, 0.95)');
-      bg.addColorStop(1, 'rgba(227, 238, 255, 0.93)');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, S, S);
-
-      // Soft ambient celestial top highlight
-      const glow = ctx.createRadialGradient(S * 0.3, S * 0.16, 10, S * 0.3, S * 0.2, S * 0.85);
-      glow.addColorStop(0, 'rgba(186, 224, 255, 0.36)');
-      glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, S, S);
-
-      // Slate monochrome icon tile
-      traceRoundedRect(ctx, 24, 26, 76, 76, 20);
-      ctx.fillStyle = 'rgba(20, 23, 30, 0.08)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(20, 23, 30, 0.14)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Vector file icon glyph
-      ctx.save();
-      ctx.translate(45, 43);
-      ctx.strokeStyle = '#1e2330';
-      ctx.lineWidth = 3.2;
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(4, 2);
-      ctx.lineTo(21, 2);
-      ctx.lineTo(31, 12);
-      ctx.lineTo(31, 40);
-      ctx.lineTo(4, 40);
-      ctx.closePath();
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(20, 2);
-      ctx.lineTo(20, 13);
-      ctx.lineTo(31, 13);
-      ctx.moveTo(11, 23);
-      ctx.lineTo(24, 23);
-      ctx.moveTo(11, 31);
-      ctx.lineTo(21, 31);
-      ctx.stroke();
-      ctx.restore();
-
-      // Uppercase extension badge pill (.PDF, .MP4, .ZIP, etc.)
-      const extLabel = opts.ext.startsWith('.') ? opts.ext : `.${opts.ext}`;
-      ctx.font = '700 19px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-      const badgeW = Math.min(114, Math.max(66, ctx.measureText(extLabel).width + 26));
-      const badgeX = S - 24 - badgeW;
-      traceRoundedRect(ctx, badgeX, 34, badgeW, 38, 19);
-      ctx.fillStyle = 'rgba(20, 23, 30, 0.10)';
-      ctx.fill();
-      ctx.fillStyle = '#1e2330';
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'center';
-      ctx.fillText(extLabel, badgeX + badgeW * 0.5, 54);
-      ctx.textAlign = 'left';
-
-      // Crisp filename label
-      ctx.font = '650 22px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-      ctx.fillStyle = '#16233b';
-      ctx.textBaseline = 'alphabetic';
-      drawTruncatedText(ctx, opts.label, 24, 168, S - 48);
-
-      // Secondary slate meta label
-      ctx.font = '500 16px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-      ctx.fillStyle = '#5f6b82';
-      const meta = opts.count > 1 ? `${opts.count} items · Beam to device` : 'Beam to device';
-      drawTruncatedText(ctx, meta, 24, 202, S - 48);
-    }
-
-    if (opts.count > 1) {
-      const countText = `+${opts.count - 1}`;
-      ctx.font = '700 18px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-      const cw = Math.max(46, ctx.measureText(countText).width + 20);
-      traceRoundedRect(ctx, S - cw - 16, 16, cw, 32, 16);
-      ctx.fillStyle = 'rgba(20, 23, 30, 0.92)';
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(countText, S - cw * 0.5 - 16, 33);
-      ctx.textAlign = 'left';
-    }
-
-    // Crisp luminous glass border
-    traceRoundedRect(ctx, 3, 3, S - 6, S - 6, 33);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
-    ctx.lineWidth = 4;
-    ctx.stroke();
-    ctx.restore();
-  } finally {
-    imgAsset?.cleanup?.();
-  }
-
-  return canvas;
-}
-
-const thumbImageCache = new Map<string, HTMLImageElement>();
-
-function preloadThumbBase64(b64?: string): void {
-  if (!b64 || thumbImageCache.has(b64)) return;
-  const img = new Image();
-  img.decoding = 'async';
-  img.src = thumbSrcFromBase64(b64);
-  if (thumbImageCache.size >= 24) {
-    const oldest = thumbImageCache.keys().next().value;
-    if (oldest) thumbImageCache.delete(oldest);
-  }
-  thumbImageCache.set(b64, img);
-}
-
-function getReadyThumbImage(
-  b64?: string,
-  domEl?: HTMLElement | null
-): HTMLImageElement | null {
-  if (domEl) {
-    const domImg = domEl.querySelector('img.hmos-incoming-thumb') as HTMLImageElement | null;
-    if (domImg && domImg.complete && domImg.naturalWidth > 0) return domImg;
-  }
-  if (!b64) return null;
-  const cached = thumbImageCache.get(b64);
-  if (cached && cached.complete && cached.naturalWidth > 0) return cached;
-  preloadThumbBase64(b64);
-  return null;
-}
-
-interface IslandCanvasSpec {
-  variant: 'incoming-batch' | 'incoming-summary' | 'incoming-single' | 'outgoing-batch' | 'outgoing-pill';
-  widthPx: number;
-  heightPx: number;
-  borderRadiusPx: number;
-  isDark: boolean;
-  title: string;
-  meta?: string;
-  thumbImg?: HTMLImageElement | null;
-  glyph?: 'image' | 'file' | 'check' | 'clipboard';
-  ringPct?: number;
-  filamentPct?: number;
-  showOpenPill?: boolean;
-  showSkip?: boolean;
-  showStop?: boolean;
-  extraCircles?: number;
-  sentCheck?: boolean;
-}
-
-// Synchronous <1ms Canvas 2D renderer mirroring Celestial Liquid Island for WebGL2 Genie In/Out pass
-function renderIslandCardToCanvas(spec: IslandCanvasSpec): HTMLCanvasElement {
-  const scale = 2;
-  const w = Math.max(120, Math.round(spec.widthPx));
-  const h = Math.max(40, Math.round(spec.heightPx));
-  const r = Math.min(spec.borderRadiusPx, h * 0.5);
-  const canvas = document.createElement('canvas');
-  canvas.width = w * scale;
-  canvas.height = h * scale;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  ctx.scale(scale, scale);
-  const dark = spec.isDark;
-
-  ctx.save();
-  traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
-  ctx.clip();
-
-  // Smoked Obsidian Glass / Frosted Moonstone Mist base fill
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-  if (dark) {
-    bgGrad.addColorStop(0, 'rgba(16, 22, 36, 0.92)');
-    bgGrad.addColorStop(1, 'rgba(11, 15, 24, 0.88)');
-  } else {
-    bgGrad.addColorStop(0, 'rgba(250, 252, 255, 0.94)');
-    bgGrad.addColorStop(1, 'rgba(244, 248, 255, 0.90)');
-  }
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, w, h);
-
-  // Subtle top-center inner radial bloom catching dome light
-  const bloomGrad = ctx.createRadialGradient(w * 0.5, 0, 4, w * 0.5, 0, w * 0.44);
-  if (dark) {
-    bloomGrad.addColorStop(0, 'rgba(215, 236, 255, 0.20)');
-    bloomGrad.addColorStop(0.55, 'rgba(195, 226, 255, 0.05)');
-    bloomGrad.addColorStop(1, 'rgba(195, 226, 255, 0)');
-  } else {
-    bloomGrad.addColorStop(0, 'rgba(255, 255, 255, 0.58)');
-    bloomGrad.addColorStop(0.55, 'rgba(220, 238, 255, 0.16)');
-    bloomGrad.addColorStop(1, 'rgba(220, 238, 255, 0)');
-  }
-  ctx.fillStyle = bloomGrad;
-  ctx.fillRect(0, 0, w, h);
-
-  const inkPrimary = dark ? '#f4f8ff' : '#0e1525';
-  const inkMuted = dark ? '#9cb0ca' : '#5b6b82';
-  const btnBg = dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(14, 23, 42, 0.06)';
-  const btnBorder = dark ? 'rgba(226, 240, 255, 0.15)' : 'rgba(14, 23, 42, 0.10)';
-  const btnInk = dark ? '#dce7f7' : '#1e2b40';
-
-  const isOutgoing = spec.variant === 'outgoing-batch' || spec.variant === 'outgoing-pill';
-
-  // Compute right controls layout width
-  let rightCursor = w - 12;
-  const drawCircleBtn = (cx: number, cy: number, radius: number, kind: 'x' | 'dot') => {
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = btnBg;
-    ctx.fill();
-    ctx.strokeStyle = btnBorder;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.strokeStyle = btnInk;
-    ctx.lineWidth = 1.4;
-    ctx.lineCap = 'round';
-    if (kind === 'x') {
-      const d = radius * 0.34;
-      ctx.beginPath();
-      ctx.moveTo(cx - d, cy - d);
-      ctx.lineTo(cx + d, cy + d);
-      ctx.moveTo(cx + d, cy - d);
-      ctx.lineTo(cx - d, cy + d);
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = btnInk;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  };
-
-  if (spec.showStop) {
-    const stopW = 44;
-    const stopH = 26;
-    const sx = rightCursor - stopW;
-    const sy = (h - stopH) * 0.5;
-    traceRoundedRect(ctx, sx, sy, stopW, stopH, 13);
-    ctx.fillStyle = btnBg;
-    ctx.fill();
-    ctx.strokeStyle = btnBorder;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = btnInk;
-    ctx.font = '590 11px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Stop', sx + stopW * 0.5, sy + stopH * 0.5 + 0.5);
-    ctx.textAlign = 'left';
-    rightCursor = sx - 5;
-  }
-
-  if (spec.showSkip) {
-    const rad = spec.variant === 'outgoing-pill' ? 11 : 13;
-    drawCircleBtn(rightCursor - rad, h * 0.5, rad, 'x');
-    rightCursor -= rad * 2 + 6;
-  }
-
-  if (spec.extraCircles && spec.extraCircles > 0) {
-    for (let i = 0; i < spec.extraCircles; i++) {
-      drawCircleBtn(rightCursor - 13, h * 0.5, 13, 'dot');
-      rightCursor -= 31;
-    }
-  }
-
-  if (spec.showOpenPill) {
-    const openW = 54;
-    const openH = 28;
-    const ox = rightCursor - openW;
-    const oy = (h - openH) * 0.5;
-    traceRoundedRect(ctx, ox, oy, openW, openH, 14);
-    ctx.fillStyle = dark ? 'rgba(242, 247, 255, 0.92)' : '#0e172a';
-    ctx.fill();
-    ctx.fillStyle = dark ? '#0b1120' : '#f8fafc';
-    ctx.font = '620 11.5px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Open', ox + openW * 0.5, oy + openH * 0.5 + 0.5);
-    ctx.textAlign = 'left';
-    rightCursor = ox - 8;
-  }
-
-  let textStartX = 14;
-  if (isOutgoing) {
-    if (spec.sentCheck) {
-      // Subtle luminous pearl checkmark badge matching DOM .island-sent-check
-      const cx = 23;
-      const cy = h * 0.5;
-      const checkGlow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 14);
-      checkGlow.addColorStop(0, 'rgba(245, 247, 250, 0.28)');
-      checkGlow.addColorStop(1, 'rgba(245, 247, 250, 0)');
-      ctx.fillStyle = checkGlow;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 14, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = dark ? 'rgba(242, 247, 255, 0.92)' : '#0e172a';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 10, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = dark ? '#0b1120' : '#f8fafc';
-      ctx.lineWidth = 2.0;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(cx - 4.2, cy + 0.3);
-      ctx.lineTo(cx - 1.2, cy + 3.4);
-      ctx.lineTo(cx + 4.5, cy - 3.0);
-      ctx.stroke();
-      textStartX = 42;
-    } else {
-      // Luminous starlight pulse orb
-      const ox = 18;
-      const oy = h * 0.5;
-      const orbGlow = ctx.createRadialGradient(ox, oy, 1, ox, oy, 11);
-      orbGlow.addColorStop(0, 'rgba(245, 247, 250, 0.94)');
-      orbGlow.addColorStop(0.4, 'rgba(203, 213, 225, 0.48)');
-      orbGlow.addColorStop(1, 'rgba(203, 213, 225, 0)');
-      ctx.fillStyle = orbGlow;
-      ctx.beginPath();
-      ctx.arc(ox, oy, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#f4faff';
-      ctx.beginPath();
-      ctx.arc(ox, oy, 4, 0, Math.PI * 2);
-      ctx.fill();
-      textStartX = 31;
-    }
-  } else {
-    // Left 40x40 squircle thumbnail + optional 46x46 progress squircle ring
-    const ringX = 12;
-    const ringY = (h - 46) * 0.5;
-    if (spec.ringPct !== undefined) {
-      traceRoundedRect(ctx, ringX + 1.2, ringY + 1.2, 43.6, 43.6, 13.4);
-      ctx.strokeStyle = dark ? 'rgba(226, 240, 255, 0.16)' : 'rgba(14, 23, 42, 0.12)';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-
-      const ringGrad = ctx.createLinearGradient(ringX, ringY, ringX + 46, ringY + 46);
-      ringGrad.addColorStop(0, '#F5F7FA');
-      ringGrad.addColorStop(0.55, '#E2E8F0');
-      ringGrad.addColorStop(1, '#CBD5E1');
-      const perim = 152;
-      const frac = Math.max(0.05, Math.min(1, spec.ringPct / 100));
-      ctx.save();
-      traceRoundedRect(ctx, ringX + 1.2, ringY + 1.2, 43.6, 43.6, 13.4);
-      ctx.strokeStyle = ringGrad;
-      ctx.lineWidth = 2.3;
-      ctx.lineCap = 'round';
-      ctx.setLineDash([perim * frac, perim]);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    const tx = 15;
-    const ty = (h - 40) * 0.5;
-    ctx.save();
-    traceRoundedRect(ctx, tx, ty, 40, 40, 12);
-    ctx.clip();
-    if (spec.thumbImg && spec.thumbImg.complete && spec.thumbImg.naturalWidth > 0) {
-      const iw = spec.thumbImg.naturalWidth;
-      const ih = spec.thumbImg.naturalHeight;
-      const s = Math.max(40 / iw, 40 / ih);
-      ctx.drawImage(spec.thumbImg, tx + (40 - iw * s) * 0.5, ty + (40 - ih * s) * 0.5, iw * s, ih * s);
-    } else {
-      ctx.fillStyle = dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(14, 23, 42, 0.06)';
-      ctx.fillRect(tx, ty, 40, 40);
-      ctx.strokeStyle = dark ? '#d8e7fa' : '#23324a';
-      ctx.lineWidth = 1.8;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      if (spec.glyph === 'check') {
-        ctx.beginPath();
-        ctx.moveTo(tx + 13, ty + 20.5);
-        ctx.lineTo(tx + 18, ty + 25.5);
-        ctx.lineTo(tx + 27.5, ty + 15.5);
-        ctx.stroke();
-      } else {
-        traceRoundedRect(ctx, tx + 13, ty + 11, 14, 18, 2.5);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(tx + 16, ty + 17);
-        ctx.lineTo(tx + 24, ty + 17);
-        ctx.moveTo(tx + 16, ty + 22);
-        ctx.lineTo(tx + 22, ty + 22);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-
-    traceRoundedRect(ctx, tx + 0.5, ty + 0.5, 39, 39, 12);
-    ctx.strokeStyle = dark ? 'rgba(226, 240, 255, 0.16)' : 'rgba(14, 23, 42, 0.10)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    textStartX = 68;
-  }
-
-  // Title & meta text
-  const maxTextW = Math.max(48, rightCursor - textStartX - 6);
-  ctx.textAlign = 'left';
-  if (spec.meta) {
-    ctx.font = `${isOutgoing ? '600 12.5px' : '600 13px'} "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif`;
-    ctx.fillStyle = inkPrimary;
-    ctx.textBaseline = 'alphabetic';
-    drawTruncatedText(ctx, spec.title, textStartX, h * 0.5 - 2.5, maxTextW);
-
-    ctx.font = `${isOutgoing ? '500 11px' : '500 11.5px'} "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif`;
-    ctx.fillStyle = inkMuted;
-    drawTruncatedText(ctx, spec.meta, textStartX, h * 0.5 + 13.5, maxTextW);
-  } else {
-    ctx.font = '560 12px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif';
-    ctx.fillStyle = inkPrimary;
-    ctx.textBaseline = 'middle';
-    drawTruncatedText(ctx, spec.title, textStartX, h * 0.5 + 0.5, maxTextW);
-  }
-
-  // Bottom 2px recessed luminous starlight filament
-  if (spec.filamentPct !== undefined) {
-    const fillW = Math.max(8, (w * Math.max(4, Math.min(100, spec.filamentPct))) / 100);
-    ctx.fillStyle = dark ? 'rgba(226, 240, 255, 0.10)' : 'rgba(14, 23, 42, 0.08)';
-    ctx.fillRect(0, h - 2.2, w, 2.2);
-    const filGrad = ctx.createLinearGradient(0, 0, fillW, 0);
-    filGrad.addColorStop(0, 'rgba(245, 247, 250, 0.85)');
-    filGrad.addColorStop(0.62, '#CBD5E1');
-    filGrad.addColorStop(1, '#F5F7FA');
-    ctx.fillStyle = filGrad;
-    ctx.fillRect(0, h - 2.2, fillW, 2.2);
-  }
-
-  ctx.restore();
-
-  // Crisp 1px top-center ice-pearl specular border rim
-  const rimGrad = ctx.createRadialGradient(w * 0.5, 0, 8, w * 0.5, 0, w * 0.62);
-  if (dark) {
-    rimGrad.addColorStop(0, 'rgba(236, 246, 255, 0.84)');
-    rimGrad.addColorStop(0.5, 'rgba(196, 226, 255, 0.34)');
-    rimGrad.addColorStop(1, 'rgba(175, 205, 240, 0.16)');
-  } else {
-    rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
-    rimGrad.addColorStop(0.52, 'rgba(210, 228, 250, 0.58)');
-    rimGrad.addColorStop(1, 'rgba(148, 163, 184, 0.28)');
-  }
-  traceRoundedRect(ctx, 0.75, 0.75, w - 1.5, h - 1.5, r);
-  ctx.strokeStyle = rimGrad;
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-
-  return canvas;
-}
-
-function buildIncomingIslandCanvas(
-  incomingBatch: IncomingBatchState | null,
-  incoming: IncomingCapsuleState | null,
-  isDark: boolean,
-  domEl?: HTMLElement | null
-): { canvas: HTMLCanvasElement; widthPx: number; heightPx: number } {
-  if (incomingBatch) {
-    if (incomingBatch.status === 'receiving') {
-      const queue = incomingBatch.items.filter(
-        (it) => it.status === 'peeling' || it.status === 'receiving' || it.status === 'queued'
-      );
-      const activeItem =
-        queue[0] ?? incomingBatch.items[incomingBatch.currentIndex] ?? incomingBatch.items[0];
-      const remaining = queue.length;
-      const activeIdx = Math.min(
-        incomingBatch.totalFiles,
-        Math.max(1, incomingBatch.completedCount + (incomingBatch.skippedCount || 0) + 1)
-      );
-      const speedText =
-        incomingBatch.speedMBps > 0 ? ` · ${incomingBatch.speedMBps.toFixed(1)} MB/s` : '';
-      return {
-        widthPx: 344,
-        heightPx: 66,
-        canvas: renderIslandCardToCanvas({
-          variant: 'incoming-batch',
-          widthPx: 344,
-          heightPx: 66,
-          borderRadiusPx: 22,
-          isDark,
-          title: activeItem?.filename || 'Receiving files…',
-          meta: `${activeIdx} / ${incomingBatch.totalFiles} · ${incomingBatch.pct}%${speedText}`,
-          thumbImg: getReadyThumbImage(activeItem?.thumbBase64, domEl),
-          glyph: activeItem?.kind === 'image' ? 'image' : 'file',
-          ringPct: activeItem?.pct ?? incomingBatch.pct,
-          filamentPct: incomingBatch.pct,
-          showSkip: true,
-          showStop: remaining > 1,
-        }),
-      };
-    }
-
-    const firstThumb = incomingBatch.items.find((it) => Boolean(it.thumbBase64))?.thumbBase64;
-    return {
-      widthPx: 330,
-      heightPx: 62,
-      canvas: renderIslandCardToCanvas({
-        variant: 'incoming-summary',
-        widthPx: 330,
-        heightPx: 62,
-        borderRadiusPx: 22,
-        isDark,
-        title:
-          incomingBatch.status === 'cancelled'
-            ? `${incomingBatch.completedCount} saved · cancelled`
-            : `${incomingBatch.completedCount} files saved`,
-        meta: `${incomingBatch.fromName} · ${formatBytes(incomingBatch.receivedBytes)}`,
-        thumbImg: getReadyThumbImage(firstThumb, domEl),
-        glyph: 'check',
-        showOpenPill: true,
-      }),
-    };
-  }
-
-  const inc = incoming!;
-  const title =
-    inc.kind === 'clipboard' && inc.textPreview ? inc.textPreview : inc.filename || 'Incoming file';
-  const meta =
-    inc.status === 'receiving'
-      ? `Receiving · ${inc.pct}%`
-      : inc.status === 'error'
-        ? inc.error || 'Transfer failed'
-        : inc.kind === 'clipboard'
-          ? 'Copied · Ctrl+V'
-          : formatBytes(inc.sizeBytes);
-  return {
-    widthPx: 344,
-    heightPx: 66,
-    canvas: renderIslandCardToCanvas({
-      variant: 'incoming-single',
-      widthPx: 344,
-      heightPx: 66,
-      borderRadiusPx: 22,
-      isDark,
-      title,
-      meta,
-      thumbImg: getReadyThumbImage(inc.thumbBase64, domEl),
-      glyph: inc.kind === 'clipboard' ? 'clipboard' : inc.kind === 'image' ? 'image' : 'file',
-      ringPct: inc.status === 'receiving' ? inc.pct : undefined,
-      filamentPct: inc.status === 'receiving' ? inc.pct : undefined,
-      showOpenPill: inc.status === 'complete' && Boolean(inc.savedPath),
-      showSkip: inc.status !== 'complete',
-      extraCircles: inc.status === 'complete' ? (inc.savedPath ? 2 : 1) : 0,
-    }),
-  };
-}
+import { type FlyingOutCardState, IncomingBatchIsland } from './overlay/IncomingBatchIsland';
+import { IncomingSingleIsland } from './overlay/IncomingSingleIsland';
+import { OutgoingIsland } from './overlay/OutgoingIsland';
+import { CelestialPerimeterPill } from './overlay/OverlayPrimitives';
+import { PairApprovalCards } from './overlay/PairApprovalCards';
+import { PortalDropZone } from './overlay/PortalDropZone';
+import {
+  type IslandCanvasSpec,
+  buildIncomingIslandCanvas,
+  buildIngestCardCanvas,
+  extractUpperExt,
+  isImageFile,
+  preloadThumbBase64,
+  renderIslandCardToCanvas,
+} from './overlay/islandCanvasRenderer';
+import {
+  AUTO_MINIMIZE_DELAY_MS,
+  DROP_COMMIT_MAX_Y,
+  type DragAxis,
+  GENIE_DURATION_MS,
+  INCOMING_CLOSE_MS,
+  INCOMING_COLLAPSE_START_MS,
+  INCOMING_LIP_PULSE_MS,
+  ISLAND_SETTLED_TOP_PX,
+  type IngestStage,
+  MINIMIZE_SWIPE_UP_PX,
+  OUTGOING_BEAT1_PORTAL_MS,
+  OUTGOING_BEAT2_SWALLOW_MS,
+  OUTGOING_BEAT3_COLLAPSE_MS,
+  OUTGOING_LIP_PULSE_MS,
+  OUTGOING_SENT_HOLD_MS,
+  type OutSwallowPhase,
+  PORTAL_CLOSE_AFTER_INGEST_MS,
+  RECEIVE_BIRTH_PULSE_MS,
+  RECEIVE_SETTLE_MS,
+  RECEIVE_UNFURL_DURATION_MS,
+  RECEIVE_UNFURL_START_MS,
+  type ReceivePhase,
+  SEND_IMPACT_DELAY_MS,
+  SKIP_SWIPE_THRESHOLD_PX,
+  type SwallowPhase,
+} from './overlay/overlayConstants';
 
 export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -950,13 +94,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     axis: 'none',
     active: false,
   });
-  const [flyingOutCard, setFlyingOutCard] = useState<{
-    item: IncomingBatchItemState;
-    humanIndex: number;
-    startX: number;
-    dir: 1 | -1;
-    launched: boolean;
-  } | null>(null);
+  const [flyingOutCard, setFlyingOutCard] = useState<FlyingOutCardState | null>(null);
   const incPointerStart = useRef<{ x: number; y: number } | null>(null);
   const incBeatTimersRef = useRef<number[]>([]);
   const swallowTimersRef = useRef<number[]>([]);
@@ -2040,7 +1178,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   }, []);
 
   const handleDropIntoPortal = useCallback(
-    async (e: React.DragEvent) => {
+    async (e: ReactDragEvent) => {
       e.preventDefault();
       e.stopPropagation();
       dragDepthRef.current = 0;
@@ -2161,14 +1299,14 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     }
   };
 
-  const handleStartDragOut = (e: React.DragEvent) => {
+  const handleStartDragOut = (e: ReactDragEvent) => {
     e.preventDefault();
     const savedPath = state.activeIncoming?.savedPath;
     if (!savedPath) return;
     runButtonOnce(`drag:${savedPath}`, () => window.vela.startDrag(savedPath));
   };
 
-  const handlePointerDragOutDown = (e: React.PointerEvent) => {
+  const handlePointerDragOutDown = (e: ReactPointerEvent) => {
     e.stopPropagation();
     if (e.button !== 0) return;
     const savedPath = state.activeIncoming?.savedPath;
@@ -2195,14 +1333,14 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   };
 
   // Incoming card swipe-to-dismiss / live interactive deck swipe pointer handlers
-  const onIncPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const onIncPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (target.closest('button, a, input, [draggable="true"]')) return;
     incPointerStart.current = { x: e.clientX, y: e.clientY };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
-  const onIncPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const onIncPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!incPointerStart.current) return;
     const dx = e.clientX - incPointerStart.current.x;
     const dy = e.clientY - incPointerStart.current.y;
@@ -2366,7 +1504,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
 
   const incUpRatio = incDrag.y < 0 ? Math.min(1, Math.abs(incDrag.y) / 145) : 0;
   const incSideRatio = Math.min(1, Math.abs(incDrag.x) / 230);
-  const incCardStyle: React.CSSProperties =
+  const incCardStyle: CSSProperties =
     swallowPhase !== 'idle' || incPhase === 'genie-in'
       ? {}
       : incDrag.active
@@ -2378,7 +1516,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         : {};
 
   // Outer batch wrapper ONLY responds to upward swipe (never horizontal dragX or fade!)
-  const batchWrapStyle: React.CSSProperties =
+  const batchWrapStyle: CSSProperties =
     swallowPhase !== 'idle' || incPhase === 'genie-in'
       ? {}
       : incDrag.active && incDrag.axis === 'y' && incDrag.y < 0
@@ -2435,283 +1573,32 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         />
       )}
 
-      {/* DIRECT-INTO-CELESTIAL-PORTAL DROP ZONE */}
-      <div
-        className={`celestial-drop-stage ${state.overlayMode === 'portal' ? 'is-open' : ''} ${
-          draggingFiles && inDropZone ? 'is-dragging' : ''
-        } ${portalDimmedByCancelZone ? 'is-cancel-zone' : ''}`}
-        onDragEnter={(e) => {
-          e.preventDefault();
-          const inside = e.clientY <= DROP_COMMIT_MAX_Y;
-          setInDropZone(inside);
-          if (e.dataTransfer) e.dataTransfer.dropEffect = inside ? 'copy' : 'none';
-          setDraggingFiles(true);
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          const inside = e.clientY <= DROP_COMMIT_MAX_Y;
-          setInDropZone(inside);
-          if (e.dataTransfer) e.dataTransfer.dropEffect = inside ? 'copy' : 'none';
-          setDraggingFiles(true);
-        }}
-        onDrop={(e) => void handleDropIntoPortal(e)}
-        onClick={(e) => {
-          if (e.target === e.currentTarget && !draggingFiles) {
-            window.vela.closePortal();
-          }
-        }}
-      >
-        <div
-          className={`celestial-whisper-stack ${
-            ingestStage !== 'idle' || genieCard ? 'is-ingesting' : ''
-          }`}
-        >
-          <div
-            className={`celestial-whisper-pill celestial-island ${
-              draggingFiles && inDropZone ? 'is-armed' : ''
-            } ${portalDimmedByCancelZone ? 'is-cancel-zone' : ''} ${
-              !activeTarget ? 'is-unpaired' : ''
-            }`}
-            onClick={() => void handlePickFiles()}
-            title={activeTarget ? `Click to pick files for ${activeTarget.name}` : undefined}
-          >
-            <span
-              className={`celestial-whisper-dot ${
-                portalDimmedByCancelZone
-                  ? 'is-offline'
-                  : activeTarget?.online
-                    ? 'is-online'
-                    : 'is-offline'
-              }`}
-            />
-            <span className="celestial-whisper-text">
-              {statusMessage
-                ? statusMessage
-                : !activeTarget
-                  ? 'No paired device nearby'
-                  : portalDimmedByCancelZone
-                    ? 'Release to cancel'
-                    : draggingFiles
-                      ? `Release to send · ${activeTarget.name}`
-                      : state.proximityLockedDeviceId === activeTarget.deviceId
-                        ? `Drop to send · ${activeTarget.name} · Nearby`
-                        : `Drop to send · ${activeTarget.name}`}
-            </span>
+      <PortalDropZone
+        overlayMode={state.overlayMode}
+        draggingFiles={draggingFiles}
+        inDropZone={inDropZone}
+        portalDimmedByCancelZone={portalDimmedByCancelZone}
+        ingestStage={ingestStage}
+        hasGenieCard={Boolean(genieCard)}
+        activeTarget={activeTarget}
+        statusMessage={statusMessage}
+        proximityLockedDeviceId={state.proximityLockedDeviceId}
+        onlinePairedTargets={onlinePairedTargets}
+        onSetInDropZone={setInDropZone}
+        onSetDraggingFiles={setDraggingFiles}
+        onDropIntoPortal={(e) => void handleDropIntoPortal(e)}
+        onPickFiles={() => void handlePickFiles()}
+        onClipboardSend={() => void handleClipboardSend()}
+      />
 
-            {activeTarget && (
-              <button
-                type="button"
-                className="celestial-mini-icon-btn"
-                title={`Send clipboard to ${activeTarget.name}`}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleClipboardSend();
-                }}
-              >
-                <Clipboard size={12} />
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="celestial-mini-icon-btn"
-              title="Close (Esc)"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                window.vela.closePortal();
-              }}
-            >
-              <X size={12} />
-            </button>
-          </div>
-
-          {onlinePairedTargets.length > 1 && (
-            <div className="celestial-peer-switcher">
-              {onlinePairedTargets.map((dev) => {
-                const isSelected = activeTarget?.deviceId === dev.deviceId;
-                return (
-                  <button
-                    key={dev.deviceId}
-                    type="button"
-                    className={`celestial-peer-chip celestial-island ${isSelected ? 'is-active' : ''}`}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onDragEnter={(e) => {
-                      e.preventDefault();
-                      void window.vela.setActiveTarget(dev.deviceId);
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void window.vela.setActiveTarget(dev.deviceId);
-                    }}
-                  >
-                    <span className={`celestial-peer-dot ${isSelected ? 'is-active' : ''}`} />
-                    <DeviceIcon kind={dev.kind} size={12} />
-                    <span>{dev.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* INCOMING PAIR REQUEST FLOATING CELESTIAL ISLAND (1-TAP AIRDROP/HMOS) */}
-      {incomingPair && (() => {
-        const pairDigits = incomingPair.code.replace(/\D/g, '');
-        const quietCode =
-          pairDigits.length === 6
-            ? `${pairDigits.slice(0, 3)} ${pairDigits.slice(3)}`
-            : incomingPair.code.replace(/-/g, ' ');
-        const pairRoute = incomingPair.peerLanIp
-          ? 'LAN'
-          : incomingPair.peerTailscaleIp
-            ? 'Tailscale'
-            : 'Nearby';
-        return (
-          <div
-            ref={pairCardRef}
-            className="hmos-pair-card celestial-island is-open"
-            onAnimationEnd={() => reportInteractiveRects()}
-          >
-            <div className="hmos-pair-top">
-              <div className="hmos-pair-badge">
-                <Link2 size={15} />
-              </div>
-              <div className="hmos-pair-copy">
-                <div className="hmos-pair-title">{incomingPair.peerName} wants to pair</div>
-                <div className="hmos-pair-sub">
-                  {pairRoute} · {quietCode}
-                </div>
-              </div>
-            </div>
-
-            <div className="hmos-pair-actions">
-              <button
-                type="button"
-                className="island-pearl-btn"
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                }}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  if (e.button === 0 && pairRespondedRef.current !== incomingPair.requestId) {
-                    pairRespondedRef.current = incomingPair.requestId;
-                    void window.vela.respondPair(incomingPair.requestId, true);
-                  }
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (pairRespondedRef.current !== incomingPair.requestId) {
-                    pairRespondedRef.current = incomingPair.requestId;
-                    void window.vela.respondPair(incomingPair.requestId, true);
-                  }
-                }}
-              >
-                <Check size={13} />
-                <span>Accept</span>
-              </button>
-              <button
-                type="button"
-                className="island-quiet-btn"
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                }}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  if (e.button === 0 && pairRespondedRef.current !== incomingPair.requestId) {
-                    pairRespondedRef.current = incomingPair.requestId;
-                    void window.vela.respondPair(incomingPair.requestId, false);
-                  }
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (pairRespondedRef.current !== incomingPair.requestId) {
-                    pairRespondedRef.current = incomingPair.requestId;
-                    void window.vela.respondPair(incomingPair.requestId, false);
-                  }
-                }}
-              >
-                <X size={13} />
-                <span>Decline</span>
-              </button>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* INCOMING GUEST SHARE (EVERYONE 10m) APPROVAL CARD */}
-      {incomingGuest && (
-        <div
-          ref={pairCardRef}
-          className="hmos-pair-card celestial-island is-open"
-          onAnimationEnd={() => reportInteractiveRects()}
-        >
-          <div className="hmos-pair-top">
-            <div className="hmos-pair-badge">
-              <Radio size={15} />
-            </div>
-            <div className="hmos-pair-copy">
-              <div className="hmos-pair-title">{incomingGuest.fromName} wants to send (Guest)</div>
-              <div className="hmos-pair-sub">
-                {incomingGuest.fileName} · {formatBytes(incomingGuest.fileSize)}
-              </div>
-            </div>
-          </div>
-
-          <div className="hmos-pair-actions">
-            <button
-              type="button"
-              className="island-pearl-btn"
-              onMouseDown={(e) => {
-                e.stopPropagation();
-              }}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                if (e.button === 0 && guestRespondedRef.current !== incomingGuest.requestId) {
-                  guestRespondedRef.current = incomingGuest.requestId;
-                  void window.vela.respondGuestRequest(incomingGuest.requestId, true);
-                }
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (guestRespondedRef.current !== incomingGuest.requestId) {
-                  guestRespondedRef.current = incomingGuest.requestId;
-                  void window.vela.respondGuestRequest(incomingGuest.requestId, true);
-                }
-              }}
-            >
-              <Check size={13} />
-              <span>Accept</span>
-            </button>
-            <button
-              type="button"
-              className="island-quiet-btn"
-              onMouseDown={(e) => {
-                e.stopPropagation();
-              }}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                if (e.button === 0 && guestRespondedRef.current !== incomingGuest.requestId) {
-                  guestRespondedRef.current = incomingGuest.requestId;
-                  void window.vela.respondGuestRequest(incomingGuest.requestId, false);
-                }
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (guestRespondedRef.current !== incomingGuest.requestId) {
-                  guestRespondedRef.current = incomingGuest.requestId;
-                  void window.vela.respondGuestRequest(incomingGuest.requestId, false);
-                }
-              }}
-            >
-              <X size={13} />
-              <span>Decline</span>
-            </button>
-          </div>
-        </div>
-      )}
+      <PairApprovalCards
+        incomingPair={incomingPair}
+        incomingGuest={incomingGuest}
+        pairCardRef={pairCardRef}
+        pairRespondedRef={pairRespondedRef}
+        guestRespondedRef={guestRespondedRef}
+        onReportInteractiveRects={reportInteractiveRects}
+      />
 
       {/* v12 CELESTIAL PERIMETER PILL (LEFT-OF-CENTER 26px MINIMIZED RECEIVING PILL, PORTAL CLOSED) */}
       {isMinimized &&
@@ -2792,990 +1679,76 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
 
       {/* v9 CELESTIAL LIQUID ISLAND — RECEIVING BATCH & SUMMARY */}
       {incomingBatch && !incomingPair && !isMinimized && (
-        <div
-          className={`hmos-incoming-clip-stage ${
-            incPhase === 'settled' && swallowPhase === 'idle' ? 'is-settled' : ''
-          }`}
-        >
-          {incomingBatch.status === 'receiving' ? (
-            (() => {
-              const queue = incomingBatch.items.filter(
-                (it) =>
-                  (it.status === 'peeling' || it.status === 'receiving' || it.status === 'queued') &&
-                  it.transferId !== flyingOutCard?.item.transferId
-              );
-              const activeItem =
-                queue[0] ?? incomingBatch.items[incomingBatch.currentIndex] ?? incomingBatch.items[0];
-              const secondItem = queue.length >= 2 ? queue[1] : null;
-              const remainingFiles = queue.length;
-              const isPeeling = activeItem?.status === 'peeling';
-              const activeHumanIndex = Math.min(
-                incomingBatch.totalFiles,
-                Math.max(1, incomingBatch.completedCount + (incomingBatch.skippedCount || 0) + 1)
-              );
-
-              // Live interactive deck swipe: ONLY slot 0 moves horizontally; slot 1 & 2 stay anchored at x=0 and advance live!
-              const effectiveSwipeX =
-                incDrag.active && incDrag.axis === 'x' ? incDrag.x : (state.demoSwipeX ?? 0);
-              const isSwipingHoriz = Math.abs(effectiveSwipeX) > 0.5;
-              const swipeProgress = Math.min(1, Math.abs(effectiveSwipeX) / SKIP_SWIPE_THRESHOLD_PX);
-              const deckAdvance = isPeeling ? 1 : swipeProgress;
-
-              const slot1Scale = 0.94 + 0.06 * deckAdvance;
-              const slot1Y = 4 * (1 - deckAdvance);
-              const slot1Opacity = 0.65 + 0.35 * deckAdvance;
-
-              const slot2Scale = 0.88 + 0.06 * deckAdvance;
-              const slot2Y = 8 - 4 * deckAdvance;
-              const slot2Opacity = 0.40 + 0.25 * deckAdvance;
-
-              const frontTiltDeg = (effectiveSwipeX / 300) * 4;
-              const frontOpacity = isSwipingHoriz
-                ? Math.max(0.22, 1 - Math.max(0, Math.abs(effectiveSwipeX) - 64) / 220)
-                : 1;
-              const frontStyle: React.CSSProperties = isSwipingHoriz
-                ? {
-                    transform: `translate3d(${effectiveSwipeX.toFixed(1)}px, 0, 0) rotate(${frontTiltDeg.toFixed(3)}deg)`,
-                    opacity: frontOpacity,
-                    transition: 'none',
-                  }
-                : {};
-
-              return (
-                <div
-                  key={incomingBatch.batchId}
-                  ref={batchDeckRef}
-                  style={batchWrapStyle}
-                  className={`island-batch-wrap ${incCardPhaseClass}`}
-                  onPointerDown={onIncPointerDown}
-                  onPointerMove={onIncPointerMove}
-                  onPointerUp={onIncPointerUp}
-                  onPointerCancel={onIncPointerUp}
-                >
-                  {/* Slot 2: deepest depth sliver anchored at x=0, advancing 0.88->0.94, 8px->4px, 0.40->0.65 */}
-                  {remainingFiles >= 3 && (
-                    <div
-                      className="island-depth-sliver is-slot-2"
-                      style={{
-                        transform: `translate3d(0, ${slot2Y.toFixed(2)}px, 0) scale(${slot2Scale.toFixed(4)})`,
-                        opacity: slot2Opacity,
-                        transition: isSwipingHoriz ? 'none' : undefined,
-                      }}
-                      aria-hidden="true"
-                    />
-                  )}
-
-                  {/* Slot 1: real back card #2 anchored at x=0, advancing LIVE 0.94->1.0, 4px->0px, 0.65->1.0 */}
-                  {secondItem && (
-                    <div
-                      className="island-depth-card celestial-island"
-                      style={{
-                        transform: `translate3d(0, ${slot1Y.toFixed(2)}px, 0) scale(${slot1Scale.toFixed(4)})`,
-                        opacity: slot1Opacity,
-                        transition: isSwipingHoriz ? 'none' : undefined,
-                      }}
-                      aria-hidden="true"
-                    >
-                      <div className="island-thumb-ring-wrap">
-                        <SquircleProgressRing pct={secondItem.pct || 4} />
-                        <div className="island-squircle-thumb">
-                          {secondItem.thumbBase64 ? (
-                            <img
-                              src={thumbSrcFromBase64(secondItem.thumbBase64)}
-                              alt=""
-                              className="hmos-incoming-thumb"
-                            />
-                          ) : secondItem.kind === 'image' ? (
-                            <ImageIcon size={17} strokeWidth={1.8} />
-                          ) : (
-                            <FileText size={17} strokeWidth={1.8} />
-                          )}
-                        </div>
-                      </div>
-                      <div className="island-copy">
-                        <div className="island-title">{secondItem.filename}</div>
-                        <div className="island-meta">
-                          {Math.min(incomingBatch.totalFiles, activeHumanIndex + 1)} /{' '}
-                          {incomingBatch.totalFiles} · Up next
-                        </div>
-                      </div>
-                      <div className="island-right-actions">
-                        <span className="island-circle-btn is-skip">
-                          <X size={12} />
-                        </span>
-                        {remainingFiles > 2 && (
-                          <span className="island-stop-btn">
-                            <span>Stop</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Slot 0: active front sculpted capsule (ONLY slot 0 moves horizontally & tilts) */}
-                  <div
-                    key={activeItem?.transferId || incomingBatch.batchId}
-                    style={frontStyle}
-                    className={`island-capsule celestial-island ${isPeeling ? 'is-peeling' : ''} ${isSwipingHoriz ? 'is-swiping-front' : ''}`}
-                  >
-                    <div className="island-thumb-ring-wrap">
-                      <SquircleProgressRing pct={isPeeling ? 100 : activeItem?.pct ?? incomingBatch.pct} />
-                      <div className="island-squircle-thumb">
-                        {isPeeling ? (
-                          <Check size={17} strokeWidth={2.5} className="island-peel-check-glyph" />
-                        ) : activeItem?.thumbBase64 ? (
-                          <img
-                            src={thumbSrcFromBase64(activeItem.thumbBase64)}
-                            alt={activeItem.filename}
-                            className="hmos-incoming-thumb"
-                          />
-                        ) : activeItem?.kind === 'image' ? (
-                          <ImageIcon size={17} strokeWidth={1.8} />
-                        ) : (
-                          <FileText size={17} strokeWidth={1.8} />
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="island-copy">
-                      <div className="island-title" title={activeItem?.filename}>
-                        {activeItem?.filename || 'Receiving files…'}
-                      </div>
-                      <div className="island-meta">
-                        {activeHumanIndex} / {incomingBatch.totalFiles} · {incomingBatch.pct}%
-                        {incomingBatch.speedMBps > 0
-                          ? ` · ${incomingBatch.speedMBps.toFixed(1)} MB/s`
-                          : ''}
-                      </div>
-                    </div>
-
-                    <div className="island-right-actions">
-                      <button
-                        type="button"
-                        className="island-circle-btn is-skip"
-                        title={remainingFiles > 1 ? 'Skip this file' : 'Cancel transfer'}
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          if (e.button !== 0) return;
-                          runButtonOnce(
-                            `batch-skip:${incomingBatch.batchId}:${activeItem?.transferId || 'all'}`,
-                            () => {
-                              if (remainingFiles > 1 && activeItem) {
-                                void window.vela.skipIncomingBatchItem(
-                                  incomingBatch.batchId,
-                                  activeItem.transferId
-                                );
-                              } else {
-                                void window.vela.cancelIncomingBatch(incomingBatch.batchId);
-                              }
-                            }
-                          );
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          runButtonOnce(
-                            `batch-skip:${incomingBatch.batchId}:${activeItem?.transferId || 'all'}`,
-                            () => {
-                              if (remainingFiles > 1 && activeItem) {
-                                void window.vela.skipIncomingBatchItem(
-                                  incomingBatch.batchId,
-                                  activeItem.transferId
-                                );
-                              } else {
-                                void window.vela.cancelIncomingBatch(incomingBatch.batchId);
-                              }
-                            }
-                          );
-                        }}
-                      >
-                        <X size={12} />
-                      </button>
-
-                      {remainingFiles > 1 && (
-                        <button
-                          type="button"
-                          className="island-stop-btn"
-                          title="Stop entire batch"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            if (e.button !== 0) return;
-                            runButtonOnce(`batch-stop:${incomingBatch.batchId}`, () => {
-                              void window.vela.cancelIncomingBatch(incomingBatch.batchId);
-                            });
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            runButtonOnce(`batch-stop:${incomingBatch.batchId}`, () => {
-                              void window.vela.cancelIncomingBatch(incomingBatch.batchId);
-                            });
-                          }}
-                        >
-                          <span>Stop</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {/* 2px Recessed Edge-to-Edge Luminous Starlight Filament (Total Batch %) */}
-                    <div className="island-filament-track" aria-hidden="true">
-                      <div
-                        className="island-filament-fill"
-                        style={{ width: `${Math.max(4, incomingBatch.pct)}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Detached flyout overlay finishing sideways exit while promoted card #2 sits at scale 1, y=0 */}
-                  {flyingOutCard && (
-                    <div
-                      className="island-capsule island-capsule-flyout celestial-island"
-                      style={{
-                        transform: flyingOutCard.launched
-                          ? `translate3d(${flyingOutCard.dir * 260}px, 0, 0) rotate(${flyingOutCard.dir * 4.5}deg)`
-                          : `translate3d(${flyingOutCard.startX}px, 0, 0) rotate(${((flyingOutCard.startX / 300) * 4).toFixed(3)}deg)`,
-                        opacity: flyingOutCard.launched
-                          ? 0
-                          : Math.max(0.24, 1 - Math.abs(flyingOutCard.startX) / 220),
-                      }}
-                      aria-hidden="true"
-                    >
-                      <div className="island-thumb-ring-wrap">
-                        <SquircleProgressRing pct={flyingOutCard.item.pct} />
-                        <div className="island-squircle-thumb">
-                          {flyingOutCard.item.thumbBase64 ? (
-                            <img
-                              src={thumbSrcFromBase64(flyingOutCard.item.thumbBase64)}
-                              alt=""
-                              className="hmos-incoming-thumb"
-                            />
-                          ) : flyingOutCard.item.kind === 'image' ? (
-                            <ImageIcon size={17} strokeWidth={1.8} />
-                          ) : (
-                            <FileText size={17} strokeWidth={1.8} />
-                          )}
-                        </div>
-                      </div>
-                      <div className="island-copy">
-                        <div className="island-title">{flyingOutCard.item.filename}</div>
-                        <div className="island-meta">
-                          {flyingOutCard.humanIndex} / {incomingBatch.totalFiles} · Skipping…
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })()
-          ) : (
-            (() => {
-              const previewThumbs = incomingBatch.items
-                .filter((it) => Boolean(it.thumbBase64))
-                .slice(0, 2);
-
-              return (
-                /* Batch Completed Summary Island (~330x62px, Pearl-Glass Open pill, swipe + auto-hide filament) */
-                <div
-                  key={`${incomingBatch.batchId}-summary`}
-                  ref={batchDeckRef}
-                  style={incCardStyle}
-                  className={`hmos-incoming-card island-capsule island-summary-capsule celestial-island ${incCardPhaseClass}`}
-                  onPointerDown={onIncPointerDown}
-                  onPointerMove={onIncPointerMove}
-                  onPointerUp={onIncPointerUp}
-                  onPointerCancel={onIncPointerUp}
-                >
-                  {previewThumbs.length > 0 ? (
-                    <div className="island-layered-thumbs" aria-hidden="true">
-                      {previewThumbs.length > 1 && (
-                        <div className="island-layered-back">
-                          <img
-                            src={thumbSrcFromBase64(previewThumbs[1].thumbBase64!)}
-                            alt=""
-                            className="hmos-incoming-thumb"
-                          />
-                        </div>
-                      )}
-                      <div className="island-squircle-thumb island-layered-front">
-                        <img
-                          src={thumbSrcFromBase64(previewThumbs[0].thumbBase64!)}
-                          alt=""
-                          className="hmos-incoming-thumb"
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="island-squircle-thumb island-pearl-check-tile">
-                      <Check size={17} strokeWidth={2.4} />
-                    </div>
-                  )}
-
-                  <div className="island-copy">
-                    <div className="island-title">
-                      {incomingBatch.status === 'cancelled'
-                        ? `${incomingBatch.completedCount} saved · cancelled`
-                        : `${incomingBatch.completedCount} files saved`}
-                    </div>
-                    <div className="island-meta">
-                      {incomingBatch.fromName} · {formatBytes(incomingBatch.receivedBytes)}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="island-pearl-btn"
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      if (e.button !== 0) return;
-                      runButtonOnce(`batch-open:${incomingBatch.batchId}`, () => {
-                        void window.vela.openPath(incomingBatch.saveDir);
-                        triggerIncomingWarpDismiss();
-                      });
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      runButtonOnce(`batch-open:${incomingBatch.batchId}`, () => {
-                        void window.vela.openPath(incomingBatch.saveDir);
-                        triggerIncomingWarpDismiss();
-                      });
-                    }}
-                  >
-                    <span>Open</span>
-                  </button>
-
-                  {!state.incomingClosing && (
-                    <div
-                      key={`batch-bar-${incomingBatch.batchId}-${incomingBatch.status}`}
-                      className="hmos-autohide-line"
-                      style={{
-                        animationDuration: `${state.incomingAutoDismissMs || 4500}ms`,
-                        animationPlayState:
-                          state.cursorOverCard || incDrag.active || incPhase !== 'settled'
-                            ? 'paused'
-                            : 'running',
-                      }}
-                    />
-                  )}
-                </div>
-              );
-            })()
-          )}
-        </div>
+        <IncomingBatchIsland
+          incomingBatch={incomingBatch}
+          batchDeckRef={batchDeckRef}
+          incPhase={incPhase}
+          swallowPhase={swallowPhase}
+          incDrag={incDrag}
+          demoSwipeX={state.demoSwipeX}
+          flyingOutCard={flyingOutCard}
+          batchWrapStyle={batchWrapStyle}
+          incCardStyle={incCardStyle}
+          incCardPhaseClass={incCardPhaseClass}
+          incomingClosing={state.incomingClosing}
+          incomingAutoDismissMs={state.incomingAutoDismissMs}
+          cursorOverCard={state.cursorOverCard}
+          onIncPointerDown={onIncPointerDown}
+          onIncPointerMove={onIncPointerMove}
+          onIncPointerUp={onIncPointerUp}
+          runButtonOnce={runButtonOnce}
+          triggerIncomingWarpDismiss={triggerIncomingWarpDismiss}
+        />
       )}
 
       {/* v9 CELESTIAL LIQUID ISLAND — SINGLE-FILE COMPLETED / RECEIVING (340x66px, v7 4-beat Genie Unfurl) */}
       {incoming && !incomingBatch && !incomingPair && !isMinimized && (
-        <div
-          className={`hmos-incoming-clip-stage ${
-            incPhase === 'settled' && swallowPhase === 'idle' ? 'is-settled' : ''
-          }`}
-        >
-          <div
-            key={incoming.transferId}
-            ref={capsuleRef}
-            style={incCardStyle}
-            className={`hmos-incoming-card island-capsule island-single-capsule celestial-island ${incCardPhaseClass}`}
-            onTransitionEnd={() => reportInteractiveRects()}
-            onPointerDown={onIncPointerDown}
-            onPointerMove={onIncPointerMove}
-            onPointerUp={onIncPointerUp}
-            onPointerCancel={onIncPointerUp}
-          >
-            {/* Stage 3a luminous compact birth-core preview + celestial sheen */}
-            <div className="hmos-emerge-sheen" aria-hidden="true" />
-            <div className="hmos-emerge-core" aria-hidden="true">
-              {incoming.thumbBase64 ? (
-                <img
-                  src={thumbSrcFromBase64(incoming.thumbBase64)}
-                  alt=""
-                  className="hmos-emerge-core-thumb"
-                />
-              ) : incoming.kind === 'clipboard' ? (
-                <Clipboard size={22} />
-              ) : incoming.kind === 'image' ? (
-                <ImageIcon size={22} />
-              ) : (
-                <FileText size={22} />
-              )}
-            </div>
-
-            <div className="hmos-incoming-thumb-wrap island-thumb-ring-wrap">
-              {incoming.status === 'receiving' && <SquircleProgressRing pct={incoming.pct} />}
-              <div
-                className={`island-squircle-thumb ${incoming.savedPath ? 'is-draggable' : ''}`}
-                draggable={Boolean(incoming.savedPath && incoming.status === 'complete')}
-                onMouseDown={(e) => e.stopPropagation()}
-                onPointerDown={
-                  incoming.savedPath && incoming.status === 'complete'
-                    ? handlePointerDragOutDown
-                    : (e) => e.stopPropagation()
-                }
-                onDragStart={handleStartDragOut}
-                title={incoming.savedPath ? 'Drag directly into another app' : incoming.filename}
-              >
-                {incoming.thumbBase64 ? (
-                  <img
-                    src={thumbSrcFromBase64(incoming.thumbBase64)}
-                    alt={incoming.filename}
-                    className="hmos-incoming-thumb"
-                  />
-                ) : incoming.kind === 'clipboard' ? (
-                  <Clipboard size={17} strokeWidth={1.8} />
-                ) : incoming.kind === 'image' ? (
-                  <ImageIcon size={17} strokeWidth={1.8} />
-                ) : (
-                  <FileText size={17} strokeWidth={1.8} />
-                )}
-              </div>
-            </div>
-
-            {(() => {
-              const handoffUrl =
-                incoming.kind === 'clipboard'
-                  ? extractSingleHandoffUrl(incoming.fullText || incoming.textPreview || '')
-                  : null;
-              const handoffHost = handoffUrl
-                ? (() => {
-                    try {
-                      return new URL(handoffUrl).hostname.replace(/^www\./, '');
-                    } catch {
-                      return null;
-                    }
-                  })()
-                : null;
-              return (
-                <>
-                  <div className="hmos-incoming-copy island-copy">
-                    <div className="island-title" title={handoffUrl || incoming.filename}>
-                      {handoffHost
-                        ? handoffHost
-                        : incoming.kind === 'clipboard' && incoming.textPreview
-                          ? incoming.textPreview
-                          : incoming.filename}
-                    </div>
-                    <div
-                      className={`island-meta ${
-                        incoming.status === 'error'
-                          ? 'is-error'
-                          : copiedId === incoming.transferId
-                            ? 'is-copied'
-                            : ''
-                      }`}
-                    >
-                      {incoming.status === 'receiving'
-                        ? `Receiving · ${incoming.pct}%`
-                        : incoming.status === 'error'
-                          ? incoming.error || 'Transfer failed'
-                          : copiedId === incoming.transferId
-                            ? 'Copied · Ctrl+V'
-                            : handoffUrl
-                              ? 'Link ready · Ctrl+V'
-                              : incoming.kind === 'clipboard'
-                                ? 'Copied · Ctrl+V'
-                                : formatBytes(incoming.sizeBytes)}
-                    </div>
-                  </div>
-                </>
-              );
-            })()}
-
-            <div className="hmos-incoming-actions island-inline-actions">
-              {incoming.status === 'complete' ? (
-                <>
-                  {(() => {
-                    const handoffUrl =
-                      incoming.kind === 'clipboard'
-                        ? extractSingleHandoffUrl(incoming.fullText || incoming.textPreview || '')
-                        : null;
-                    if (handoffUrl) {
-                      return (
-                        <button
-                          type="button"
-                          className="island-pearl-btn"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            if (e.button !== 0) return;
-                            runButtonOnce(`openlink:${incoming.transferId}`, () => {
-                              void window.vela.openExternalUrl(handoffUrl);
-                              triggerIncomingWarpDismiss();
-                            });
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            runButtonOnce(`openlink:${incoming.transferId}`, () => {
-                              void window.vela.openExternalUrl(handoffUrl);
-                              triggerIncomingWarpDismiss();
-                            });
-                          }}
-                        >
-                          <ExternalLink size={12} />
-                          <span>Open Link</span>
-                        </button>
-                      );
-                    }
-                    if (!incoming.savedPath) return null;
-                    const targetPath = incoming.savedPath;
-                    return (
-                      <button
-                        type="button"
-                        className="island-pearl-btn"
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          if (e.button !== 0) return;
-                          runButtonOnce(`open:${incoming.transferId}`, () => {
-                            void window.vela.openPath(targetPath);
-                            triggerIncomingWarpDismiss();
-                          });
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          runButtonOnce(`open:${incoming.transferId}`, () => {
-                            void window.vela.openPath(targetPath);
-                            triggerIncomingWarpDismiss();
-                          });
-                        }}
-                      >
-                        <span>Open</span>
-                      </button>
-                    );
-                  })()}
-
-                  <button
-                    type="button"
-                    className={`island-circle-btn ${copiedId === incoming.transferId ? 'is-copied' : ''}`}
-                    title={
-                      copiedId === incoming.transferId
-                        ? 'Copied'
-                        : incoming.kind === 'clipboard'
-                          ? 'Copy Text'
-                          : 'Copy File'
-                    }
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      if (e.button !== 0) return;
-                      runButtonOnce(`copy:${incoming.transferId}`, () => {
-                        void handleCopyIncoming();
-                      });
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      runButtonOnce(`copy:${incoming.transferId}`, () => {
-                        void handleCopyIncoming();
-                      });
-                    }}
-                  >
-                    {copiedId === incoming.transferId ? (
-                      <Check size={14} strokeWidth={2.5} />
-                    ) : (
-                      <Copy size={13} />
-                    )}
-                  </button>
-
-                  {incoming.savedPath && (
-                    <button
-                      type="button"
-                      className="island-circle-btn"
-                      title="Show in Folder"
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        if (e.button !== 0 || !incoming.savedPath) return;
-                        const targetPath = incoming.savedPath;
-                        runButtonOnce(`reveal:${incoming.transferId}`, () => {
-                          void window.vela.revealInFolder(targetPath);
-                          triggerIncomingWarpDismiss();
-                        });
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!incoming.savedPath) return;
-                        const targetPath = incoming.savedPath;
-                        runButtonOnce(`reveal:${incoming.transferId}`, () => {
-                          void window.vela.revealInFolder(targetPath);
-                          triggerIncomingWarpDismiss();
-                        });
-                      }}
-                    >
-                      <FolderOpen size={13} />
-                    </button>
-                  )}
-
-                  {incoming.savedPath && (
-                    <div
-                      className="island-circle-btn is-draggable"
-                      draggable
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onPointerDown={handlePointerDragOutDown}
-                      onDragStart={handleStartDragOut}
-                      title="Drag into any app"
-                    >
-                      <GripHorizontal size={13} />
-                    </div>
-                  )}
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="island-circle-btn"
-                  title={incoming.status === 'receiving' ? 'Cancel transfer' : 'Dismiss'}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    if (e.button !== 0) return;
-                    runButtonOnce(`cancel-inc:${incoming.transferId}`, () => {
-                      if (incoming.status === 'receiving') {
-                        void window.vela.cancelIncomingSingle(incoming.transferId);
-                      } else {
-                        triggerIncomingWarpDismiss();
-                      }
-                    });
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    runButtonOnce(`cancel-inc:${incoming.transferId}`, () => {
-                      if (incoming.status === 'receiving') {
-                        void window.vela.cancelIncomingSingle(incoming.transferId);
-                      } else {
-                        triggerIncomingWarpDismiss();
-                      }
-                    });
-                  }}
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-
-            {incoming.status === 'receiving' && (
-              <div className="island-filament-track" aria-hidden="true">
-                <div
-                  className="island-filament-fill"
-                  style={{ width: `${Math.max(4, incoming.pct)}%` }}
-                />
-              </div>
-            )}
-
-            {/* Authoritative auto-hide 2px starlight filament (pauses via main-process cursorOverCard) */}
-            {(incoming.status === 'complete' || incoming.status === 'error') &&
-              !state.incomingClosing && (
-                <div
-                  key={`bar-${incoming.transferId}-${incoming.status}`}
-                  className="hmos-autohide-line"
-                  style={{
-                    animationDuration: `${state.incomingAutoDismissMs || 4000}ms`,
-                    animationPlayState:
-                      state.cursorOverCard || incDrag.active || incPhase !== 'settled'
-                        ? 'paused'
-                        : 'running',
-                  }}
-                />
-              )}
-          </div>
-        </div>
+        <IncomingSingleIsland
+          incoming={incoming}
+          capsuleRef={capsuleRef}
+          incPhase={incPhase}
+          swallowPhase={swallowPhase}
+          incCardStyle={incCardStyle}
+          incCardPhaseClass={incCardPhaseClass}
+          copiedId={copiedId}
+          incomingClosing={state.incomingClosing}
+          incomingAutoDismissMs={state.incomingAutoDismissMs}
+          cursorOverCard={state.cursorOverCard}
+          incDragActive={incDrag.active}
+          onReportInteractiveRects={reportInteractiveRects}
+          onIncPointerDown={onIncPointerDown}
+          onIncPointerMove={onIncPointerMove}
+          onIncPointerUp={onIncPointerUp}
+          onPointerDragOutDown={handlePointerDragOutDown}
+          onStartDragOut={handleStartDragOut}
+          onCopyIncoming={() => void handleCopyIncoming()}
+          runButtonOnce={runButtonOnce}
+          triggerIncomingWarpDismiss={triggerIncomingWarpDismiss}
+        />
       )}
 
-      {/* v11 OUTGOING DYNAMIC ISLAND (CALM 3-BEAT COMPLETION PORTAL SWALLOW + 2-WAY SKIP/STOP) */}
-      {outgoingBatch &&
-        !isOutgoingMinimized &&
-        !incoming &&
-        !incomingBatch &&
-        !incomingPair &&
-        outgoingBatch.status !== 'cancelled' &&
-        dismissedOutBatchId !== outgoingBatch.batchId &&
-        (() => {
-          const remainingOut = Math.max(
-            0,
-            outgoingBatch.totalFiles -
-              outgoingBatch.completedCount -
-              (outgoingBatch.skippedCount || 0)
-          );
-          const showMultiCancel = outgoingBatch.status === 'sending' && remainingOut > 1;
-          const isOutBelowPortal =
-            state.overlayMode === 'portal' ||
-            outgoingBatch.status === 'complete' ||
-            outSwallowPhase !== 'idle';
-          const isOutGenieHidden =
-            outSwallowPhase === 'beat2-swallow' || outSwallowPhase === 'beat3-collapse';
-          return (
-            <div
-              ref={outgoingBatchRef}
-              className={`island-outgoing-pill celestial-island ${
-                isOutBelowPortal ? 'is-below-portal' : ''
-              } ${showMultiCancel ? 'has-stop' : ''} ${isOutGenieHidden ? 'is-genie-proxy' : ''}`}
-              style={
-                !isOutGenieHidden && outBatchDrag.active
-                  ? {
-                      transform: `translate(${outBatchDrag.x}px, ${outBatchDrag.y}px)`,
-                      opacity: Math.max(0.4, 1 - Math.abs(outBatchDrag.x) / 200),
-                      transition: 'none',
-                    }
-                  : undefined
-              }
-              onPointerDown={(e) => {
-                if ((e.target as HTMLElement).closest('button')) return;
-                outBatchPointerStart.current = { x: e.clientX, y: e.clientY };
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
-              onPointerMove={(e) => {
-                if (!outBatchPointerStart.current) return;
-                const dx = e.clientX - outBatchPointerStart.current.x;
-                const dy = e.clientY - outBatchPointerStart.current.y;
-                if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
-                  setOutBatchDrag({ x: dx, y: Math.min(16, dy), active: true });
-                }
-              }}
-              onPointerUp={() => {
-                if (!outBatchPointerStart.current) return;
-                outBatchPointerStart.current = null;
-                if (outgoingBatch.status === 'sending') {
-                  if (
-                    outBatchDrag.active &&
-                    outBatchDrag.y < -MINIMIZE_SWIPE_UP_PX &&
-                    Math.abs(outBatchDrag.y) >= Math.abs(outBatchDrag.x)
-                  ) {
-                    setOutBatchDrag({ x: 0, y: 0, active: false });
-                    setOutgoingMinimized(true);
-                  } else if (outBatchDrag.active && Math.abs(outBatchDrag.x) > 84) {
-                    triggerOutgoingBatchSwallowDismiss(outgoingBatch.batchId);
-                  } else {
-                    setOutBatchDrag({ x: 0, y: 0, active: false });
-                  }
-                } else if (outBatchDrag.active && (outBatchDrag.y < -36 || Math.abs(outBatchDrag.x) > 84)) {
-                  triggerOutgoingBatchSwallowDismiss(outgoingBatch.batchId);
-                } else {
-                  setOutBatchDrag({ x: 0, y: 0, active: false });
-                }
-              }}
-              onPointerCancel={() => {
-                outBatchPointerStart.current = null;
-                setOutBatchDrag({ x: 0, y: 0, active: false });
-              }}
-            >
-              {outgoingBatch.status === 'complete' ? (
-                <span className="island-sent-check" aria-hidden="true">
-                  <Check size={12} strokeWidth={2.6} />
-                </span>
-              ) : (
-                <span
-                  className={`island-pulse-orb ${
-                    outgoingBatch.status === 'sending' ? 'is-pulsing' : 'is-settled'
-                  }`}
-                  aria-hidden="true"
-                />
-              )}
-
-              <div className="island-copy">
-                <div className="island-outgoing-title">
-                  {outgoingBatch.status === 'complete'
-                    ? `Sent ${outgoingBatch.totalFiles > 1 ? `${outgoingBatch.completedCount} files` : 'file'}`
-                    : outgoingBatch.status === 'error'
-                      ? outgoingBatch.error || 'Transfer failed'
-                      : outgoingBatch.totalFiles > 1
-                        ? `Sending ${Math.min(outgoingBatch.totalFiles, outgoingBatch.currentIndex + 1)} / ${outgoingBatch.totalFiles} · ${outgoingBatch.pct}%`
-                        : `Sending · ${outgoingBatch.pct}%`}
-                </div>
-                <div className="island-outgoing-meta" title={outgoingBatch.currentFilename}>
-                  <span className="island-outgoing-file">{outgoingBatch.currentFilename}</span>
-                  {outgoingBatch.speedMBps > 0 && outgoingBatch.status === 'sending' && (
-                    <span className="island-outgoing-speed">
-                      · {outgoingBatch.speedMBps.toFixed(1)} MB/s
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {outgoingBatch.status === 'sending' && (
-                <div className="island-right-actions">
-                  <button
-                    type="button"
-                    className="island-circle-btn is-skip"
-                    title={showMultiCancel ? 'Skip this file' : 'Cancel transfer'}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      if (e.button !== 0) return;
-                      runButtonOnce(
-                        `out-skip:${outgoingBatch.batchId}:${outgoingBatch.activeItemTransferId || 'all'}`,
-                        () => {
-                          if (showMultiCancel) {
-                            void window.vela.skipOutgoingBatchItem(
-                              outgoingBatch.batchId,
-                              outgoingBatch.activeItemTransferId
-                            );
-                          } else {
-                            void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
-                          }
-                        }
-                      );
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      runButtonOnce(
-                        `out-skip:${outgoingBatch.batchId}:${outgoingBatch.activeItemTransferId || 'all'}`,
-                        () => {
-                          if (showMultiCancel) {
-                            void window.vela.skipOutgoingBatchItem(
-                              outgoingBatch.batchId,
-                              outgoingBatch.activeItemTransferId
-                            );
-                          } else {
-                            void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
-                          }
-                        }
-                      );
-                    }}
-                  >
-                    <X size={12} />
-                  </button>
-
-                  {showMultiCancel && (
-                    <button
-                      type="button"
-                      className="island-stop-btn"
-                      title="Stop entire batch"
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        if (e.button !== 0) return;
-                        runButtonOnce(`out-stop:${outgoingBatch.batchId}`, () => {
-                          void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
-                        });
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        runButtonOnce(`out-stop:${outgoingBatch.batchId}`, () => {
-                          void window.vela.cancelOutgoingBatch(outgoingBatch.batchId);
-                        });
-                      }}
-                    >
-                      <span>Stop</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* 2px Recessed Starlight Filament */}
-              <div className="island-filament-track" aria-hidden="true">
-                <div
-                  className="island-filament-fill"
-                  style={{
-                    width: `${
-                      outgoingBatch.status === 'complete' ? 100 : Math.max(4, outgoingBatch.pct)
-                    }%`,
-                  }}
-                />
-              </div>
-            </div>
-          );
-        })()}
-
-      {/* COMPACT OUTGOING PROGRESS PILL (SINGLE SMALL FILE / CLIPBOARD) */}
-      {outgoing &&
-        !isOutgoingMinimized &&
-        !outgoingBatch &&
-        state.overlayMode === 'idle' &&
-        !incoming &&
-        !incomingBatch &&
-        !incomingPair &&
-        outgoing.status !== 'cancelled' &&
-        dismissedOutId !== outgoing.transferId &&
-        (() => {
-          const isSingleOutBelowPortal =
-            outgoing.status === 'complete' || outSwallowPhase !== 'idle';
-          const isSingleOutGenieHidden =
-            outSwallowPhase === 'beat2-swallow' || outSwallowPhase === 'beat3-collapse';
-          return (
-            <div
-              ref={outgoingRef}
-              className={`hmos-outgoing-pill celestial-island ${
-                isSingleOutBelowPortal ? 'is-below-portal' : ''
-              } ${isSingleOutGenieHidden ? 'is-genie-proxy' : ''}`}
-              style={
-                !isSingleOutGenieHidden && outDrag.active
-                  ? {
-                      transform: `translate(${outDrag.x}px, ${outDrag.y}px)`,
-                      opacity: Math.max(0.35, 1 - Math.abs(outDrag.x) / 180),
-                      transition: 'none',
-                    }
-                  : undefined
-              }
-              onPointerDown={(e) => {
-                if ((e.target as HTMLElement).closest('button')) return;
-                outPointerStart.current = { x: e.clientX, y: e.clientY };
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
-              onPointerMove={(e) => {
-                if (!outPointerStart.current) return;
-                const dx = e.clientX - outPointerStart.current.x;
-                const dy = e.clientY - outPointerStart.current.y;
-                if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
-                  setOutDrag({ x: dx, y: Math.min(18, dy), active: true });
-                }
-              }}
-              onPointerUp={() => {
-                if (!outPointerStart.current) return;
-                outPointerStart.current = null;
-                if (outgoing.status === 'sending') {
-                  if (
-                    outDrag.active &&
-                    outDrag.y < -MINIMIZE_SWIPE_UP_PX &&
-                    Math.abs(outDrag.y) >= Math.abs(outDrag.x)
-                  ) {
-                    setOutDrag({ x: 0, y: 0, active: false });
-                    setOutgoingMinimized(true);
-                  } else if (outDrag.active && Math.abs(outDrag.x) > 84) {
-                    triggerOutgoingSmoothDismiss(outgoing.transferId);
-                  } else {
-                    setOutDrag({ x: 0, y: 0, active: false });
-                  }
-                } else if (outDrag.active && (outDrag.y < -36 || Math.abs(outDrag.x) > 84)) {
-                  triggerOutgoingSmoothDismiss(outgoing.transferId);
-                } else {
-                  setOutDrag({ x: 0, y: 0, active: false });
-                }
-              }}
-            >
-              {outgoing.status === 'complete' ? (
-                <span className="island-sent-check" aria-hidden="true">
-                  <Check size={12} strokeWidth={2.6} />
-                </span>
-              ) : (
-                <span className="island-pulse-orb is-settled" />
-              )}
-              <span className="hmos-outgoing-text">
-                {outgoing.status === 'complete'
-                  ? `Sent ${outgoing.filename}`
-                  : outgoing.status === 'error'
-                    ? outgoing.error || 'Transfer failed'
-                    : `Sending ${outgoing.filename} · ${outgoing.pct}%`}
-              </span>
-              <button
-                type="button"
-                className="island-circle-btn is-sm"
-                title="Dismiss"
-                onMouseDown={(e) => e.stopPropagation()}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  if (e.button !== 0) return;
-                  runButtonOnce(`out-dismiss:${outgoing.transferId}`, () => {
-                    triggerOutgoingSmoothDismiss(outgoing.transferId);
-                  });
-                }}
-                onClick={() =>
-                  runButtonOnce(`out-dismiss:${outgoing.transferId}`, () => {
-                    triggerOutgoingSmoothDismiss(outgoing.transferId);
-                  })
-                }
-              >
-                <X size={11} />
-              </button>
-            </div>
-          );
-        })()}
+      <OutgoingIsland
+        outgoingBatch={outgoingBatch}
+        outgoing={outgoing}
+        overlayMode={state.overlayMode}
+        isOutgoingMinimized={isOutgoingMinimized}
+        hasIncomingOverlay={Boolean(incoming || incomingBatch || incomingPair)}
+        outSwallowPhase={outSwallowPhase}
+        dismissedOutBatchId={dismissedOutBatchId}
+        dismissedOutId={dismissedOutId}
+        outgoingBatchRef={outgoingBatchRef}
+        outgoingRef={outgoingRef}
+        outBatchPointerStart={outBatchPointerStart}
+        outPointerStart={outPointerStart}
+        outBatchDrag={outBatchDrag}
+        outDrag={outDrag}
+        setOutBatchDrag={setOutBatchDrag}
+        setOutDrag={setOutDrag}
+        setOutgoingMinimized={setOutgoingMinimized}
+        triggerOutgoingBatchSwallowDismiss={triggerOutgoingBatchSwallowDismiss}
+        triggerOutgoingSmoothDismiss={triggerOutgoingSmoothDismiss}
+        runButtonOnce={runButtonOnce}
+      />
 
       {/* WHISPER-QUIET PASSIVE CLIPBOARD / PAIRING SYNC PILL */}
       {state.passiveNotice &&
@@ -3784,11 +1757,11 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         !incomingBatch &&
         !outgoingBatch &&
         !incomingPair && (
-        <div key={state.passiveNotice.id} className="hmos-passive-pill celestial-island">
-          <Clipboard size={12} />
-          <span>{state.passiveNotice.text}</span>
-        </div>
-      )}
+          <div key={state.passiveNotice.id} className="hmos-passive-pill celestial-island">
+            <Clipboard size={12} />
+            <span>{state.passiveNotice.text}</span>
+          </div>
+        )}
     </div>
   );
 }
