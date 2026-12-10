@@ -98,3 +98,16 @@
 - [ ] **Download All (`.zip`) & Cancel Progress**: unduh banyak file sekaligus dalam satu klik di halaman `/drop` beserta tombol batalkan real-time.
 - [ ] **Branded Rounded QR**: render QR offline dengan modul membulat (Error Correction `Q`/`H`) dan ikon Obsidian Pearl V-Wing mini di tengah.
 - [ ] **Zero-Router Wi-Fi Auto-Join QR**: integrasi QR `WIFI:T:WPA;...` saat memakai hotspot lokal (terhubung dengan Milestone 5).
+
+---
+
+## Milestone 10: Vela v3.0 Continuity Suite (Planned, Target Major Release v3.0.0)
+> Seluruh 6 fitur Continuity lintas Windows, Linux, dan Android di bawah ini dirancang tetap memegang DNA inti Vela: **0 MB overhead saat idle**, **100% lokal (zero cloud)**, dan **aman dari peringatan Play Protect**. Setelah seluruh milestone v2.x (5 sampai 9) dan 6 fitur ini tuntas serta terverifikasi, versi langsung lompat ke **`v3.0.0`**.
+
+- [ ] **1. Notification & OTP Mirroring + Quick Reply** (`0 MB` idle, `< 15 KB` overhead): mirror notifikasi HP (WA, Telegram, SMS/OTP) lewat `NotificationListenerService` + `RemoteInput` via socket TLS Vela -> tampil di kartu floating PC dengan 1-klik **Copy OTP** atau balas pesan langsung dari PC.
+- [ ] **2. Instant Camera & Document Scan-to-PC (Continuity Camera)** (`0 MB` idle, `< 30 KB`): trigger kamera bawaan HP (`ACTION_IMAGE_CAPTURE`, tanpa bloat library berat) dari PC Tray -> hasil foto/scan langsung masuk clipboard & `Save Folder` PC (+ opsi mode webcam lokal HD via LAN).
+- [ ] **3. Continuity Sketch & Signature-to-PC** (`0 MB` idle, `< 10 KB`): kanvas tanda tangan / sketsa ringan di Android (`Compose Canvas`) -> export PNG transparan langsung ke clipboard PC.
+- [ ] **4. On-Demand Phone Mirroring & Full Control** (`0 MB` idle, 60fps `~25-45 ms`, tanpa bundle FFmpeg): stream layar Android hardware `MediaCodec` (H.264/H.265) -> decode GPU PC (WebCodecs / DXVA2 / VAAPI) + kontrol penuh mouse/keyboard + opsi matikan layar HP, berjalan bersih & bebas flag Play Protect lewat **Milestone 6 (Permanent Wireless ADB opt-in)**.
+- [ ] **5. Real-Time Browser Tab Handoff** (`0 MB` idle, `< 20 KB`): ekstensi browser opsional ringan (Chrome/Edge/Firefox) + Android companion untuk menampilkan tab aktif sebagai 1 baris *"Continue on..."* di tray PC tanpa perlu klik Share manual.
+- [ ] **6. Universal Control (Shared Mouse & Keyboard PC -> HP/Tablet)** (`0 MB` idle): geser kursor melewati tepi layar PC untuk langsung mengontrol & mengetik di HP/tablet di sebelahnya via Wireless ADB / BLE HID (opt-in).
+- *(Sidecar Extend Display di Windows sengaja dikecualikan dari target v3.0 karena membutuhkan Windows Virtual Display Driver bertanda tangan EV/WHQL.)*
