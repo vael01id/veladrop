@@ -9,7 +9,6 @@ import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.data.VelaRepository
 import com.veladrop.app.data.OutgoingBeamState
 import com.veladrop.app.data.TransferHistoryItem
-import com.veladrop.app.protocol.AuthCertResponse
 import com.veladrop.app.protocol.BatchAnnounceItem
 import com.veladrop.app.protocol.BatchAnnouncePayload
 import com.veladrop.app.protocol.BatchCancelPayload
@@ -27,7 +26,6 @@ import com.veladrop.app.protocol.WsBeamClipboardMessage
 import com.veladrop.app.protocol.WsBeamCompleteMessage
 import com.veladrop.app.protocol.WsBeamPrepareMessage
 import com.veladrop.app.protocol.WsBeamProgressMessage
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -54,10 +52,8 @@ import java.io.RandomAccessFile
 import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLPeerUnverifiedException
 
 class BeamTransferEngine(
@@ -68,168 +64,6 @@ class BeamTransferEngine(
 ) {
     private val json = ProtocolConstants.json
     private val sharedPool = ConnectionPool(5, 30, TimeUnit.SECONDS)
-    private val pinnedClients = ConcurrentHashMap<String, OkHttpClient>()
-
-    private data class ResolvedEndpoint(
-        val via: String,
-        val host: String,
-        val url: String,
-        val client: OkHttpClient,
-        val isTls: Boolean,
-        val pinnedFingerprint: String,
-    )
-
-    private fun pinnedClientFor(
-        fingerprint: String,
-        isTailscale: Boolean,
-        isJson: Boolean,
-    ): OkHttpClient {
-        val norm = VelaTlsManager.normalizeFingerprint(fingerprint)
-        val key = "$norm|$isTailscale|$isJson"
-        return pinnedClients.computeIfAbsent(key) {
-            val base = when {
-                isJson && isTailscale -> tailscaleJsonClient
-                isJson -> lanJsonClient
-                isTailscale -> fallbackClient
-                else -> lanClient
-            }
-            val (sslCtx, tm) = VelaTlsManager.createPinnedSslContext(norm)
-            base.newBuilder()
-                .sslSocketFactory(sslCtx.socketFactory, tm)
-                .hostnameVerifier(VelaTlsManager.createPinnedHostnameVerifier(norm))
-                .build()
-        }
-    }
-
-    /**
-     * Resolves a paired peer's pinned TLS fingerprint & httpsPort.
-     * - If already pinned, returns immutable pin immediately (NEVER downgrades).
-     * - If legacy unpinned (empty certFingerprint), upgrades smoothly via authenticated GET /auth/cert
-     *   followed by a pinned HTTPS handshake verification, then locks & persists the pin.
-     */
-    private fun resolvePeerTlsPin(target: DeviceRecord): Pair<String, Int> {
-        val paired = repo.getPairedPeer(target.deviceId)
-        val existingFp = VelaTlsManager.normalizeFingerprint(paired?.certFingerprint)
-        if (VelaTlsManager.isValidFingerprint(existingFp)) {
-            val port = paired?.httpsPort?.takeIf { it in 1..65535 }
-                ?: target.httpsPort.takeIf { it in 1..65535 }
-                ?: (target.httpPort + ProtocolConstants.HTTPS_PORT_OFFSET)
-            return existingFp to port
-        }
-        if (paired == null || target.httpPort <= 0) return "" to 0
-
-        val hosts = orderPeerHosts(
-            lanIp = target.lanIp.ifBlank { paired.lanIp },
-            tailscaleIp = target.tailscaleIp.ifBlank { paired.tailscaleIp },
-            preferTailscale = target.route == ProtocolConstants.VIA_DIRECT_TAILSCALE || target.lanIp.isBlank(),
-        )
-        for (host in hosts) {
-            val isTs = NetworkUtils.isTailscaleIp(host)
-            val httpClient = if (isTs) tailscaleJsonClient else lanJsonClient
-            val upgraded = runCatching {
-                val req = Request.Builder()
-                    .url("http://$host:${target.httpPort}${ProtocolConstants.PATH_AUTH_CERT}")
-                    .header("Authorization", "Bearer ${paired.sharedSecret}")
-                    .header(ProtocolConstants.HEADER_TOKEN, paired.sharedSecret)
-                    .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
-                    .get()
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty()
-                    val parsed = json.decodeFromString<AuthCertResponse>(body)
-                    if (!parsed.ok || parsed.deviceId != paired.deviceId) return@use null
-                    val fp = VelaTlsManager.normalizeFingerprint(parsed.certFingerprint)
-                    if (!VelaTlsManager.isValidFingerprint(fp)) return@use null
-                    val httpsPort = parsed.httpsPort.takeIf { it in 1..65535 }
-                        ?: (target.httpPort + ProtocolConstants.HTTPS_PORT_OFFSET)
-                    fp to httpsPort
-                }
-            }.getOrNull() ?: continue
-
-            val (candidateFp, candidateHttpsPort) = upgraded
-            // Verify over actual HTTPS connection with strict pin before locking!
-            val verifiedOverHttps = runCatching {
-                val tlsClient = pinnedClientFor(candidateFp, isTs, isJson = true)
-                val req = Request.Builder()
-                    .url("https://$host:$candidateHttpsPort${ProtocolConstants.PATH_AUTH_CERT}")
-                    .header("Authorization", "Bearer ${paired.sharedSecret}")
-                    .header(ProtocolConstants.HEADER_TOKEN, paired.sharedSecret)
-                    .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
-                    .get()
-                    .build()
-                tlsClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
-                    val parsed = json.decodeFromString<AuthCertResponse>(resp.body?.string().orEmpty())
-                    parsed.ok && parsed.deviceId == paired.deviceId &&
-                        VelaTlsManager.normalizeFingerprint(parsed.certFingerprint) == candidateFp
-                }
-            }.getOrDefault(false)
-
-            if (verifiedOverHttps) {
-                repo.lockPeerTlsPin(paired.deviceId, candidateHttpsPort, candidateFp)
-                Log.i(TAG, "Locked TLS pin for ${paired.name} (https=:$candidateHttpsPort fp=${candidateFp.take(12)}…)")
-                return candidateFp to candidateHttpsPort
-            }
-        }
-        return "" to 0
-    }
-
-    private fun buildAuthenticatedEndpoints(
-        target: DeviceRecord,
-        path: String,
-        isJson: Boolean,
-    ): List<ResolvedEndpoint> {
-        if (target.isAlwaysOn || target.httpPort <= 0) return emptyList()
-        if (!target.paired && !target.online) return emptyList()
-        val (pinnedFp, httpsPort) = resolvePeerTlsPin(target)
-        val useTls = VelaTlsManager.isValidFingerprint(pinnedFp) && httpsPort in 1..65535
-        val preferTailscale = target.route == ProtocolConstants.VIA_DIRECT_TAILSCALE || target.lanIp.isBlank()
-        val hosts = orderPeerHosts(target.lanIp, target.tailscaleIp, preferTailscale)
-        return hosts.map { host ->
-            val isTs = NetworkUtils.isTailscaleIp(host)
-            val via = if (isTs) ProtocolConstants.VIA_DIRECT_TAILSCALE else ProtocolConstants.VIA_DIRECT_LAN
-            if (useTls) {
-                ResolvedEndpoint(
-                    via = via,
-                    host = host,
-                    url = "https://$host:$httpsPort$path",
-                    client = pinnedClientFor(pinnedFp, isTs, isJson),
-                    isTls = true,
-                    pinnedFingerprint = pinnedFp,
-                )
-            } else {
-                val client = when {
-                    isJson && isTs -> tailscaleJsonClient
-                    isJson -> lanJsonClient
-                    isTs -> fallbackClient
-                    else -> lanClient
-                }
-                ResolvedEndpoint(
-                    via = via,
-                    host = host,
-                    url = "http://$host:${target.httpPort}$path",
-                    client = client,
-                    isTls = false,
-                    pinnedFingerprint = "",
-                )
-            }
-        }
-    }
-
-    private fun addAuthHeaders(builder: Request.Builder, token: String): Request.Builder {
-        builder.header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
-        if (token.isNotBlank()) {
-            builder.header(ProtocolConstants.HEADER_TOKEN, token)
-            builder.header("Authorization", "Bearer $token")
-        }
-        return builder
-    }
-
-    private fun wrapPinError(err: Throwable): Throwable =
-        if (VelaTlsManager.isPinMismatchError(err)) {
-            SSLPeerUnverifiedException("TLS_PIN_MISMATCH")
-        } else err
 
     @Volatile
     private var activeCall: Call? = null
@@ -279,6 +113,19 @@ class BeamTransferEngine(
         .callTimeout(2800, TimeUnit.MILLISECONDS)
         .build()
 
+    private val endpointResolver by lazy {
+        BeamEndpointResolver(
+            config = config,
+            repo = repo,
+            json = json,
+            lanClient = lanClient,
+            fallbackClient = fallbackClient,
+            lanJsonClient = lanJsonClient,
+            tailscaleJsonClient = tailscaleJsonClient,
+            probeClient = probeClient,
+        )
+    }
+
     fun trimIdleMemory() {
         runCatching { sharedPool.evictAll() }
     }
@@ -288,135 +135,24 @@ class BeamTransferEngine(
         port: Int,
         timeoutMs: Long = 2500L,
         expectedDeviceId: String? = null,
-    ): Result<Pair<HealthResponse, Long>> = withContext(Dispatchers.IO) {
-        if (host.isBlank() || port !in 1..65535) {
-            return@withContext Result.failure(IllegalArgumentException("Invalid host or port"))
-        }
-        val client = when (timeoutMs) {
-            2500L -> probeClient
-            5000L -> tailscaleJsonClient
-            else -> probeClient.newBuilder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .callTimeout(timeoutMs + 300L, TimeUnit.MILLISECONDS)
-                .build()
-        }
-        runCatching {
-            val startNs = System.nanoTime()
-            val req = Request.Builder()
-                .url("http://$host:$port${ProtocolConstants.PATH_HEALTH}")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val rttMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                val body = resp.body?.string().orEmpty()
-                val parsed = json.decodeFromString<HealthResponse>(body)
-                if (!parsed.ok || parsed.deviceId.isBlank()) {
-                    throw IllegalStateException("Not a Vela peer")
-                }
-                if (!expectedDeviceId.isNullOrBlank() && parsed.deviceId != expectedDeviceId) {
-                    throw IllegalStateException("Peer deviceId mismatch: expected=$expectedDeviceId actual=${parsed.deviceId}")
-                }
-                parsed to rttMs
-            }
-        }
-    }
+    ): Result<Pair<HealthResponse, Long>> =
+        endpointResolver.probePeerHealth(host, port, timeoutMs, expectedDeviceId)
 
-    /**
-     * Probes candidate ports in parallel and immediately returns the first valid Vela response,
-     * cancelling sibling port probes. Performs 1 automatic quick retry on timeout for cold DERP wake.
-     */
     suspend fun probePortsParallel(
         host: String,
         ports: List<Int>,
         timeoutMs: Long = 5_000L,
         retryOnTimeout: Boolean = true,
-    ): Triple<HealthResponse, Long, Int>? {
-        if (host.isBlank() || ports.isEmpty()) return null
-        suspend fun runRound(): Pair<Triple<HealthResponse, Long, Int>?, Boolean> = coroutineScope {
-            val winner = CompletableDeferred<Triple<HealthResponse, Long, Int>?>()
-            val remaining = AtomicInteger(ports.size)
-            val sawTimeout = AtomicBoolean(false)
-            val jobs = ports.map { port ->
-                launch(Dispatchers.IO) {
-                    val res = probePeerHealth(host, port, timeoutMs = timeoutMs)
-                    val pair = res.getOrNull()
-                    if (pair != null) {
-                        winner.complete(Triple(pair.first, pair.second, port))
-                    } else {
-                        if (isTimeoutFailure(res.exceptionOrNull())) sawTimeout.set(true)
-                        if (remaining.decrementAndGet() == 0) {
-                            winner.complete(null)
-                        }
-                    }
-                }
-            }
-            val matched = winner.await()
-            jobs.forEach { it.cancel() }
-            matched to sawTimeout.get()
-        }
+    ): Triple<HealthResponse, Long, Int>? =
+        endpointResolver.probePortsParallel(host, ports, timeoutMs, retryOnTimeout)
 
-        val (firstMatch, firstTimedOut) = runRound()
-        if (firstMatch != null) return firstMatch
-        if (retryOnTimeout && firstTimedOut) {
-            delay(250L)
-            return runRound().first
-        }
-        return null
-    }
-
-    /**
-     * Zero-side-effect check whether a remote peer still recognizes our sharedSecret:
-     * sends an empty POST /beam/clipboard -> 401 means unpaired/mismatched, 400/2xx means mutually paired.
-     */
     suspend fun verifyPeerPairing(
         host: String,
         port: Int,
         sharedSecret: String,
         timeoutMs: Long = 5_000L,
-    ): Boolean? = withContext(Dispatchers.IO) {
-        if (host.isBlank() || port !in 1..65535 || sharedSecret.isBlank()) return@withContext false
-        val client = if (timeoutMs >= 4_500L) {
-            tailscaleJsonClient
-        } else {
-            probeClient.newBuilder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .callTimeout(timeoutMs + 300L, TimeUnit.MILLISECONDS)
-                .build()
-        }
-        runCatching {
-            val body = json.encodeToString(
-                PeerClipboardRequest(
-                    transferId = "pair-verify",
-                    fromId = config.deviceId,
-                    fromName = config.deviceName,
-                    text = "",
-                    passive = true,
-                )
-            )
-            val req = Request.Builder()
-                .url("http://$host:$port${ProtocolConstants.PATH_PEER_CLIPBOARD}")
-                .header(ProtocolConstants.HEADER_SENDER_ID, config.deviceId)
-                .header(ProtocolConstants.HEADER_TOKEN, sharedSecret)
-                .header("Authorization", "Bearer $sharedSecret")
-                .post(body.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                when {
-                    resp.code == 401 -> false
-                    resp.code == 400 || resp.code == 426 || resp.isSuccessful -> true
-                    else -> null
-                }
-            }
-        }.getOrNull()
-    }
-
-    private fun authTokenFor(targetId: String, via: String): String {
-        if (via == ProtocolConstants.VIA_HOMESERVER_VAULT) return config.token
-        return repo.resolvePeerSecret(targetId) ?: config.token
-    }
+    ): Boolean? =
+        endpointResolver.verifyPeerPairing(host, port, sharedSecret, timeoutMs)
 
     private data class BatchSourceEntry(
         val index: Int,
@@ -628,7 +364,7 @@ class BeamTransferEngine(
         val tsIp = dev?.tailscaleIp?.takeIf { it.isNotBlank() } ?: paired?.tailscaleIp.orEmpty()
         val port = dev?.httpPort?.takeIf { it > 0 } ?: paired?.httpPort ?: 0
         if ((lanIp.isBlank() && tsIp.isBlank()) || port <= 0) return
-        val token = authTokenFor(peerId, ProtocolConstants.VIA_DIRECT_LAN)
+        val token = endpointResolver.authTokenFor(peerId, ProtocolConstants.VIA_DIRECT_LAN)
         val payload = json.encodeToString(
             BatchCancelPayload(
                 batchId = batchId,
@@ -670,7 +406,7 @@ class BeamTransferEngine(
         reason: String = "user_cancelled",
     ) {
         if (target.isAlwaysOn || target.httpPort <= 0) return
-        val token = authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
+        val token = endpointResolver.authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
         val payload = json.encodeToString(
             BatchCancelPayload(
                 batchId = batchId,
@@ -759,7 +495,7 @@ class BeamTransferEngine(
             "http://$host:${target.httpPort}${ProtocolConstants.PATH_PEER_UPLOAD}"
         }
         val uploadClient = if (useTls) {
-            pinnedClientFor(fp, isTs, isJson = false)
+            endpointResolver.pinnedClientFor(fp, isTs, isJson = false)
         } else if (isTs) {
             fallbackClient
         } else {
@@ -820,7 +556,7 @@ class BeamTransferEngine(
                     ?: UploadResponse(ok = true, transferId = transferId, filename = name, sizeBytes = size, via = via)
             }
         }
-        val finalErr = res.exceptionOrNull()?.let { wrapPinError(it) }
+        val finalErr = res.exceptionOrNull()?.let { endpointResolver.wrapPinError(it) }
         val ok = res.isSuccess && res.getOrNull()?.ok == true
         repo.setOutgoing(
             OutgoingBeamState(
@@ -1013,7 +749,7 @@ class BeamTransferEngine(
                     items = announceItems,
                 )
             )
-            val token = authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
+            val token = endpointResolver.authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
             runCatching {
                 postJsonToAuthenticatedPeer(
                     target = target,
@@ -1271,7 +1007,7 @@ class BeamTransferEngine(
             }
         }
 
-        val directEndpoints = buildAuthenticatedEndpoints(target, ProtocolConstants.PATH_PEER_UPLOAD, isJson = false)
+        val directEndpoints = endpointResolver.buildAuthenticatedEndpoints(target, ProtocolConstants.PATH_PEER_UPLOAD, isJson = false)
         for (ep in directEndpoints) {
             if (cancelRequested.get() || itemSkipRequested.get()) break
             val attempt = streamUpload(
@@ -1333,19 +1069,19 @@ class BeamTransferEngine(
         onProgress: (Long, Long) -> Unit,
         extraHeaders: Map<String, String>,
     ): Pair<Result<UploadResponse>, String>? {
-        val statusEndpoints = buildAuthenticatedEndpoints(
+        val statusEndpoints = endpointResolver.buildAuthenticatedEndpoints(
             target = target,
             path = "${ProtocolConstants.PATH_UPLOAD_STATUS}?transferId=${NetworkUtils.encodeHeaderValue(transferId)}",
             isJson = true,
         )
-        val chunkEndpoints = buildAuthenticatedEndpoints(
+        val chunkEndpoints = endpointResolver.buildAuthenticatedEndpoints(
             target = target,
             path = ProtocolConstants.PATH_UPLOAD_CHUNK,
             isJson = false,
         )
         if (chunkEndpoints.isEmpty() || statusEndpoints.size != chunkEndpoints.size) return null
 
-        val token = authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
+        val token = endpointResolver.authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
         val encodedName = NetworkUtils.encodeHeaderValue(filename)
         val backoffsMs = longArrayOf(350L, 800L, 1500L, 2500L, 3500L, 5000L)
 
@@ -1363,7 +1099,7 @@ class BeamTransferEngine(
 
             if (needStatusSync) {
                 val statusResult = runCatching {
-                    val req = addAuthHeaders(Request.Builder().url(statusEp.url).get(), token)
+                    val req = endpointResolver.addAuthHeaders(Request.Builder().url(statusEp.url).get(), token)
                         .header(ProtocolConstants.HEADER_TRANSFER_ID, transferId)
                         .build()
                     val call = statusEp.client.newCall(req)
@@ -1400,7 +1136,7 @@ class BeamTransferEngine(
                     }
                     consecutiveNetErrors++
                     if (consecutiveNetErrors > backoffsMs.size || cancelRequested.get() || itemSkipRequested.get()) {
-                        return Result.failure<UploadResponse>(wrapPinError(err)) to lastVia
+                        return Result.failure<UploadResponse>(endpointResolver.wrapPinError(err)) to lastVia
                     }
                     Log.w(TAG, "Chunk status probe failed on ${statusEp.via} (${err.message}); rotating route & retrying")
                     runCatching { Thread.sleep(backoffsMs[(consecutiveNetErrors - 1).coerceAtMost(backoffsMs.lastIndex)]) }
@@ -1467,7 +1203,7 @@ class BeamTransferEngine(
                         sink.flush()
                     }
                 }
-                val reqBuilder = addAuthHeaders(Request.Builder().url(chunkEp.url), token)
+                val reqBuilder = endpointResolver.addAuthHeaders(Request.Builder().url(chunkEp.url), token)
                     .header(ProtocolConstants.HEADER_TRANSFER_ID, transferId)
                     .header(ProtocolConstants.HEADER_FILE_NAME, encodedName)
                     .header(ProtocolConstants.HEADER_FILENAME, encodedName)
@@ -1503,7 +1239,7 @@ class BeamTransferEngine(
                 }
                 consecutiveNetErrors++
                 if (consecutiveNetErrors > backoffsMs.size) {
-                    return Result.failure<UploadResponse>(wrapPinError(netErr)) to lastVia
+                    return Result.failure<UploadResponse>(endpointResolver.wrapPinError(netErr)) to lastVia
                 }
                 Log.w(TAG, "Chunk post failed at offset=$offset on ${chunkEp.via} (${netErr.message}); failing over & syncing status")
                 runCatching { Thread.sleep(backoffsMs[(consecutiveNetErrors - 1).coerceAtMost(backoffsMs.lastIndex)]) }
@@ -1600,11 +1336,11 @@ class BeamTransferEngine(
         )
         val syncedNames = mutableListOf<String>()
         for (peer in pairedTargets) {
-            val token = authTokenFor(peer.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
-            val endpoints = buildAuthenticatedEndpoints(peer, ProtocolConstants.PATH_PEER_CLIPBOARD, isJson = true)
+            val token = endpointResolver.authTokenFor(peer.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
+            val endpoints = endpointResolver.buildAuthenticatedEndpoints(peer, ProtocolConstants.PATH_PEER_CLIPBOARD, isJson = true)
             for (ep in endpoints) {
                 val res = runCatching {
-                    val req = addAuthHeaders(Request.Builder().url(ep.url), token)
+                    val req = endpointResolver.addAuthHeaders(Request.Builder().url(ep.url), token)
                         .post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                         .build()
                     ep.client.newCall(req).execute().use { resp ->
@@ -1634,11 +1370,11 @@ class BeamTransferEngine(
             it.paired && !it.isAlwaysOn && it.httpPort > 0 && (it.lanIp.isNotBlank() || it.tailscaleIp.isNotBlank())
         }
         for (peer in pairedTargets) {
-            val token = authTokenFor(peer.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
-            val endpoints = buildAuthenticatedEndpoints(peer, ProtocolConstants.PATH_PEER_CLIPBOARD_IMAGE, isJson = false)
+            val token = endpointResolver.authTokenFor(peer.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
+            val endpoints = endpointResolver.buildAuthenticatedEndpoints(peer, ProtocolConstants.PATH_PEER_CLIPBOARD_IMAGE, isJson = false)
             for (ep in endpoints) {
                 val res = runCatching {
-                    val req = addAuthHeaders(Request.Builder().url(ep.url), token)
+                    val req = endpointResolver.addAuthHeaders(Request.Builder().url(ep.url), token)
                         .header(ProtocolConstants.HEADER_MIME, mime)
                         .header(ProtocolConstants.HEADER_MIME_TYPE, mime)
                         .header(ProtocolConstants.HEADER_CLIP_HASH, hash)
@@ -1666,11 +1402,11 @@ class BeamTransferEngine(
         bodyJson: String,
         token: String,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val endpoints = buildAuthenticatedEndpoints(target, path, isJson = true)
+        val endpoints = endpointResolver.buildAuthenticatedEndpoints(target, path, isJson = true)
         var lastErr: Throwable = IllegalStateException("Peer unreachable")
         for (ep in endpoints) {
             val res = runCatching {
-                val req = addAuthHeaders(Request.Builder().url(ep.url), token)
+                val req = endpointResolver.addAuthHeaders(Request.Builder().url(ep.url), token)
                     .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                     .build()
                 ep.client.newCall(req).execute().use { resp ->
@@ -1737,7 +1473,7 @@ class BeamTransferEngine(
         var ok = false
         var err: String? = null
 
-        val directCandidates = buildAuthenticatedEndpoints(target, ProtocolConstants.PATH_PEER_CLIPBOARD, isJson = true)
+        val directCandidates = endpointResolver.buildAuthenticatedEndpoints(target, ProtocolConstants.PATH_PEER_CLIPBOARD, isJson = true)
         var pinMismatch = false
         if (directCandidates.isNotEmpty() || (!target.isAlwaysOn && target.online)) {
             val payload = json.encodeToString(
@@ -1750,10 +1486,10 @@ class BeamTransferEngine(
                     hash = hash,
                 )
             )
-            val token = authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
+            val token = endpointResolver.authTokenFor(target.deviceId, ProtocolConstants.VIA_DIRECT_LAN)
             for (ep in directCandidates) {
                 val res = runCatching {
-                    val req = addAuthHeaders(Request.Builder().url(ep.url), token)
+                    val req = endpointResolver.addAuthHeaders(Request.Builder().url(ep.url), token)
                         .post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                         .build()
                     ep.client.newCall(req).execute().use { resp ->
@@ -2169,9 +1905,9 @@ class BeamTransferEngine(
             onProgress = onProgress,
             isCancelled = { cancelRequested.get() || itemSkipRequested.get() },
         )
-        val token = authTokenFor(targetId, via)
+        val token = endpointResolver.authTokenFor(targetId, via)
         val encodedName = NetworkUtils.encodeHeaderValue(filename)
-        val reqBuilder = addAuthHeaders(Request.Builder().url(url), token)
+        val reqBuilder = endpointResolver.addAuthHeaders(Request.Builder().url(url), token)
             .header(ProtocolConstants.HEADER_TRANSFER_ID, transferId)
             .header(ProtocolConstants.HEADER_FILENAME, encodedName)
             .header(ProtocolConstants.HEADER_FILE_NAME, encodedName)

@@ -50,7 +50,6 @@ import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -93,6 +92,25 @@ class LocalHttpReceiver(
     )
 
     private val json = ProtocolConstants.json
+    private val webDropHandler by lazy {
+        WebDropRouteHandler(
+            context = context,
+            config = config,
+            webDropManager = webDropManager,
+            json = json,
+            extractProvidedToken = ::extractProvidedToken,
+            onWebDropUpload = { socket, headers, input, output ->
+                handleUpload(
+                    socket = socket,
+                    headers = headers,
+                    authenticatedSenderId = "web-drop",
+                    senderNameOverride = "Web Drop",
+                    input = input,
+                    output = output,
+                )
+            },
+        )
+    }
     @Volatile
     private var serverSocket: ServerSocket? = null
     @Volatile
@@ -218,11 +236,6 @@ class LocalHttpReceiver(
         repo.setLocalServerRunning(false)
     }
 
-    private fun safeEqual(a: String?, b: String?): Boolean {
-        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
-        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
-    }
-
     private fun extractProvidedToken(headers: Map<String, String>, query: String): String? {
         val auth = headers["authorization"]?.trim()
         if (!auth.isNullOrBlank() && auth.startsWith("Bearer ", ignoreCase = true)) {
@@ -275,15 +288,6 @@ class LocalHttpReceiver(
         if (auth.guestGrant != null) return true
         val peer = auth.peer ?: return false
         return peer.certFingerprint.isNotBlank() || peer.httpsPort > 0
-    }
-
-    private fun writeTlsRequired(out: OutputStream) {
-        writeJson(
-            out,
-            426,
-            "Upgrade Required",
-            """{"ok":false,"error":"tls_required","httpsPort":${config.httpsPort}}""",
-        )
     }
 
     private fun handleClient(socket: Socket, isTls: Boolean) {
@@ -378,20 +382,20 @@ class LocalHttpReceiver(
             val remoteIp = s.inetAddress?.hostAddress.orEmpty()
             when {
                 method == "POST" && path == ProtocolConstants.PATH_DROP_AUTH -> {
-                    handleWebDropAuth(remoteIp, headers, input, output)
+                    webDropHandler.handleWebDropAuth(remoteIp, headers, input, output)
                     return
                 }
                 method == "GET" && path == ProtocolConstants.PATH_DROP_FILES -> {
-                    handleWebDropFiles(headers, query, output)
+                    webDropHandler.handleWebDropFiles(headers, query, output)
                     return
                 }
                 method == "GET" && path.startsWith("${ProtocolConstants.PATH_DROP_DOWNLOAD}/") -> {
                     val fileId = path.removePrefix("${ProtocolConstants.PATH_DROP_DOWNLOAD}/").substringBefore('/')
-                    handleWebDropDownload(fileId, headers, query, output)
+                    webDropHandler.handleWebDropDownload(fileId, headers, query, output)
                     return
                 }
                 method == "POST" && path == ProtocolConstants.PATH_DROP_UPLOAD -> {
-                    handleWebDropUpload(s, headers, query, input, output)
+                    webDropHandler.handleWebDropUpload(s, headers, query, input, output)
                     return
                 }
                 method == "POST" && path == ProtocolConstants.PATH_GUEST_REQUEST -> {
@@ -440,7 +444,7 @@ class LocalHttpReceiver(
                         return
                     }
                     if (requiresTlsUpgrade(isTls, auth)) {
-                        writeTlsRequired(output)
+                        writeTlsRequired(output, config.httpsPort)
                         return
                     }
                     try {
@@ -474,9 +478,6 @@ class LocalHttpReceiver(
             Log.d(TAG, "Client socket closed (${if (isTls) "TLS" else "HTTP"}): ${e.message}")
         }
     }
-
-    private fun headerAny(headers: Map<String, String>, vararg names: String): String? =
-        names.firstNotNullOfOrNull { headers[it.lowercase(Locale.US)]?.takeIf { v -> v.isNotBlank() } }
 
     private fun handleBatchAnnounce(
         remoteIp: String,
@@ -560,18 +561,6 @@ class LocalHttpReceiver(
             abortIncomingBatch(parsed.batchId)
         }
         writeJson(output, 200, "OK", json.encodeToString(BatchAckResponse(ok = true, batchId = parsed.batchId.ifBlank { tid.orEmpty() })))
-    }
-
-    private fun readBodyText(headers: Map<String, String>, input: BufferedInputStream, limitBytes: Long = 1_048_576L): String {
-        val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
-        val isChunked = headers["transfer-encoding"]?.lowercase(Locale.US)?.contains("chunked") == true
-        val baos = ByteArrayOutputStream()
-        if (isChunked) {
-            copyChunked(input, baos) {}
-        } else if (contentLength > 0L) {
-            copyFixed(input, baos, contentLength.coerceAtMost(limitBytes)) {}
-        }
-        return baos.toString(Charsets.UTF_8.name())
     }
 
     private fun handlePairRequest(
@@ -673,7 +662,7 @@ class LocalHttpReceiver(
             return
         }
         if (requiresTlsUpgrade(isTls, auth)) {
-            writeTlsRequired(output)
+            writeTlsRequired(output, config.httpsPort)
             return
         }
         if (transferId.isNullOrBlank()) {
@@ -727,7 +716,7 @@ class LocalHttpReceiver(
             return
         }
         if (requiresTlsUpgrade(isTls, auth)) {
-            writeTlsRequired(output)
+            writeTlsRequired(output, config.httpsPort)
             return
         }
 
@@ -1134,134 +1123,6 @@ class LocalHttpReceiver(
         }
     }
 
-    private fun extractDropToken(headers: Map<String, String>, query: String): String? =
-        headerAny(headers, ProtocolConstants.HEADER_DROP_TOKEN)
-            ?: extractProvidedToken(headers, query)
-
-    private fun handleWebDropAuth(
-        remoteIp: String,
-        headers: Map<String, String>,
-        input: BufferedInputStream,
-        output: OutputStream,
-    ) {
-        val body = readBodyText(headers, input, 8_192L)
-        val parsed = runCatching { json.decodeFromString<WebDropAuthRequest>(body) }.getOrNull()
-        val pin = parsed?.pin?.trim().orEmpty()
-        when (val res = webDropManager.authenticatePin(remoteIp, pin)) {
-            is WebDropAuthResult.Inactive ->
-                writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
-            is WebDropAuthResult.RateLimited ->
-                writeJson(output, 429, "Too Many Requests", """{"ok":false,"error":"too_many_attempts"}""")
-            is WebDropAuthResult.InvalidPin ->
-                writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_pin"}""")
-            is WebDropAuthResult.Success -> {
-                val resp = WebDropAuthResponse(
-                    ok = true,
-                    sessionToken = res.sessionToken,
-                    deviceName = config.deviceName,
-                    sharedFiles = res.files,
-                )
-                writeJson(output, 200, "OK", json.encodeToString(resp))
-            }
-        }
-    }
-
-    private fun handleWebDropFiles(
-        headers: Map<String, String>,
-        query: String,
-        output: OutputStream,
-    ) {
-        if (!webDropManager.isActive()) {
-            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
-            return
-        }
-        val token = extractDropToken(headers, query)
-        if (!webDropManager.validateSessionToken(token)) {
-            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
-            return
-        }
-        val resp = WebDropFilesResponse(ok = true, files = webDropManager.listSharedFiles())
-        writeJson(output, 200, "OK", json.encodeToString(resp))
-    }
-
-    private fun handleWebDropDownload(
-        fileId: String,
-        headers: Map<String, String>,
-        query: String,
-        output: OutputStream,
-    ) {
-        if (!webDropManager.isActive()) {
-            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
-            return
-        }
-        val token = extractDropToken(headers, query)
-        if (!webDropManager.validateSessionToken(token)) {
-            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
-            return
-        }
-        val item = webDropManager.findSharedFile(fileId)
-        if (item == null) {
-            writeJson(output, 404, "Not Found", """{"ok":false,"error":"file_not_found"}""")
-            return
-        }
-        val stream = runCatching {
-            when {
-                item.file != null && item.file.exists() -> FileInputStream(item.file)
-                item.uri != null -> context.contentResolver.openInputStream(item.uri)
-                else -> null
-            }
-        }.getOrNull()
-        if (stream == null) {
-            writeJson(output, 404, "Not Found", """{"ok":false,"error":"file_unreadable"}""")
-            return
-        }
-        stream.use { fis ->
-            val safeDisp = item.name.replace("\"", "_")
-            val hdr = buildString {
-                append("HTTP/1.1 200 OK\r\n")
-                append("Content-Type: ").append(item.mime.ifBlank { "application/octet-stream" }).append("\r\n")
-                append("Content-Disposition: attachment; filename=\"").append(safeDisp).append("\"\r\n")
-                if (item.sizeBytes > 0L) append("Content-Length: ").append(item.sizeBytes).append("\r\n")
-                append("Access-Control-Allow-Origin: *\r\n")
-                append("Connection: close\r\n\r\n")
-            }
-            output.write(hdr.toByteArray(Charsets.US_ASCII))
-            val buf = ByteArray(65_536)
-            while (true) {
-                val n = fis.read(buf)
-                if (n <= 0) break
-                output.write(buf, 0, n)
-            }
-            output.flush()
-        }
-    }
-
-    private fun handleWebDropUpload(
-        socket: Socket,
-        headers: Map<String, String>,
-        query: String,
-        input: BufferedInputStream,
-        output: OutputStream,
-    ) {
-        if (!webDropManager.isActive()) {
-            writeJson(output, 403, "Forbidden", """{"ok":false,"error":"web_drop_inactive"}""")
-            return
-        }
-        val token = extractDropToken(headers, query)
-        if (!webDropManager.validateSessionToken(token)) {
-            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"invalid_drop_token"}""")
-            return
-        }
-        handleUpload(
-            socket = socket,
-            headers = headers,
-            authenticatedSenderId = "web-drop",
-            senderNameOverride = "Web Drop",
-            input = input,
-            output = output,
-        )
-    }
-
     private fun handleGuestRequest(
         headers: Map<String, String>,
         input: BufferedInputStream,
@@ -1660,7 +1521,7 @@ class LocalHttpReceiver(
             return
         }
         if (requiresTlsUpgrade(isTls, auth)) {
-            writeTlsRequired(output)
+            writeTlsRequired(output, config.httpsPort)
             return
         }
 
@@ -1703,7 +1564,7 @@ class LocalHttpReceiver(
             return
         }
         if (requiresTlsUpgrade(isTls, auth)) {
-            writeTlsRequired(output)
+            writeTlsRequired(output, config.httpsPort)
             return
         }
 
@@ -1773,70 +1634,6 @@ class LocalHttpReceiver(
 
         onClipboardImage(resolvedFromId, fromName, outFile, resolvedMime, hash)
         writeJson(output, 200, "OK", """{"ok":true,"hash":"$hash"}""")
-    }
-
-    private fun copyFixed(
-        input: InputStream,
-        out: OutputStream,
-        length: Long,
-        onProgress: (Long) -> Unit,
-    ): Long = copyFixedStrict(input, out, length, onProgress)
-
-    private fun copyChunked(
-        input: BufferedInputStream,
-        out: OutputStream,
-        onProgress: (Long) -> Unit,
-    ): Long = copyChunkedStrict(input, out, onProgress)
-
-    private fun readAsciiLine(input: BufferedInputStream): String? = readAsciiLineStrict(input)
-
-    private fun parseQueryParam(query: String, key: String): String? {
-        if (query.isBlank()) return null
-        val raw = query.split('&')
-            .mapNotNull { kv ->
-                val idx = kv.indexOf('=')
-                if (idx <= 0) null else kv.substring(0, idx) to kv.substring(idx + 1)
-            }
-            .firstOrNull { it.first == key }?.second ?: return null
-        return runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
-    }
-
-    private fun writeHtml(out: OutputStream, code: Int, reason: String, html: String) {
-        val bytes = html.toByteArray(Charsets.UTF_8)
-        val header = buildString {
-            append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
-            append("Content-Type: text/html; charset=utf-8\r\n")
-            append("Content-Length: ").append(bytes.size).append("\r\n")
-            append("Cache-Control: no-store\r\n")
-            append("Connection: close\r\n\r\n")
-        }
-        out.write(header.toByteArray(Charsets.US_ASCII))
-        out.write(bytes)
-        out.flush()
-    }
-
-    private fun writeJson(
-        out: OutputStream,
-        code: Int,
-        reason: String,
-        body: String,
-        extraHeaders: Map<String, String> = emptyMap(),
-        headOnly: Boolean = false,
-    ) {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        val header = buildString {
-            append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
-            append("Content-Type: application/json; charset=utf-8\r\n")
-            append("Content-Length: ").append(bytes.size).append("\r\n")
-            for ((k, v) in extraHeaders) {
-                append(k).append(": ").append(v).append("\r\n")
-            }
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Connection: close\r\n\r\n")
-        }
-        out.write(header.toByteArray(Charsets.US_ASCII))
-        if (!headOnly && bytes.isNotEmpty()) out.write(bytes)
-        out.flush()
     }
 
     companion object {
