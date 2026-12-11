@@ -1953,3 +1953,111 @@ async fn sound_core_setters_clamp_persist_and_reflect_in_snapshot() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn incoming_batch_retry_clears_error_and_final_error_completes_batch() {
+    use crate::core::VelaCore;
+    use crate::receiver::{IncomingUploadBatchMeta, ReceiverEvent};
+    let dir = temp_test_dir("batch-retry-terminal");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = VelaCore::initialize_from_config(cfg);
+
+    let batch_id = "batch-test-retry".to_string();
+    core.handle_receiver_event(ReceiverEvent::BatchAnnounce {
+        payload: BatchAnnouncePayload {
+            batch_id: batch_id.clone(),
+            from_id: "phone-1".to_string(),
+            from_name: "Phone".to_string(),
+            total_files: 2,
+            total_bytes: 2048,
+            items: vec![
+                BatchAnnounceItem {
+                    index: 0,
+                    transfer_id: "t-1".to_string(),
+                    filename: "a.jar".to_string(),
+                    mime: "application/java-archive".to_string(),
+                    kind: TransferKind::File,
+                    size_bytes: 1024,
+                    rel_path: None,
+                    thumb_base64: None,
+                },
+                BatchAnnounceItem {
+                    index: 1,
+                    transfer_id: "t-2".to_string(),
+                    filename: "b.jar".to_string(),
+                    mime: "application/java-archive".to_string(),
+                    kind: TransferKind::File,
+                    size_bytes: 1024,
+                    rel_path: None,
+                    thumb_base64: None,
+                },
+            ],
+        },
+        via: TransferVia::DirectLan,
+    })
+    .await;
+
+    // Item 0 fails first attempt, then retries and succeeds.
+    core.handle_receiver_event(ReceiverEvent::UploadError {
+        transfer_id: "t-1".to_string(),
+        error: "Upload timed out".to_string(),
+        batch_id: Some(batch_id.clone()),
+    })
+    .await;
+    let s1 = core.get_snapshot().active_incoming_batch.unwrap();
+    assert_eq!(s1.failed_count, 1);
+    assert_eq!(s1.status, "receiving");
+
+    let bm0 = IncomingUploadBatchMeta {
+        batch_id: batch_id.clone(),
+        index: 0,
+        total: 2,
+        total_bytes: 2048,
+    };
+    core.handle_receiver_event(ReceiverEvent::UploadStart {
+        transfer_id: "t-1".to_string(),
+        from_id: "phone-1".to_string(),
+        from_name: Some("Phone".to_string()),
+        filename: "a.jar".to_string(),
+        mime: "application/java-archive".to_string(),
+        kind: TransferKind::File,
+        size_bytes: 1024,
+        via: TransferVia::DirectLan,
+        batch: Some(bm0.clone()),
+    })
+    .await;
+    let s2 = core.get_snapshot().active_incoming_batch.unwrap();
+    assert_eq!(s2.failed_count, 0);
+    assert_eq!(s2.items[0].status, BatchItemStatus::Receiving);
+
+    core.handle_receiver_event(ReceiverEvent::UploadComplete {
+        transfer_id: "t-1".to_string(),
+        from_id: "phone-1".to_string(),
+        from_name: Some("Phone".to_string()),
+        filename: "a.jar".to_string(),
+        mime: "application/java-archive".to_string(),
+        kind: TransferKind::File,
+        size_bytes: 1024,
+        saved_path: dir.join("a.jar").to_string_lossy().into_owned(),
+        saved_folder: "Others".to_string(),
+        thumb_base64: None,
+        via: TransferVia::DirectLan,
+        batch: Some(bm0),
+    })
+    .await;
+
+    // Item 1 fails permanently -> batch reaches terminal "complete" (partial ok) instead of hanging.
+    core.handle_receiver_event(ReceiverEvent::UploadError {
+        transfer_id: "t-2".to_string(),
+        error: "Upload timed out".to_string(),
+        batch_id: Some(batch_id),
+    })
+    .await;
+    let s3 = core.get_snapshot().active_incoming_batch.unwrap();
+    assert_eq!(s3.completed_count, 1);
+    assert_eq!(s3.failed_count, 1);
+    assert_eq!(s3.status, "complete");
+    assert!(s3.completed_at.is_some());
+
+    let _ = fs::remove_dir_all(&dir);
+}

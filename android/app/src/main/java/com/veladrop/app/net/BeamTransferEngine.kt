@@ -82,13 +82,13 @@ class BeamTransferEngine(
         .connectionPool(sharedPool)
         .retryOnConnectionFailure(true)
         .connectTimeout(LAN_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .writeTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
     private val fallbackClient = lanClient.newBuilder()
         .connectTimeout(TAILSCALE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .writeTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
@@ -998,36 +998,49 @@ class BeamTransferEngine(
         }
 
         val directEndpoints = endpointResolver.buildAuthenticatedEndpoints(target, ProtocolConstants.PATH_PEER_UPLOAD, isJson = false)
-        for (ep in directEndpoints) {
-            if (cancelRequested.get() || itemSkipRequested.get()) break
-            val attempt = streamUpload(
-                client = ep.client,
-                url = ep.url,
-                transferId = transferId,
-                filename = filename,
-                mime = mime,
-                targetId = target.deviceId,
-                sizeBytes = sizeBytes,
-                via = ep.via,
-                openStream = openStream,
-                onProgress = onProgress,
-                extraHeaders = extraHeaders,
-            )
-            if (attempt.isSuccess) {
-                result = attempt
-                chosenVia = ep.via
-                recordActiveRouteFromSend(target, ep.via)
-                break
-            } else {
-                val err = attempt.exceptionOrNull()
-                if (VelaTlsManager.isPinMismatchError(err)) {
-                    Log.e(TAG, "TLS_PIN_MISMATCH for ${target.name} on ${ep.via} — aborting transfer")
-                    return Result.failure<UploadResponse>(SSLPeerUnverifiedException("TLS_PIN_MISMATCH")) to ep.via
+        endpointLoop@ for (ep in directEndpoints) {
+            for (tryIdx in 0..1) {
+                if (cancelRequested.get() || itemSkipRequested.get()) break@endpointLoop
+                val attempt = streamUpload(
+                    client = ep.client,
+                    url = ep.url,
+                    transferId = transferId,
+                    filename = filename,
+                    mime = mime,
+                    targetId = target.deviceId,
+                    sizeBytes = sizeBytes,
+                    via = ep.via,
+                    openStream = openStream,
+                    onProgress = onProgress,
+                    extraHeaders = extraHeaders,
+                )
+                if (attempt.isSuccess) {
+                    result = attempt
+                    chosenVia = ep.via
+                    recordActiveRouteFromSend(target, ep.via)
+                    break@endpointLoop
+                } else {
+                    val err = attempt.exceptionOrNull()
+                    if (VelaTlsManager.isPinMismatchError(err)) {
+                        Log.e(TAG, "TLS_PIN_MISMATCH for ${target.name} on ${ep.via} — aborting transfer")
+                        return Result.failure<UploadResponse>(SSLPeerUnverifiedException("TLS_PIN_MISMATCH")) to ep.via
+                    }
+                    val errMsg = err?.message.orEmpty()
+                    Log.w(TAG, "${ep.via} direct attempt ${tryIdx + 1} failed ($errMsg)")
+                    result = attempt
+                    if (errMsg.contains("HTTP 409")) break@endpointLoop
+                    val isHardHttpReject = errMsg.contains("HTTP 400") ||
+                        errMsg.contains("HTTP 401") ||
+                        errMsg.contains("HTTP 403") ||
+                        errMsg.contains("HTTP 413") ||
+                        errMsg.contains("HTTP 426")
+                    if (tryIdx == 0 && !isHardHttpReject && !cancelRequested.get() && !itemSkipRequested.get()) {
+                        runCatching { sharedPool.evictAll() }
+                        runCatching { Thread.sleep(350L) }
+                        continue
+                    }
+                    break
                 }
-                val errMsg = err?.message.orEmpty()
-                Log.w(TAG, "${ep.via} direct failed ($errMsg)")
-                result = attempt
-                if (errMsg.contains("HTTP 409")) break
             }
         }
 
@@ -1901,6 +1914,7 @@ class BeamTransferEngine(
         val token = endpointResolver.authTokenFor(targetId, via)
         val encodedName = NetworkUtils.encodeHeaderValue(filename)
         val reqBuilder = endpointResolver.addAuthHeaders(Request.Builder().url(url), token)
+            .header("Connection", "close")
             .header(ProtocolConstants.HEADER_TRANSFER_ID, transferId)
             .header(ProtocolConstants.HEADER_FILENAME, encodedName)
             .header(ProtocolConstants.HEADER_FILE_NAME, encodedName)

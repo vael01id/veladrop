@@ -230,6 +230,8 @@ pub struct VelaCore {
     arm_gen: Arc<AtomicU64>,
     drop_gen: Arc<AtomicU64>,
     dismiss_gen: Arc<AtomicU64>,
+    incoming_watchdog_gen: Arc<AtomicU64>,
+    incoming_last_activity_ms: Arc<AtomicU64>,
     idle_trim_gen: Arc<AtomicU64>,
     idle_teardown_armed: Arc<AtomicBool>,
     guest_gen: AtomicU64,
@@ -523,6 +525,8 @@ impl VelaCore {
             arm_gen: Arc::new(AtomicU64::new(0)),
             drop_gen: Arc::new(AtomicU64::new(0)),
             dismiss_gen: Arc::new(AtomicU64::new(0)),
+            incoming_watchdog_gen: Arc::new(AtomicU64::new(0)),
+            incoming_last_activity_ms: Arc::new(AtomicU64::new(0)),
             idle_trim_gen: Arc::new(AtomicU64::new(0)),
             idle_teardown_armed: Arc::new(AtomicBool::new(false)),
             guest_gen: AtomicU64::new(0),
@@ -2345,6 +2349,162 @@ impl VelaCore {
 
     // ==================== INCOMING DISMISS / CANCEL ====================
 
+    fn touch_incoming_activity(&self) {
+        self.incoming_last_activity_ms
+            .store(now_ms(), Ordering::Relaxed);
+    }
+
+    fn disarm_incoming_stall_watchdog(&self) {
+        self.incoming_watchdog_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn arm_incoming_stall_watchdog(&self, timeout_ms: u64) {
+        self.touch_incoming_activity();
+        let my_gen = self.incoming_watchdog_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let state = self.state.clone();
+        #[cfg(feature = "tauri-ui")]
+        let app_slot = self.app_handle.clone();
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        let app_slot = self.ui_bridge.clone();
+        let watchdog_gen = self.incoming_watchdog_gen.clone();
+        let last_activity = self.incoming_last_activity_ms.clone();
+        let dismiss_gen = self.dismiss_gen.clone();
+        let idle_gen = self.idle_trim_gen.clone();
+        let idle_armed = self.idle_teardown_armed.clone();
+        spawn_bg(async move {
+            loop {
+                let elapsed = now_ms().saturating_sub(last_activity.load(Ordering::Relaxed));
+                if elapsed < timeout_ms {
+                    let wait = (timeout_ms - elapsed).max(500);
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
+                    if watchdog_gen.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    continue;
+                }
+                break;
+            }
+            if watchdog_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let stalled_id: Option<String> = {
+                let mut g = state.write().unwrap();
+                if let Some(ref mut b) = g.active_incoming_batch {
+                    if b.status == "receiving" {
+                        for it in b.items.iter_mut() {
+                            if matches!(
+                                it.status,
+                                BatchItemStatus::Queued | BatchItemStatus::Receiving
+                            ) {
+                                it.status = BatchItemStatus::Error;
+                                it.error = Some("Transfer stalled".to_string());
+                                b.failed_count += 1;
+                            }
+                        }
+                        b.status = if b.completed_count > 0 {
+                            "complete"
+                        } else {
+                            "error"
+                        }
+                        .to_string();
+                        b.completed_at = Some(now_ms());
+                        Some(b.batch_id.clone())
+                    } else {
+                        None
+                    }
+                } else if let Some(ref mut inc) = g.active_incoming {
+                    if inc.status == "receiving" {
+                        inc.status = "error".to_string();
+                        inc.error = Some("Transfer stalled".to_string());
+                        inc.completed_at = Some(now_ms());
+                        Some(inc.transfer_id.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            let Some(tid) = stalled_id else {
+                return;
+            };
+            let d_gen = dismiss_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            {
+                let mut g = state.write().unwrap();
+                g.incoming_auto_dismiss_ms = 4500;
+                g.incoming_closing = false;
+            }
+            let snap = state.read().unwrap().build_snapshot();
+            emit_state_slot(&app_slot, &snap);
+
+            tokio::time::sleep(Duration::from_millis(4500)).await;
+            if dismiss_gen.load(Ordering::SeqCst) != d_gen {
+                return;
+            }
+            let should_close = {
+                let mut g = state.write().unwrap();
+                let active_id = g
+                    .active_incoming_batch
+                    .as_ref()
+                    .map(|b| b.batch_id.clone())
+                    .or_else(|| g.active_incoming.as_ref().map(|i| i.transfer_id.clone()));
+                if active_id.as_deref() == Some(tid.as_str())
+                    && !g.cursor_over_card
+                    && !g.incoming_closing
+                {
+                    g.incoming_closing = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !should_close {
+                return;
+            }
+            let snap = state.read().unwrap().build_snapshot();
+            emit_state_slot(&app_slot, &snap);
+            tokio::time::sleep(Duration::from_millis(560)).await;
+            if dismiss_gen.load(Ordering::SeqCst) != d_gen {
+                return;
+            }
+            let hide = {
+                let mut g = state.write().unwrap();
+                if dismiss_gen.load(Ordering::SeqCst) != d_gen {
+                    return;
+                }
+                if g.active_incoming_batch
+                    .as_ref()
+                    .map(|b| b.batch_id == tid)
+                    .unwrap_or(false)
+                {
+                    g.active_incoming_batch = None;
+                }
+                if g.active_incoming
+                    .as_ref()
+                    .map(|i| i.transfer_id == tid)
+                    .unwrap_or(false)
+                {
+                    g.active_incoming = None;
+                }
+                g.incoming_closing = false;
+                g.cursor_over_card = false;
+                if g.overlay_mode == OverlayMode::Capsule
+                    && g.active_incoming.is_none()
+                    && g.active_incoming_batch.is_none()
+                {
+                    g.overlay_mode = OverlayMode::Idle;
+                }
+                !g.has_visible_overlay_content()
+            };
+            let snap = state.read().unwrap().build_snapshot();
+            emit_state_slot(&app_slot, &snap);
+            if hide {
+                hide_overlay_slot(&app_slot);
+                schedule_idle_teardown(idle_gen, idle_armed, state, app_slot);
+            }
+        });
+    }
+
     fn schedule_incoming_auto_dismiss(&self) {
         let target: Option<(String, u64)> = {
             let g = self.state.read().unwrap();
@@ -2669,6 +2829,7 @@ impl VelaCore {
     }
 
     pub fn cancel_incoming_batch(&self, batch_id: &str, notify_peer: bool) -> OkResult {
+        self.disarm_incoming_stall_watchdog();
         self.receiver.mark_batch_cancelled(batch_id);
         let peer_id = {
             let mut g = self.state.write().unwrap();
@@ -4197,6 +4358,12 @@ impl VelaCore {
                             if b.batch_id == bm.batch_id {
                                 b.current_index = bm.index;
                                 if let Some(it) = b.items.iter_mut().find(|i| i.transfer_id == transfer_id) {
+                                    if it.status == BatchItemStatus::Error {
+                                        b.failed_count = b.failed_count.saturating_sub(1);
+                                        it.error = None;
+                                    }
+                                    it.received_bytes = 0;
+                                    it.pct = 0;
                                     it.status = BatchItemStatus::Receiving;
                                 }
                             }
@@ -4226,6 +4393,7 @@ impl VelaCore {
                         });
                     }
                 }
+                self.arm_incoming_stall_watchdog(30_000);
                 self.sync_overlay_window();
                 self.broadcast_state();
             }
@@ -4283,6 +4451,7 @@ impl VelaCore {
                     }
                 };
                 if updated {
+                    self.touch_incoming_activity();
                     self.broadcast_state();
                 }
             }
@@ -4417,7 +4586,10 @@ impl VelaCore {
                 }
                 self.sync_overlay_window();
                 if batch_finished {
+                    self.disarm_incoming_stall_watchdog();
                     self.schedule_incoming_auto_dismiss();
+                } else {
+                    self.touch_incoming_activity();
                 }
                 self.broadcast_state();
             }
@@ -4431,46 +4603,77 @@ impl VelaCore {
                 {
                     return;
                 }
-                let updated = {
+                let (updated, terminal_done) = {
                     let mut g = self.state.write().unwrap();
                     if g.incoming_closing {
-                        false
+                        (false, false)
                     } else if let Some(ref bid) = batch_id {
                         if let Some(ref mut b) = g.active_incoming_batch {
                             if &b.batch_id == bid && b.status != "cancelled" {
                                 if let Some(it) = b.items.iter_mut().find(|i| i.transfer_id == transfer_id) {
                                     if !matches!(it.status, BatchItemStatus::Cancelled | BatchItemStatus::Skipped) {
+                                        if it.status != BatchItemStatus::Error {
+                                            b.failed_count += 1;
+                                        }
                                         it.status = BatchItemStatus::Error;
                                         it.error = Some(error);
-                                        b.failed_count += 1;
-                                        true
+                                        let terminal = b
+                                            .items
+                                            .iter()
+                                            .filter(|i| {
+                                                matches!(
+                                                    i.status,
+                                                    BatchItemStatus::Complete
+                                                        | BatchItemStatus::Skipped
+                                                        | BatchItemStatus::Error
+                                                        | BatchItemStatus::Cancelled
+                                                )
+                                            })
+                                            .count();
+                                        let mut done = false;
+                                        if terminal >= b.total_files {
+                                            b.status = if b.completed_count > 0 {
+                                                "complete"
+                                            } else {
+                                                "error"
+                                            }
+                                            .to_string();
+                                            b.completed_at = Some(now_ms());
+                                            done = true;
+                                        }
+                                        (true, done)
                                     } else {
-                                        false
+                                        (false, false)
                                     }
                                 } else {
-                                    false
+                                    (false, false)
                                 }
                             } else {
-                                false
+                                (false, false)
                             }
                         } else {
-                            false
+                            (false, false)
                         }
                     } else if let Some(ref mut inc) = g.active_incoming {
                         if inc.transfer_id == transfer_id && inc.error.as_deref() != Some("Cancelled") {
                             inc.status = "error".to_string();
                             inc.error = Some(error);
                             inc.completed_at = Some(now_ms());
-                            true
+                            (true, true)
                         } else {
-                            false
+                            (false, false)
                         }
                     } else {
-                        false
+                        (false, false)
                     }
                 };
                 if updated {
-                    self.schedule_incoming_auto_dismiss();
+                    if terminal_done {
+                        self.disarm_incoming_stall_watchdog();
+                        self.schedule_incoming_auto_dismiss();
+                    } else {
+                        self.touch_incoming_activity();
+                    }
                     self.broadcast_state();
                 }
             }
@@ -4521,6 +4724,7 @@ impl VelaCore {
                         completed_at: None,
                     });
                 }
+                self.arm_incoming_stall_watchdog(30_000);
                 self.sync_overlay_window();
                 self.broadcast_state();
             }

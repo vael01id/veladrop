@@ -33,6 +33,7 @@ use tokio_util::io::ReaderStream;
 use tower::ServiceExt;
 
 const PARTIAL_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+const UPLOAD_STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const COMPLETED_MAX: usize = 256;
 
 #[derive(Debug, Clone, Copy)]
@@ -1890,7 +1891,16 @@ async fn handle_upload_chunk(
     let mut last_emit = now_ms();
     let mut stream = body.into_data_stream();
 
-    while let Some(chunk_res) = stream.next().await {
+    while let Some(chunk_res) = match tokio::time::timeout(UPLOAD_STREAM_IDLE_TIMEOUT, stream.next()).await {
+        Ok(item) => item,
+        Err(_) => {
+            let _ = file.set_len(offset).await;
+            return json_resp(
+                StatusCode::REQUEST_TIMEOUT,
+                serde_json::json!({ "ok": false, "transferId": transfer_id, "receivedBytes": offset, "error": "stream_timeout" }),
+            );
+        }
+    } {
         if st.is_transfer_aborted(&transfer_id)
             || st.is_batch_cancelled(batch.as_ref().map(|b| b.batch_id.as_str()))
         {
@@ -2220,7 +2230,22 @@ async fn handle_upload_stream(
     let mut last_emit = now_ms();
     let mut stream = body.into_data_stream();
 
-    while let Some(chunk_res) = stream.next().await {
+    while let Some(chunk_res) = match tokio::time::timeout(UPLOAD_STREAM_IDLE_TIMEOUT, stream.next()).await {
+        Ok(item) => item,
+        Err(_) => {
+            drop(file);
+            let _ = fs::remove_file(&final_path);
+            let _ = st.event_tx.send(ReceiverEvent::UploadError {
+                transfer_id: transfer_id.clone(),
+                error: "Upload timed out".to_string(),
+                batch_id: batch.as_ref().map(|b| b.batch_id.clone()),
+            });
+            return json_resp(
+                StatusCode::REQUEST_TIMEOUT,
+                serde_json::json!({ "ok": false, "transferId": transfer_id, "error": "Upload timed out" }),
+            );
+        }
+    } {
         if st.is_transfer_aborted(&transfer_id)
             || st.is_batch_cancelled(batch.as_ref().map(|b| b.batch_id.as_str()))
         {
