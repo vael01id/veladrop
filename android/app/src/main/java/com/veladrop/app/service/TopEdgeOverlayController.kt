@@ -690,30 +690,41 @@ class TopEdgeOverlayController(
                 val chosen = resolvedId?.let { id -> peers.firstOrNull { it.deviceId == id } }
                 val clip = event.clipData
                 if (inCommitZone && chosen != null && clip != null) {
-                    app.haptics.suctionThud()
-                    app.sfxPlayer.play(CelestialSfx.PORTAL_SWALLOW)
-                    val staged = dispatchClipDataSynchronously(clip, chosen)
-                    dragDropThumb = staged.firstOrNull()?.let { decodeDropThumb(it) }
-                    val w = view.width.coerceAtLeast(1).toFloat()
-                    val h = view.height.coerceAtLeast(1).toFloat()
-                    dragDropOriginX = (event.x / w).coerceIn(0.12f, 0.88f)
-                    dragDropOriginY = (event.y / h).coerceIn(0.18f, 0.84f)
-                    dragDropTargetX = 0.5f
-                    dragHoveredDeviceId = chosen.deviceId
-                    dragClosing = false
-                    dragDropAnim = true
-                    dragWaveKey += 1
-                    dragResetJob?.cancel()
-                    dragResetJob = scope.launch {
-                        delay(SEND_PORTAL_HOLD_MS)
-                        mainHandler.post {
-                            dragActive = false
-                            dragDropAnim = false
-                            dragClosing = true
-                            dragProximity = 0f
+                    val dragPerms = app.requestDragPermissions(event)
+                    val (staged, sentAnything) = try {
+                        dispatchClipDataSynchronously(clip, chosen)
+                    } finally {
+                        runCatching { dragPerms?.release() }
+                    }
+                    if (!sentAnything) {
+                        app.showToast("Source app blocked direct drag. Use Share -> Vela")
+                        dragHoveredDeviceId = null
+                        smoothCollapseDragCatcher(density)
+                    } else {
+                        app.haptics.suctionThud()
+                        app.sfxPlayer.play(CelestialSfx.PORTAL_SWALLOW)
+                        dragDropThumb = staged.firstOrNull()?.let { decodeDropThumb(it) }
+                        val w = view.width.coerceAtLeast(1).toFloat()
+                        val h = view.height.coerceAtLeast(1).toFloat()
+                        dragDropOriginX = (event.x / w).coerceIn(0.12f, 0.88f)
+                        dragDropOriginY = (event.y / h).coerceIn(0.18f, 0.84f)
+                        dragDropTargetX = 0.5f
+                        dragHoveredDeviceId = chosen.deviceId
+                        dragClosing = false
+                        dragDropAnim = true
+                        dragWaveKey += 1
+                        dragResetJob?.cancel()
+                        dragResetJob = scope.launch {
+                            delay(SEND_PORTAL_HOLD_MS)
+                            mainHandler.post {
+                                dragActive = false
+                                dragDropAnim = false
+                                dragClosing = true
+                                dragProximity = 0f
+                            }
+                            delay(SEND_PORTAL_COLLAPSE_MS + 60L)
+                            mainHandler.post { collapseDragCatcher(density) }
                         }
-                        delay(SEND_PORTAL_COLLAPSE_MS + 60L)
-                        mainHandler.post { collapseDragCatcher(density) }
                     }
                 } else {
                     dragHoveredDeviceId = null
@@ -791,33 +802,58 @@ class TopEdgeOverlayController(
      * Stages content:// URIs into local cache files SYNCHRONOUSLY inside ACTION_DROP before returning,
      * so Android's temporary DRAG_FLAG_GLOBAL_URI_READ grant never expires mid-upload.
      */
-    private fun dispatchClipDataSynchronously(clip: ClipData, target: DeviceRecord): List<File> {
+    private fun dispatchClipDataSynchronously(clip: ClipData, target: DeviceRecord): Pair<List<File>, Boolean> {
         val stagedFiles = mutableListOf<File>()
         var textPayload: String? = null
         val stageDir = File(app.cacheDir, "drop_stage").apply { mkdirs() }
+        var fileSeq = 0
+
+        fun collectUri(uri: Uri) {
+            stageUriSync(uri, stageDir, fileSeq++)?.let { stagedFiles += it }
+        }
 
         for (i in 0 until clip.itemCount) {
             val item = clip.getItemAt(i)
             val uri = item.uri
             if (uri != null) {
-                stageUriSync(uri, stageDir)?.let { stagedFiles += it }
-            } else if (!item.text.isNullOrBlank()) {
-                textPayload = item.text.toString()
+                collectUri(uri)
+            } else {
+                val intent = item.intent
+                val intentUri = intent?.data
+                val intentClip = intent?.clipData
+                when {
+                    intentUri != null -> collectUri(intentUri)
+                    intentClip != null -> {
+                        for (j in 0 until intentClip.itemCount) {
+                            intentClip.getItemAt(j).uri?.let { collectUri(it) }
+                        }
+                    }
+                    !item.text.isNullOrBlank() -> textPayload = item.text.toString()
+                }
             }
         }
 
-        if (stagedFiles.isNotEmpty()) {
-            app.beamFiles(stagedFiles, target)
-        } else if (!textPayload.isNullOrBlank()) {
-            app.beamClipboard(textPayload, target)
+        return when {
+            stagedFiles.isNotEmpty() -> {
+                app.beamFiles(stagedFiles, target)
+                stagedFiles to true
+            }
+            !textPayload.isNullOrBlank() -> {
+                app.beamClipboard(textPayload, target)
+                emptyList<File>() to true
+            }
+            else -> emptyList<File>() to false
         }
-        return stagedFiles
     }
 
-    private fun stageUriSync(uri: Uri, stageDir: File): File? = runCatching {
-        val displayName = queryUriDisplayName(uri) ?: "shared_${System.currentTimeMillis()}"
+    private fun stageUriSync(uri: Uri, stageDir: File, seq: Int): File? = runCatching {
+        val fallbackLeaf = uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringAfterLast(':')
+            ?.takeIf { it.isNotBlank() }
+        val displayName = queryUriDisplayName(uri) ?: fallbackLeaf ?: "shared_${System.currentTimeMillis()}"
         val safeName = displayName.replace(Regex("""[\\/:*?"<>|]"""), "_")
-        val subDir = File(stageDir, "${System.currentTimeMillis()}").apply { mkdirs() }
+        val subDir = File(stageDir, "${System.currentTimeMillis()}_$seq").apply { mkdirs() }
         val outFile = File(subDir, safeName)
         app.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(outFile).use { output ->

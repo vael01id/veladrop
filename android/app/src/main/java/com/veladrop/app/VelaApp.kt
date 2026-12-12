@@ -1,5 +1,6 @@
 package com.veladrop.app
 
+import android.app.Activity
 import android.app.Application
 import android.app.DownloadManager
 import android.content.ClipData
@@ -8,12 +9,15 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
+import android.view.DragAndDropPermissions
+import android.view.DragEvent
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.veladrop.app.data.CacheHygiene
@@ -111,8 +115,35 @@ class VelaApp : Application() {
     lateinit var directShareShortcuts: DirectShareShortcutManager
         private set
 
+    @Volatile
+    private var aliveActivityRef: java.lang.ref.WeakReference<Activity>? = null
+
+    fun requestDragPermissions(event: DragEvent): DragAndDropPermissions? {
+        val act = aliveActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed } ?: return null
+        return runCatching { act.requestDragAndDropPermissions(event) }.getOrNull()
+    }
+
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                aliveActivityRef = java.lang.ref.WeakReference(activity)
+            }
+            override fun onActivityStarted(activity: Activity) {
+                aliveActivityRef = java.lang.ref.WeakReference(activity)
+            }
+            override fun onActivityResumed(activity: Activity) {
+                aliveActivityRef = java.lang.ref.WeakReference(activity)
+            }
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) {
+                if (aliveActivityRef?.get() === activity) {
+                    aliveActivityRef = null
+                }
+            }
+        })
         config = VelaConfig(this)
         repository = VelaRepository(this, config)
         directShareShortcuts = DirectShareShortcutManager(this)
