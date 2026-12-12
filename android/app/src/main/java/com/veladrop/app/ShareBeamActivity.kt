@@ -18,6 +18,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -31,6 +32,8 @@ import com.veladrop.app.ui.screens.SharePortalOverlayScreen
 import com.veladrop.app.ui.theme.VelaTheme
 import com.veladrop.app.util.CelestialSfx
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -119,6 +122,9 @@ class ShareBeamActivity : ComponentActivity() {
                     }
                 }
 
+                val activityScope = rememberCoroutineScope()
+                var retentionJob by remember { mutableStateOf<Job?>(null) }
+
                 Box(modifier = Modifier.fillMaxSize()) {
                     SharePortalOverlayScreen(
                         title = title,
@@ -130,11 +136,29 @@ class ShareBeamActivity : ComponentActivity() {
                         onSelectTarget = { target ->
                             app.sfxPlayer.play(CelestialSfx.PORTAL_SWALLOW)
                             when {
-                                sharedUris.isNotEmpty() -> app.beamUris(sharedUris, target)
+                                sharedUris.isNotEmpty() -> {
+                                    // Retain process-owned ParcelFileDescriptors BEFORE finish() revokes Activity URI grants
+                                    retentionJob = activityScope.launch {
+                                        val retained = withContext(Dispatchers.IO) {
+                                            app.transferEngine.retainUris(sharedUris)
+                                        }
+                                        app.beamRetainedUris(retained, target)
+                                    }
+                                }
                                 sharedText != null -> app.beamClipboard(sharedText, target)
                             }
                         },
-                        onDismiss = { finish() },
+                        onDismiss = {
+                            val pending = retentionJob
+                            if (pending != null && pending.isActive) {
+                                activityScope.launch {
+                                    pending.join()
+                                    finish()
+                                }
+                            } else {
+                                finish()
+                            }
+                        },
                         initialSelectedTargetId = directTarget?.deviceId,
                         nfcTriggeredTarget = nfcTriggeredTarget ?: directAutoTarget,
                     )

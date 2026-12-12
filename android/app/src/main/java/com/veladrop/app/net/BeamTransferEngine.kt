@@ -3,6 +3,7 @@ package com.veladrop.app.net
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.util.Log
 import com.veladrop.app.data.VelaConfig
@@ -46,9 +47,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.UUID
@@ -606,30 +609,167 @@ class BeamTransferEngine(
         executeBatchEntries(entries, target)
     }
 
-    suspend fun sendBatchUris(uris: List<Uri>, target: DeviceRecord): Result<Int> = withContext(Dispatchers.IO) {
-        if (uris.isEmpty()) return@withContext Result.failure(IllegalStateException("No files to send"))
-        if (uris.size == 1) {
-            return@withContext sendUri(uris.first(), target).map { 1 }
+    data class RetainedUriSource(
+        val uri: Uri,
+        val filename: String,
+        val mime: String,
+        val sizeBytes: Long,
+        val pfd: ParcelFileDescriptor? = null,
+        val stagedFile: File? = null,
+    ) {
+        fun close() {
+            runCatching { pfd?.close() }
+            stagedFile?.let { runCatching { it.delete() } }
         }
-        val entries = uris.mapIndexed { idx, uri ->
-            val (name, mime, size) = NetworkUtils.resolveUriMetadata(context.contentResolver, uri)
-            val kind = if (mime.startsWith("image/")) "image" else "file"
-            BatchSourceEntry(
-                index = idx,
-                transferId = UUID.randomUUID().toString(),
-                filename = name,
-                mime = mime,
-                kind = kind,
-                sizeBytes = size.coerceAtLeast(0L),
-                thumbUri = if (mime.startsWith("image/") || mime.startsWith("video/")) uri else null,
-                openStream = {
+    }
+
+    /**
+     * Captures process-owned ParcelFileDescriptors (zero-copy) for shared content:// URIs while
+     * the originating Activity still holds temporary FLAG_GRANT_READ_URI_PERMISSION grants.
+     * Survives Activity.finish() cleanly; falls back to cache staging for non-seekable pipes.
+     */
+    fun retainUris(uris: List<Uri>): List<RetainedUriSource> {
+        val stageDir = File(context.cacheDir, "vela-share-stage")
+        return uris.mapIndexed { idx, uri ->
+            val (name, mime, metaSize) = NetworkUtils.resolveUriMetadata(context.contentResolver, uri)
+            var retainedPfd: ParcelFileDescriptor? = null
+            var staged: File? = null
+            var resolvedSize = metaSize.coerceAtLeast(0L)
+
+            if (idx < 128) {
+                val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+                if (pfd != null) {
+                    val stat = runCatching { pfd.statSize }.getOrDefault(-1L)
+                    if (stat >= 0L) {
+                        retainedPfd = pfd
+                        if (resolvedSize <= 0L) resolvedSize = stat
+                    } else {
+                        staged = stageStreamToCache(stageDir) { ParcelFileDescriptor.AutoCloseInputStream(pfd) }
+                        if (staged != null && resolvedSize <= 0L) resolvedSize = staged.length()
+                    }
+                }
+            }
+            if (retainedPfd == null && staged == null) {
+                staged = stageStreamToCache(stageDir) {
                     context.contentResolver.openInputStream(uri)
                         ?: throw IllegalStateException("Cannot open content URI")
-                },
-                readChunk = uriChunkReader(uri),
+                }
+                if (staged != null && resolvedSize <= 0L) resolvedSize = staged.length()
+            }
+
+            RetainedUriSource(
+                uri = uri,
+                filename = name,
+                mime = mime,
+                sizeBytes = resolvedSize,
+                pfd = retainedPfd,
+                stagedFile = staged,
             )
         }
-        executeBatchEntries(entries, target)
+    }
+
+    private fun stageStreamToCache(stageDir: File, open: () -> InputStream): File? = runCatching {
+        stageDir.mkdirs()
+        val tmp = File(stageDir, "share-${UUID.randomUUID()}.tmp")
+        open().use { input ->
+            FileOutputStream(tmp).use { output ->
+                val buf = ByteArray(65_536)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                }
+                output.flush()
+            }
+        }
+        tmp
+    }.getOrNull()
+
+    private fun retainedOpenStream(src: RetainedUriSource): () -> InputStream = {
+        val staged = src.stagedFile
+        val masterPfd = src.pfd
+        when {
+            staged != null && staged.exists() -> FileInputStream(staged)
+            masterPfd != null -> {
+                val dup = masterPfd.dup()
+                ParcelFileDescriptor.AutoCloseInputStream(dup).also { stream ->
+                    runCatching { stream.channel.position(0L) }
+                }
+            }
+            else -> context.contentResolver.openInputStream(src.uri)
+                ?: throw IllegalStateException("Cannot open content URI")
+        }
+    }
+
+    private fun retainedChunkReader(src: RetainedUriSource): (Long, Int) -> ByteArray = { offset, maxLen ->
+        val staged = src.stagedFile
+        val masterPfd = src.pfd
+        when {
+            staged != null && staged.exists() -> fileChunkReader(staged)(offset, maxLen)
+            masterPfd != null -> {
+                ParcelFileDescriptor.AutoCloseInputStream(masterPfd.dup()).use { stream ->
+                    val ch = stream.channel
+                    ch.position(offset)
+                    val bb = ByteBuffer.allocate(maxLen)
+                    while (bb.hasRemaining()) {
+                        val r = ch.read(bb)
+                        if (r <= 0) break
+                    }
+                    val total = bb.position()
+                    if (total <= 0) ByteArray(0) else bb.array().copyOf(total)
+                }
+            }
+            else -> uriChunkReader(src.uri)(offset, maxLen)
+        }
+    }
+
+    suspend fun sendRetainedUris(sources: List<RetainedUriSource>, target: DeviceRecord): Result<Int> = withContext(Dispatchers.IO) {
+        if (sources.isEmpty()) return@withContext Result.failure(IllegalStateException("No files to send"))
+        try {
+            if (sources.size == 1) {
+                val src = sources.first()
+                val kind = if (src.mime.startsWith("image/")) "image" else "file"
+                val thumb = if (kind == "image") {
+                    runCatching { NetworkUtils.createImageThumbBase64(context.contentResolver, src.uri) }.getOrNull()
+                } else {
+                    null
+                }
+                return@withContext executeFileTransfer(
+                    filename = src.filename,
+                    relPath = null,
+                    mime = src.mime,
+                    kind = kind,
+                    sizeBytes = src.sizeBytes,
+                    thumbBase64 = thumb,
+                    target = target,
+                    openStream = retainedOpenStream(src),
+                    readChunk = retainedChunkReader(src),
+                ).map { 1 }
+            }
+            val entries = sources.mapIndexed { idx, src ->
+                val kind = if (src.mime.startsWith("image/")) "image" else "file"
+                BatchSourceEntry(
+                    index = idx,
+                    transferId = UUID.randomUUID().toString(),
+                    filename = src.filename,
+                    mime = src.mime,
+                    kind = kind,
+                    sizeBytes = src.sizeBytes.coerceAtLeast(0L),
+                    thumbUri = if (src.mime.startsWith("image/") || src.mime.startsWith("video/")) src.uri else null,
+                    openStream = retainedOpenStream(src),
+                    readChunk = retainedChunkReader(src),
+                )
+            }
+            executeBatchEntries(entries, target)
+        } finally {
+            sources.forEach { it.close() }
+        }
+    }
+
+    suspend fun sendBatchUris(uris: List<Uri>, target: DeviceRecord): Result<Int> = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext Result.failure(IllegalStateException("No files to send"))
+        val retained = retainUris(uris)
+        sendRetainedUris(retained, target)
     }
 
     suspend fun sendBatchFolderItems(items: List<FolderWalkItem>, target: DeviceRecord): Result<Int> = withContext(Dispatchers.IO) {
@@ -884,6 +1024,17 @@ class BeamTransferEngine(
                     failedFiles++
                     lastError = resp?.error ?: res.exceptionOrNull()?.message ?: "Transfer failed"
                     completedBytesBeforeItem += entry.sizeBytes
+                    if (!cancelRequested.get() && !remoteBatchCancelled.get()) {
+                        runCatching {
+                            sendBatchCancelNotice(
+                                batchId = batchId,
+                                target = target,
+                                scope = "item",
+                                transferId = entry.transferId,
+                                reason = "sender_failed",
+                            )
+                        }
+                    }
                 }
 
                 repo.addHistory(

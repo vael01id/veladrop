@@ -2784,7 +2784,7 @@ impl VelaCore {
         notify_peer: bool,
     ) -> OkResult {
         self.receiver.mark_transfer_skipped(transfer_id);
-        let peer_id = {
+        let (peer_id, terminal_done) = {
             let mut g = self.state.write().unwrap();
             if let Some(ref mut b) = g.active_incoming_batch {
                 if b.batch_id == batch_id {
@@ -2799,14 +2799,44 @@ impl VelaCore {
                             .filter(|i| i.status == BatchItemStatus::Skipped)
                             .count(),
                     );
-                    Some(b.from_id.clone())
+                    let terminal = b
+                        .items
+                        .iter()
+                        .filter(|i| {
+                            matches!(
+                                i.status,
+                                BatchItemStatus::Complete
+                                    | BatchItemStatus::Skipped
+                                    | BatchItemStatus::Error
+                                    | BatchItemStatus::Cancelled
+                            )
+                        })
+                        .count();
+                    let mut done = false;
+                    if terminal >= b.total_files && b.status == "receiving" {
+                        b.status = if b.completed_count > 0 {
+                            "complete"
+                        } else {
+                            "cancelled"
+                        }
+                        .to_string();
+                        b.completed_at = Some(now_ms());
+                        done = true;
+                    }
+                    (Some(b.from_id.clone()), done)
                 } else {
-                    None
+                    (None, false)
                 }
             } else {
-                None
+                (None, false)
             }
         };
+        if terminal_done {
+            self.disarm_incoming_stall_watchdog();
+            self.schedule_incoming_auto_dismiss();
+        } else {
+            self.touch_incoming_activity();
+        }
         if notify_peer {
             if let Some(pid) = peer_id {
                 if let Some(target) = self.find_device(&pid) {

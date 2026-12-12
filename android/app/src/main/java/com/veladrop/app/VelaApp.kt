@@ -1242,6 +1242,16 @@ class VelaApp : Application() {
         }
     }
 
+    fun beamRetainedUris(sources: List<BeamTransferEngine.RetainedUriSource>, target: DeviceRecord) {
+        if (sources.isEmpty()) return
+        activeSendJob = appScope.launch {
+            if ((transferEngine.sendRetainedUris(sources, target).getOrNull() ?: 0) > 0) {
+                directShareShortcuts.reportUsed(target.deviceId)
+            }
+            clearOutgoingSoon()
+        }
+    }
+
     fun beamGuestUri(uri: Uri, target: DeviceRecord) {
         activeSendJob = appScope.launch {
             val res = transferEngine.sendGuestUri(uri, target)
