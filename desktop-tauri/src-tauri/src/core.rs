@@ -5814,6 +5814,7 @@ impl VelaCore {
     }
 
     pub async fn webcam_register_driver(&self) -> OkResult {
+        let _ = self.webcam_stop().await;
         let res = tokio::task::spawn_blocking(crate::webcam::register_platform_virtual_camera)
             .await
             .unwrap_or_else(|e| Err(format!("Registration task failed: {e}")));

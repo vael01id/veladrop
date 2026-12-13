@@ -8,7 +8,7 @@
 
 #![cfg(target_os = "windows")]
 
-use crate::webcam::{mirror_nv12_horizontal, rotate_nv12, DecoderFallbackTracker};
+use crate::webcam::{letterbox_nv12, mirror_nv12_horizontal, rotate_nv12, DecoderFallbackTracker};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
@@ -251,25 +251,41 @@ pub fn register_virtual_camera() -> Result<String, String> {
 
     let target_dir = program_data_vela_dir();
     let target_dll = installed_vcam_dll_path();
+    let old_dll = target_dir.join(format!("vela-vcam.old.{}.dll", std::process::id()));
 
     // Use well-known SIDs so ACLs work across every Windows display language:
     //   *S-1-5-32-545 = BUILTIN\Users (Modify on ProgramData\Vela for SHM)
     //   *S-1-5-19     = NT AUTHORITY\LOCAL SERVICE (FrameServer read/execute)
     //   *S-1-15-2-1   = ALL APPLICATION PACKAGES (UWP Camera / Edge / Store apps)
+    // Stop FrameServer and rename any in-use DLL aside first (NTFS allows rename of mapped DLLs)
+    // so copy never fails with sharing violation when updating an active virtual camera DLL.
     let script = format!(
         "@echo off\r\n\
          if not exist \"{dir}\" mkdir \"{dir}\"\r\n\
+         net stop FrameServer /y >nul 2>&1\r\n\
+         del /f /q \"{dir}\\vela-vcam.old.*.dll\" >nul 2>&1\r\n\
+         if exist \"{dst}\" move /y \"{dst}\" \"{old}\" >nul 2>&1\r\n\
          copy /y \"{src}\" \"{dst}\" >nul\r\n\
          icacls \"{dir}\" /grant \"*S-1-5-32-545:(OI)(CI)M\" /grant \"*S-1-5-19:(OI)(CI)RX\" /grant \"*S-1-15-2-1:(OI)(CI)RX\" /Q >nul\r\n\
-         regsvr32 /s \"{dst}\"\r\n",
+         icacls \"{dst}\" /grant \"*S-1-5-19:RX\" /grant \"*S-1-15-2-1:RX\" /Q >nul\r\n\
+         regsvr32 /s \"{dst}\"\r\n\
+         del /f /q \"{old}\" >nul 2>&1\r\n",
         dir = target_dir.display(),
         src = stage_dll.display(),
         dst = target_dll.display(),
+        old = old_dll.display(),
     );
 
     let res = run_elevated_cmd_script(&script);
     let _ = fs::remove_file(&stage_dll);
     res?;
+
+    if !embedded_dll_matches_installed(&target_dll) {
+        return Err(
+            "Virtual camera DLL could not be replaced (file locked). Close Discord/Camera apps and click Re-register again."
+                .to_string(),
+        );
+    }
 
     let (backend, registered, _) = driver_status();
     if registered {
@@ -568,6 +584,8 @@ pub struct WinWebcamSink {
     scratch_nv12: Vec<u8>,
     rotated_nv12: Vec<u8>,
     mirrored_nv12: Vec<u8>,
+    letterboxed_nv12: Vec<u8>,
+    vcam_dll_supports_portrait: bool,
     com_inited: bool,
     mf_started: bool,
 }
@@ -681,6 +699,8 @@ impl WinWebcamSink {
             scratch_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
             rotated_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
             mirrored_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
+            letterboxed_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
+            vcam_dll_supports_portrait: embedded_dll_matches_installed(&installed_vcam_dll_path()),
             com_inited,
             mf_started: true,
         };
@@ -1006,22 +1026,45 @@ impl WinWebcamSink {
             (rw, rh, true)
         };
 
-        if is_front {
+        let (final_w, final_h, use_mirrored) = if is_front {
             let src_slice = if use_rotated {
                 self.rotated_nv12.as_slice()
             } else {
                 self.scratch_nv12.as_slice()
             };
-            if mirror_nv12_horizontal(src_slice, oriented_w, oriented_h, &mut self.mirrored_nv12) {
-                self.shm
-                    .write_nv12(&self.mirrored_nv12, oriented_w, oriented_h, self.fps, pts_us);
+            if !mirror_nv12_horizontal(src_slice, oriented_w, oriented_h, &mut self.mirrored_nv12) {
+                return false;
             }
+            (oriented_w, oriented_h, true)
+        } else {
+            (oriented_w, oriented_h, false)
+        };
+
+        let publish_slice = if use_mirrored {
+            self.mirrored_nv12.as_slice()
         } else if use_rotated {
-            self.shm
-                .write_nv12(&self.rotated_nv12, oriented_w, oriented_h, self.fps, pts_us);
+            self.rotated_nv12.as_slice()
+        } else {
+            self.scratch_nv12.as_slice()
+        };
+
+        // Guard: if an older vela-vcam.dll (kMaxHeight = 1080) is still installed before Re-register,
+        // pillarbox portrait frames into 1280x720 here so Discord still gets live video instead of black.
+        if !self.vcam_dll_supports_portrait && final_h > MAX_FRAME_H {
+            if letterbox_nv12(
+                publish_slice,
+                final_w,
+                final_h,
+                1280,
+                720,
+                &mut self.letterboxed_nv12,
+            ) {
+                self.shm
+                    .write_nv12(&self.letterboxed_nv12, 1280, 720, self.fps, pts_us);
+            }
         } else {
             self.shm
-                .write_nv12(&self.scratch_nv12, oriented_w, oriented_h, self.fps, pts_us);
+                .write_nv12(publish_slice, final_w, final_h, self.fps, pts_us);
         }
         true
     }
