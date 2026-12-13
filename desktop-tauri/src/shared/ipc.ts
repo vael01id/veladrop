@@ -228,6 +228,72 @@ export interface WebcamSnapshot {
   error?: string;
 }
 
+export interface PhoneMirrorSnapshot {
+  active: boolean;
+  status: 'idle' | 'starting' | 'streaming' | 'error' | string;
+  serial?: string;
+  deviceName?: string;
+  codec: 'h264' | 'h265' | string;
+  engine: 'none' | 'mediacodec' | 'screenrecord' | string;
+  width: number;
+  height: number;
+  videoWidth: number;
+  videoHeight: number;
+  fps: number;
+  bitrateMbps: number;
+  maxSize: number;
+  screenOff: boolean;
+  streamUrl?: string;
+  frameFallbackUrl?: string;
+  inputReady: boolean;
+  powerControlReady: boolean;
+  lastError?: string;
+}
+
+export interface PhoneMirrorStartOptions {
+  serial?: string;
+  deviceName?: string;
+  maxSize?: number;
+  bitrateMbps?: number;
+  fps?: number;
+  codec?: 'h264' | 'h265';
+  screenOff?: boolean;
+}
+
+export interface MirrorInputEvent {
+  kind: 'move' | 'down' | 'up' | 'scroll' | 'key' | 'text' | 'nav';
+  x?: number;
+  y?: number;
+  button?: number;
+  buttons?: number;
+  dx?: number;
+  dy?: number;
+  code?: string;
+  key?: string;
+  keyAction?: 'down' | 'up' | 'click';
+  ctrl?: boolean;
+  alt?: boolean;
+  shift?: boolean;
+  text?: string;
+  nav?: 'back' | 'home' | 'recents' | 'power' | 'wake' | 'vol_up' | 'vol_down';
+}
+
+export interface UniversalControlSnapshot {
+  enabled: boolean;
+  active: boolean;
+  edge: 'right' | 'left' | string;
+  sensitivity: number;
+  status: 'disabled' | 'waiting_adb' | 'armed' | 'active' | 'error' | string;
+  statusDetail?: string;
+  targetSerial?: string;
+  targetName?: string;
+  phoneWidth: number;
+  phoneHeight: number;
+  cursorX: number;
+  cursorY: number;
+  lastError?: string;
+}
+
 export interface PassiveNotice {
   id: string;
   text: string;
@@ -353,6 +419,8 @@ export interface DesktopStateSnapshot {
   tabHandoff?: TabHandoffSnapshot;
   wirelessAdb?: WirelessAdbSnapshot;
   webcam?: WebcamSnapshot;
+  phoneMirror?: PhoneMirrorSnapshot;
+  universalControl?: UniversalControlSnapshot;
 }
 
 export interface VelaApi {
@@ -469,6 +537,15 @@ export interface VelaApi {
   webcamToggleMirror: () => Promise<WebcamSnapshot>;
   webcamRegisterDriver: () => Promise<{ ok: boolean; error?: string }>;
   webcamUnregisterDriver: () => Promise<{ ok: boolean; error?: string }>;
+  mirrorStart: (opts?: PhoneMirrorStartOptions) => Promise<PhoneMirrorSnapshot>;
+  mirrorStop: () => Promise<PhoneMirrorSnapshot>;
+  mirrorSetScreenOff: (off: boolean) => Promise<PhoneMirrorSnapshot>;
+  mirrorInput: (event: MirrorInputEvent) => Promise<boolean>;
+  setUniversalControlEnabled: (enabled: boolean) => Promise<UniversalControlSnapshot>;
+  setUniversalControlEdge: (edge: 'right' | 'left') => Promise<UniversalControlSnapshot>;
+  setUniversalControlSensitivity: (sensitivity: number) => Promise<UniversalControlSnapshot>;
+  universalControlEngage: () => Promise<UniversalControlSnapshot>;
+  universalControlRelease: () => Promise<UniversalControlSnapshot>;
 }
 
 export type { PairedDeviceRecord, PendingPairRequest };

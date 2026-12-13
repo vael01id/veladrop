@@ -44,7 +44,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use crate::protocol::InteractiveRect;
 use crate::win32_native::{
     ClipboardWatcherHandle, CursorPoint, DragEdgeEvent, DragWatcherHandle, NativeProbeEvent,
-    ScreenBounds,
+    ScreenBounds, UniversalControlHookHandle, UniversalControlNativeEvent,
 };
 
 fn is_wayland() -> bool {
@@ -1483,6 +1483,60 @@ pub fn inject_continuity_input(events: &[crate::continuity::ContinuityInputEvent
         }
     }
     handled
+}
+
+pub fn set_cursor_pos(x: i32, y: i32) {
+    if is_wayland() {
+        let _ = Command::new("hyprctl")
+            .args(["dispatch", "movecursor", &x.to_string(), &y.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    } else {
+        let _ = Command::new("xdotool")
+            .args(["mousemove", &x.to_string(), &y.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+pub fn start_universal_control_hook<F>(on_event: F) -> UniversalControlHookHandle
+where
+    F: Fn(UniversalControlNativeEvent) + Send + Sync + 'static,
+{
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let capturing = Arc::new(AtomicBool::new(false));
+    let anchor_x = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let anchor_y = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let thread_id = Arc::new(std::sync::atomic::AtomicU32::new(0));
+
+    let stop_bg = stop_flag.clone();
+    let cap_bg = capturing.clone();
+    let _ = std::thread::Builder::new()
+        .name("vela-uc-linux-edge".to_string())
+        .spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                if !cap_bg.load(Ordering::Relaxed) {
+                    if let Some(pt) = get_cursor_pos() {
+                        on_event(UniversalControlNativeEvent::CursorSample {
+                            x: pt.x,
+                            y: pt.y,
+                            lbutton_down: false,
+                        });
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(45));
+            }
+        });
+
+    UniversalControlHookHandle {
+        stop_flag,
+        capturing,
+        anchor_x,
+        anchor_y,
+        thread_id,
+    }
 }
 
 #[cfg(test)]

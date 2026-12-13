@@ -51,6 +51,73 @@ impl Drop for DragWatcherHandle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UniversalControlNativeEvent {
+    CursorSample {
+        x: i32,
+        y: i32,
+        lbutton_down: bool,
+    },
+    MoveDelta {
+        dx: i32,
+        dy: i32,
+    },
+    MouseButton {
+        button: u8,
+        down: bool,
+    },
+    MouseWheel {
+        horizontal: bool,
+        delta: i16,
+    },
+    Key {
+        vk: u32,
+        down: bool,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    },
+    EmergencyRelease,
+}
+
+pub struct UniversalControlHookHandle {
+    pub(crate) stop_flag: Arc<AtomicBool>,
+    pub(crate) capturing: Arc<AtomicBool>,
+    pub(crate) anchor_x: Arc<std::sync::atomic::AtomicI32>,
+    pub(crate) anchor_y: Arc<std::sync::atomic::AtomicI32>,
+    pub(crate) thread_id: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl UniversalControlHookHandle {
+    pub fn set_capturing(&self, active: bool, anchor_x: i32, anchor_y: i32) {
+        self.anchor_x.store(anchor_x, Ordering::SeqCst);
+        self.anchor_y.store(anchor_y, Ordering::SeqCst);
+        self.capturing.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_capturing(&self) -> bool {
+        self.capturing.load(Ordering::SeqCst)
+    }
+
+    pub fn stop(&self) {
+        self.capturing.store(false, Ordering::SeqCst);
+        self.stop_flag.store(true, Ordering::SeqCst);
+        #[cfg(windows)]
+        {
+            let tid = self.thread_id.load(Ordering::SeqCst);
+            if tid != 0 {
+                imp::post_quit_to_thread(tid);
+            }
+        }
+    }
+}
+
+impl Drop for UniversalControlHookHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 pub struct ClipboardWatcherHandle {
     pub(crate) stop_flag: Arc<AtomicBool>,
 }
@@ -123,8 +190,8 @@ mod imp {
     };
     use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
     use windows::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SET_QUOTA,
+        GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -135,8 +202,8 @@ mod imp {
         MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
         VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9,
         VK_HOME, VK_LBUTTON, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
-        VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
-        VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+        VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT,
+        VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
@@ -147,16 +214,20 @@ mod imp {
         SHCNF_PATHW, SIIGBF_BIGGERSIZEOK, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
-        GetCursorPos, GetGUIThreadInfo, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
-        GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, PostQuitMessage,
-        RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        SystemParametersInfoW, TranslateMessage, GUITHREADINFO, GUI_INMOVESIZE,
-        GWLP_USERDATA, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, MSG,
-        SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-        SW_SHOWNORMAL, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_APP,
-        WM_MOUSEACTIVATE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        EnumChildWindows, GetCursorPos, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
+        GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW,
+        PostQuitMessage, PostThreadMessageW, RegisterClassExW, SetCursorPos,
+        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+        SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, GUITHREADINFO,
+        GUI_INMOVESIZE, GWLP_USERDATA, GWL_EXSTYLE, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST,
+        KBDLLHOOKSTRUCT, LWA_ALPHA, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN,
+        SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN,
+        WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_QUIT, WM_RBUTTONDOWN,
+        WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
@@ -2191,6 +2262,257 @@ mod imp {
         }
         ok
     }
+
+    pub fn set_cursor_pos(x: i32, y: i32) {
+        unsafe {
+            let _ = SetCursorPos(x, y);
+        }
+    }
+
+    pub(super) fn post_quit_to_thread(tid: u32) {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    struct UcHookContext {
+        capturing: Arc<AtomicBool>,
+        anchor_x: Arc<std::sync::atomic::AtomicI32>,
+        anchor_y: Arc<std::sync::atomic::AtomicI32>,
+        tx: mpsc::Sender<UniversalControlNativeEvent>,
+    }
+
+    static UC_HOOK_CTX: Mutex<Option<Arc<UcHookContext>>> = Mutex::new(None);
+
+    unsafe extern "system" fn uc_mouse_hook_proc(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 {
+            if let Ok(guard) = UC_HOOK_CTX.try_lock() {
+                if let Some(ctx) = guard.as_ref() {
+                    let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                    let msg = wparam.0 as u32;
+                    let is_capturing = ctx.capturing.load(Ordering::Relaxed);
+                    if !is_capturing {
+                        if msg == WM_MOUSEMOVE {
+                            let ldown =
+                                (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                            let _ = ctx.tx.send(UniversalControlNativeEvent::CursorSample {
+                                x: info.pt.x,
+                                y: info.pt.y,
+                                lbutton_down: ldown,
+                            });
+                        }
+                    } else {
+                        match msg {
+                            WM_MOUSEMOVE => {
+                                let ax = ctx.anchor_x.load(Ordering::Relaxed);
+                                let ay = ctx.anchor_y.load(Ordering::Relaxed);
+                                let dx = info.pt.x - ax;
+                                let dy = info.pt.y - ay;
+                                if dx != 0 || dy != 0 {
+                                    let _ = ctx
+                                        .tx
+                                        .send(UniversalControlNativeEvent::MoveDelta { dx, dy });
+                                }
+                                return LRESULT(1);
+                            }
+                            WM_LBUTTONDOWN => {
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::MouseButton {
+                                    button: 1,
+                                    down: true,
+                                });
+                                return LRESULT(1);
+                            }
+                            WM_LBUTTONUP => {
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::MouseButton {
+                                    button: 1,
+                                    down: false,
+                                });
+                                return LRESULT(1);
+                            }
+                            WM_RBUTTONDOWN => {
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::MouseButton {
+                                    button: 2,
+                                    down: true,
+                                });
+                                return LRESULT(1);
+                            }
+                            WM_RBUTTONUP => {
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::MouseButton {
+                                    button: 2,
+                                    down: false,
+                                });
+                                return LRESULT(1);
+                            }
+                            WM_MBUTTONDOWN => {
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::MouseButton {
+                                    button: 4,
+                                    down: true,
+                                });
+                                return LRESULT(1);
+                            }
+                            WM_MBUTTONUP => {
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::MouseButton {
+                                    button: 4,
+                                    down: false,
+                                });
+                                return LRESULT(1);
+                            }
+                            WM_MOUSEWHEEL => {
+                                let delta = ((info.mouseData >> 16) & 0xFFFF) as i16;
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::MouseWheel {
+                                    horizontal: false,
+                                    delta,
+                                });
+                                return LRESULT(1);
+                            }
+                            WM_MOUSEHWHEEL => {
+                                let delta = ((info.mouseData >> 16) & 0xFFFF) as i16;
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::MouseWheel {
+                                    horizontal: true,
+                                    delta,
+                                });
+                                return LRESULT(1);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        CallNextHookEx(HHOOK::default(), code, wparam, lparam)
+    }
+
+    unsafe extern "system" fn uc_keyboard_hook_proc(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 {
+            if let Ok(guard) = UC_HOOK_CTX.try_lock() {
+                if let Some(ctx) = guard.as_ref() {
+                    if ctx.capturing.load(Ordering::Relaxed) {
+                        let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+                        let msg = wparam.0 as u32;
+                        let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                        let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+                        if down || up {
+                            let vk = info.vkCode;
+                            let ctrl =
+                                (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                            let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+                            let shift =
+                                (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+
+                            // Emergency release: Win key, Alt+Tab, or Ctrl+Alt+Escape / Ctrl+Escape
+                            let is_emergency = vk == VK_LWIN.0 as u32
+                                || vk == VK_RWIN.0 as u32
+                                || (vk == VK_TAB.0 as u32 && alt)
+                                || (vk == VK_ESCAPE.0 as u32 && ctrl);
+                            if is_emergency {
+                                ctx.capturing.store(false, Ordering::SeqCst);
+                                let _ = ctx.tx.send(UniversalControlNativeEvent::EmergencyRelease);
+                                return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+                            }
+
+                            let _ = ctx.tx.send(UniversalControlNativeEvent::Key {
+                                vk,
+                                down,
+                                ctrl,
+                                alt,
+                                shift,
+                            });
+                            return LRESULT(1);
+                        }
+                    }
+                }
+            }
+        }
+        CallNextHookEx(HHOOK::default(), code, wparam, lparam)
+    }
+
+    pub fn start_universal_control_hook<F>(on_event: F) -> UniversalControlHookHandle
+    where
+        F: Fn(UniversalControlNativeEvent) + Send + Sync + 'static,
+    {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let capturing = Arc::new(AtomicBool::new(false));
+        let anchor_x = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let anchor_y = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let thread_id = Arc::new(std::sync::atomic::AtomicU32::new(0));
+
+        let (tx, rx) = mpsc::channel::<UniversalControlNativeEvent>();
+        let stop_dispatch = stop_flag.clone();
+        let _ = thread::Builder::new()
+            .name("vela-uc-dispatch".to_string())
+            .spawn(move || {
+                while !stop_dispatch.load(Ordering::Relaxed) {
+                    match rx.recv_timeout(Duration::from_millis(80)) {
+                        Ok(ev) => on_event(ev),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+
+        let ctx = Arc::new(UcHookContext {
+            capturing: capturing.clone(),
+            anchor_x: anchor_x.clone(),
+            anchor_y: anchor_y.clone(),
+            tx,
+        });
+        let stop_hook = stop_flag.clone();
+        let tid_slot = thread_id.clone();
+        let _ = thread::Builder::new()
+            .name("vela-uc-hook".to_string())
+            .spawn(move || {
+                unsafe {
+                    tid_slot.store(GetCurrentThreadId(), Ordering::SeqCst);
+                    *UC_HOOK_CTX.lock().unwrap() = Some(ctx);
+
+                    let mh = SetWindowsHookExW(
+                        WH_MOUSE_LL,
+                        Some(uc_mouse_hook_proc),
+                        HINSTANCE::default(),
+                        0,
+                    )
+                    .ok();
+                    let kh = SetWindowsHookExW(
+                        WH_KEYBOARD_LL,
+                        Some(uc_keyboard_hook_proc),
+                        HINSTANCE::default(),
+                        0,
+                    )
+                    .ok();
+
+                    let mut msg = MSG::default();
+                    while !stop_hook.load(Ordering::Relaxed) && GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+
+                    if let Some(h) = mh {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
+                    if let Some(h) = kh {
+                        let _ = UnhookWindowsHookEx(h);
+                    }
+                    *UC_HOOK_CTX.lock().unwrap() = None;
+                    tid_slot.store(0, Ordering::SeqCst);
+                }
+            });
+
+        UniversalControlHookHandle {
+            stop_flag,
+            capturing,
+            anchor_x,
+            anchor_y,
+            thread_id,
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2366,6 +2688,21 @@ mod imp {
     pub fn inject_continuity_input(_events: &[crate::continuity::ContinuityInputEvent]) -> bool {
         false
     }
+
+    pub fn set_cursor_pos(_x: i32, _y: i32) {}
+
+    pub fn start_universal_control_hook<F>(_on_event: F) -> UniversalControlHookHandle
+    where
+        F: Fn(UniversalControlNativeEvent) + Send + Sync + 'static,
+    {
+        UniversalControlHookHandle {
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            capturing: Arc::new(AtomicBool::new(false)),
+            anchor_x: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            anchor_y: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            thread_id: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        }
+    }
 }
 
 pub use imp::{
@@ -2374,9 +2711,10 @@ pub use imp::{
     install_overlay_noactivate_subclass, is_overlay_click_through, is_start_on_login_enabled,
     is_system_dark_mode, launch_installer_exe, open_external_url, open_path, primary_monitor_bounds, primary_work_area,
     read_clipboard_image_png, read_clipboard_text, refresh_explorer,
-    remove_overlay_noactivate_subclass, reveal_in_folder, set_overlay_interactive_hover,
-    set_start_on_login, show_overlay_noactivate, show_overlay_noactivate_below,
-    start_clipboard_watcher, start_drag_edge_watcher, start_file_drag, start_native_drag_probe,
+    remove_overlay_noactivate_subclass, reveal_in_folder, set_cursor_pos,
+    set_overlay_interactive_hover, set_start_on_login, show_overlay_noactivate,
+    show_overlay_noactivate_below, start_clipboard_watcher, start_drag_edge_watcher,
+    start_file_drag, start_native_drag_probe, start_universal_control_hook,
     trim_process_working_set, write_clipboard_files, write_clipboard_image_file,
     write_clipboard_image_png, write_clipboard_text, NativeDragProbeHandle,
 };

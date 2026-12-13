@@ -12,6 +12,7 @@ pub mod linux_ipc;
 #[cfg(target_os = "linux")]
 pub mod linux_native;
 pub mod mime;
+pub mod phone_mirror;
 pub mod prober;
 pub mod protocol;
 pub mod receiver;
@@ -19,6 +20,7 @@ pub mod sender;
 pub mod state;
 pub mod tab_handoff;
 pub mod tls;
+pub mod universal_control;
 pub mod updater;
 pub mod webcam;
 #[cfg(target_os = "linux")]
@@ -167,6 +169,15 @@ pub fn run() {
             vela_webcam_toggle_mirror,
             vela_webcam_register_driver,
             vela_webcam_unregister_driver,
+            vela_mirror_start,
+            vela_mirror_stop,
+            vela_mirror_set_screen_off,
+            vela_mirror_input,
+            vela_set_universal_control_enabled,
+            vela_set_universal_control_edge,
+            vela_set_universal_control_sensitivity,
+            vela_universal_control_engage,
+            vela_universal_control_release,
         ])
         .setup(move |app| {
             let core_state = app.state::<Arc<VelaCore>>();

@@ -4,7 +4,11 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type {
   DesktopStateSnapshot,
   InteractiveRect,
+  MirrorInputEvent,
   NativeDragPreview,
+  PhoneMirrorSnapshot,
+  PhoneMirrorStartOptions,
+  UniversalControlSnapshot,
   UpdateStateSnapshot,
   VelaApi,
   WebcamSnapshot,
@@ -724,6 +728,45 @@ const api: VelaApi = {
   webcamUnregisterDriver: async () => {
     if (!isTauriRuntime()) return { ok: true };
     return invoke<{ ok: boolean; error?: string }>('vela_webcam_unregister_driver');
+  },
+
+  mirrorStart: async (opts?: PhoneMirrorStartOptions) => {
+    return invoke<PhoneMirrorSnapshot>('vela_mirror_start', { opts: opts ?? null });
+  },
+
+  mirrorStop: async () => {
+    return invoke<PhoneMirrorSnapshot>('vela_mirror_stop');
+  },
+
+  mirrorSetScreenOff: async (off: boolean) => {
+    return invoke<PhoneMirrorSnapshot>('vela_mirror_set_screen_off', { off });
+  },
+
+  mirrorInput: async (event: MirrorInputEvent) => {
+    if (!isTauriRuntime()) return true;
+    return invoke<boolean>('vela_mirror_input', { event });
+  },
+
+  setUniversalControlEnabled: async (enabled: boolean) => {
+    return invoke<UniversalControlSnapshot>('vela_set_universal_control_enabled', { enabled });
+  },
+
+  setUniversalControlEdge: async (edge: 'right' | 'left') => {
+    return invoke<UniversalControlSnapshot>('vela_set_universal_control_edge', { edge });
+  },
+
+  setUniversalControlSensitivity: async (sensitivity: number) => {
+    return invoke<UniversalControlSnapshot>('vela_set_universal_control_sensitivity', {
+      sensitivity,
+    });
+  },
+
+  universalControlEngage: async () => {
+    return invoke<UniversalControlSnapshot>('vela_universal_control_engage');
+  },
+
+  universalControlRelease: async () => {
+    return invoke<UniversalControlSnapshot>('vela_universal_control_release');
   },
 
   onNativeDragPreview: (cb: (preview: NativeDragPreview) => void) => {

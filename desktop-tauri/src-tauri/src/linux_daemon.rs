@@ -1332,6 +1332,73 @@ async fn dispatch_rpc(
         "vela_webcam_unregister_driver" => {
             Ok(serde_json::to_value(core.webcam_unregister_driver().await).unwrap())
         }
+        "vela_mirror_start" => {
+            #[derive(Deserialize, Default)]
+            struct A {
+                #[serde(default)]
+                opts: Option<crate::phone_mirror::PhoneMirrorStartOptions>,
+            }
+            let a: A = parse_args(args).unwrap_or_default();
+            core.mirror_start(a.opts.unwrap_or(crate::phone_mirror::PhoneMirrorStartOptions {
+                serial: None,
+                device_name: None,
+                max_size: None,
+                bitrate_mbps: None,
+                fps: None,
+                codec: None,
+                screen_off: None,
+            }))
+            .await
+            .map(|snap| serde_json::to_value(snap).unwrap())
+        }
+        "vela_mirror_stop" => Ok(serde_json::to_value(core.mirror_stop()).unwrap()),
+        "vela_mirror_set_screen_off" => {
+            #[derive(Deserialize)]
+            struct A {
+                off: bool,
+            }
+            let a: A = parse_args(args)?;
+            core.mirror_set_screen_off(a.off)
+                .map(|snap| serde_json::to_value(snap).unwrap())
+        }
+        "vela_mirror_input" => {
+            #[derive(Deserialize)]
+            struct A {
+                event: crate::phone_mirror::MirrorInputEvent,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.mirror_input(a.event)).unwrap())
+        }
+        "vela_set_universal_control_enabled" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_universal_control_enabled(a.enabled).await).unwrap())
+        }
+        "vela_set_universal_control_edge" => {
+            #[derive(Deserialize)]
+            struct A {
+                edge: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_universal_control_edge(&a.edge)).unwrap())
+        }
+        "vela_set_universal_control_sensitivity" => {
+            #[derive(Deserialize)]
+            struct A {
+                sensitivity: f32,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_universal_control_sensitivity(a.sensitivity)).unwrap())
+        }
+        "vela_universal_control_engage" => core
+            .universal_control_engage()
+            .map(|snap| serde_json::to_value(snap).unwrap()),
+        "vela_universal_control_release" => {
+            Ok(serde_json::to_value(core.universal_control_release()).unwrap())
+        }
         "vela_set_auto_check_updates" => {
             #[derive(Deserialize)]
             struct A {

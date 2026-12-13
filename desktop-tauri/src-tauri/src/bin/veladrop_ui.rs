@@ -1286,6 +1286,106 @@ async fn vela_webcam_unregister_driver(
         .await
 }
 
+#[tauri::command]
+async fn vela_webcam_toggle_mirror(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_webcam_toggle_mirror", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_mirror_start(
+    client: State<'_, Arc<UiBridgeClient>>,
+    opts: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_mirror_start", serde_json::json!({ "opts": opts }))
+        .await
+}
+
+#[tauri::command]
+async fn vela_mirror_stop(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client.rpc_raw("vela_mirror_stop", serde_json::json!({})).await
+}
+
+#[tauri::command]
+async fn vela_mirror_set_screen_off(
+    client: State<'_, Arc<UiBridgeClient>>,
+    off: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_mirror_set_screen_off", serde_json::json!({ "off": off }))
+        .await
+}
+
+#[tauri::command]
+async fn vela_mirror_input(
+    client: State<'_, Arc<UiBridgeClient>>,
+    event: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_mirror_input", serde_json::json!({ "event": event }))
+        .await
+}
+
+#[tauri::command]
+async fn vela_set_universal_control_enabled(
+    client: State<'_, Arc<UiBridgeClient>>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_universal_control_enabled",
+            serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_set_universal_control_edge(
+    client: State<'_, Arc<UiBridgeClient>>,
+    edge: String,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_set_universal_control_edge", serde_json::json!({ "edge": edge }))
+        .await
+}
+
+#[tauri::command]
+async fn vela_set_universal_control_sensitivity(
+    client: State<'_, Arc<UiBridgeClient>>,
+    sensitivity: f32,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_universal_control_sensitivity",
+            serde_json::json!({ "sensitivity": sensitivity }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_universal_control_engage(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_universal_control_engage", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_universal_control_release(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_universal_control_release", serde_json::json!({}))
+        .await
+}
+
 #[cfg(target_os = "linux")]
 fn main() {
     let (client, read_stream) = match UiBridgeClient::connect() {
@@ -1401,8 +1501,18 @@ fn main() {
             vela_webcam_stop,
             vela_webcam_switch_camera,
             vela_webcam_rotate,
+            vela_webcam_toggle_mirror,
             vela_webcam_register_driver,
             vela_webcam_unregister_driver,
+            vela_mirror_start,
+            vela_mirror_stop,
+            vela_mirror_set_screen_off,
+            vela_mirror_input,
+            vela_set_universal_control_enabled,
+            vela_set_universal_control_edge,
+            vela_set_universal_control_sensitivity,
+            vela_universal_control_engage,
+            vela_universal_control_release,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();

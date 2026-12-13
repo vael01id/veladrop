@@ -818,3 +818,81 @@ pub async fn vela_webcam_unregister_driver(
 ) -> Result<OkResult, String> {
     Ok(core.webcam_unregister_driver().await)
 }
+
+#[tauri::command]
+pub async fn vela_mirror_start(
+    core: State<'_, Arc<VelaCore>>,
+    opts: Option<crate::phone_mirror::PhoneMirrorStartOptions>,
+) -> Result<crate::phone_mirror::PhoneMirrorSnapshot, String> {
+    core.mirror_start(opts.unwrap_or(crate::phone_mirror::PhoneMirrorStartOptions {
+        serial: None,
+        device_name: None,
+        max_size: None,
+        bitrate_mbps: None,
+        fps: None,
+        codec: None,
+        screen_off: None,
+    }))
+    .await
+}
+
+#[tauri::command]
+pub fn vela_mirror_stop(
+    core: State<'_, Arc<VelaCore>>,
+) -> crate::phone_mirror::PhoneMirrorSnapshot {
+    core.mirror_stop()
+}
+
+#[tauri::command]
+pub fn vela_mirror_set_screen_off(
+    core: State<'_, Arc<VelaCore>>,
+    off: bool,
+) -> Result<crate::phone_mirror::PhoneMirrorSnapshot, String> {
+    core.mirror_set_screen_off(off)
+}
+
+#[tauri::command]
+pub fn vela_mirror_input(
+    core: State<'_, Arc<VelaCore>>,
+    event: crate::phone_mirror::MirrorInputEvent,
+) -> bool {
+    core.mirror_input(event)
+}
+
+#[tauri::command]
+pub async fn vela_set_universal_control_enabled(
+    core: State<'_, Arc<VelaCore>>,
+    enabled: bool,
+) -> Result<crate::universal_control::UniversalControlSnapshot, String> {
+    Ok(core.set_universal_control_enabled(enabled).await)
+}
+
+#[tauri::command]
+pub fn vela_set_universal_control_edge(
+    core: State<'_, Arc<VelaCore>>,
+    edge: String,
+) -> crate::universal_control::UniversalControlSnapshot {
+    core.set_universal_control_edge(&edge)
+}
+
+#[tauri::command]
+pub fn vela_set_universal_control_sensitivity(
+    core: State<'_, Arc<VelaCore>>,
+    sensitivity: f32,
+) -> crate::universal_control::UniversalControlSnapshot {
+    core.set_universal_control_sensitivity(sensitivity)
+}
+
+#[tauri::command]
+pub fn vela_universal_control_engage(
+    core: State<'_, Arc<VelaCore>>,
+) -> Result<crate::universal_control::UniversalControlSnapshot, String> {
+    core.universal_control_engage()
+}
+
+#[tauri::command]
+pub fn vela_universal_control_release(
+    core: State<'_, Arc<VelaCore>>,
+) -> crate::universal_control::UniversalControlSnapshot {
+    core.universal_control_release()
+}

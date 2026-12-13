@@ -214,6 +214,8 @@ pub struct VelaCore {
     pub sender: Arc<BeamSender>,
     pub wireless_adb: Arc<crate::wireless_adb::WirelessAdbManager>,
     pub webcam: Arc<crate::webcam::WebcamManager>,
+    pub phone_mirror: Arc<crate::phone_mirror::PhoneMirrorManager>,
+    pub universal_control: Arc<crate::universal_control::UniversalControlManager>,
     discovery: RwLock<Option<LanDiscoveryHandle>>,
     ble_service: RwLock<Option<BleService>>,
     drag_watcher: RwLock<Option<DragWatcherHandle>>,
@@ -356,6 +358,11 @@ impl VelaCore {
                 config.wireless_adb_auto_connect,
             ),
             webcam: crate::webcam::WebcamSnapshot::default(),
+            phone_mirror: crate::phone_mirror::PhoneMirrorSnapshot::default(),
+            universal_control: crate::universal_control::UniversalControlSnapshot::disabled(
+                &config.universal_control_edge,
+                config.universal_control_sensitivity,
+            ),
         }));
 
         #[cfg(feature = "tauri-ui")]
@@ -512,18 +519,61 @@ impl VelaCore {
             },
         );
 
+        let st_pm = state.clone();
+        let app_pm = app_handle.clone();
+        let phone_mirror = crate::phone_mirror::PhoneMirrorManager::new(move |pm_snap| {
+            let full_snap = {
+                let mut g = st_pm.write().unwrap();
+                g.phone_mirror = pm_snap;
+                g.build_snapshot()
+            };
+            emit_state_slot(&app_pm, &full_snap);
+        });
+
+        let st_uc = state.clone();
+        let app_uc = app_handle.clone();
+        let universal_control = crate::universal_control::UniversalControlManager::new(
+            config.universal_control_enabled,
+            config.universal_control_edge.clone(),
+            config.universal_control_sensitivity,
+            move |uc_snap| {
+                let full_snap = {
+                    let mut g = st_uc.write().unwrap();
+                    g.universal_control = uc_snap;
+                    g.build_snapshot()
+                };
+                emit_state_slot(&app_uc, &full_snap);
+            },
+        );
+        {
+            state.write().unwrap().universal_control = universal_control.snapshot();
+        }
+
         let st_adb = state.clone();
         let app_adb = app_handle.clone();
+        let uc_for_adb = universal_control.clone();
         let wireless_adb = crate::wireless_adb::WirelessAdbManager::new(
             config.wireless_adb_enabled,
             config.wireless_adb_auto_connect,
             move |adb_snap| {
-                let full_snap = {
+                let first_serial = adb_snap.connected_devices.first().cloned();
+                let (full_snap, phone_name) = {
                     let mut g = st_adb.write().unwrap();
                     g.wireless_adb = adb_snap;
-                    g.build_snapshot()
+                    let name = g
+                        .enriched_devices
+                        .iter()
+                        .find(|d| d.device.kind == DeviceKind::Phone && d.device.online)
+                        .map(|d| d.device.name.clone());
+                    (g.build_snapshot(), name)
                 };
                 emit_state_slot(&app_adb, &full_snap);
+                if uc_for_adb.snapshot().enabled {
+                    let uc = uc_for_adb.clone();
+                    spawn_bg(async move {
+                        let _ = uc.sync_adb_target(first_serial, phone_name).await;
+                    });
+                }
             },
         );
 
@@ -539,6 +589,8 @@ impl VelaCore {
             sender,
             wireless_adb,
             webcam,
+            phone_mirror,
+            universal_control,
             discovery: RwLock::new(None),
             ble_service: RwLock::new(None),
             drag_watcher: RwLock::new(None),
@@ -1065,6 +1117,8 @@ impl VelaCore {
         if let Some(b) = self.ble_service.write().unwrap().take() {
             b.stop();
         }
+        let _ = self.phone_mirror.stop_session();
+        self.universal_control.teardown_runtime();
         #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
@@ -5859,6 +5913,188 @@ impl VelaCore {
                 error: Some(e),
             },
         }
+    }
+
+    // ==================== 10.4 PHONE MIRRORING ====================
+
+    pub fn show_mirror_window(self: &Arc<Self>, title: &str) {
+        #[cfg(feature = "tauri-ui")]
+        {
+            let Some(app) = self.app_handle.read().unwrap().clone() else {
+                return;
+            };
+            self.cancel_idle_teardown();
+            if let Some(existing) = app.get_webview_window("mirror") {
+                let _ = existing.show();
+                let _ = existing.set_focus();
+                self.broadcast_state();
+                return;
+            }
+            let builder = WebviewWindowBuilder::new(
+                &app,
+                "mirror",
+                WebviewUrl::App("index.html#mirror".into()),
+            )
+            .title(title)
+            .inner_size(400.0, 820.0)
+            .min_inner_size(320.0, 560.0)
+            .resizable(true)
+            .decorations(true)
+            .visible(true);
+
+            if let Ok(win) = builder.build() {
+                let core_close = self.clone();
+                win.on_window_event(move |ev| {
+                    if matches!(
+                        ev,
+                        tauri::WindowEvent::CloseRequested { .. }
+                            | tauri::WindowEvent::Destroyed
+                    ) {
+                        let _ = core_close.phone_mirror.stop_session();
+                        core_close.schedule_idle_trim();
+                    }
+                });
+                let _ = win.set_focus();
+                self.broadcast_state();
+            }
+        }
+        #[cfg(not(feature = "tauri-ui"))]
+        let _ = title;
+    }
+
+    pub fn close_mirror_window(&self) {
+        #[cfg(feature = "tauri-ui")]
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            if let Some(win) = app.get_webview_window("mirror") {
+                let _ = win.destroy();
+            }
+        }
+        self.schedule_idle_trim();
+    }
+
+    pub async fn mirror_start(
+        self: &Arc<Self>,
+        opts: crate::phone_mirror::PhoneMirrorStartOptions,
+    ) -> Result<crate::phone_mirror::PhoneMirrorSnapshot, String> {
+        let mut connected = self.wireless_adb.snapshot().connected_devices;
+        if connected.is_empty() && opts.serial.is_none() {
+            // Try a quick auto-connect if Wireless ADB has discovered endpoints
+            let _ = self.wireless_adb.connect_now(None).await;
+            connected = self.wireless_adb.snapshot().connected_devices;
+        }
+        let mut resolved_opts = opts;
+        if resolved_opts.device_name.is_none() {
+            resolved_opts.device_name = self
+                .state
+                .read()
+                .unwrap()
+                .enriched_devices
+                .iter()
+                .find(|d| d.device.kind == DeviceKind::Phone && d.device.online)
+                .map(|d| d.device.name.clone());
+        }
+        let title = resolved_opts
+            .device_name
+            .as_deref()
+            .map(|n| format!("Vela Mirror - {n}"))
+            .unwrap_or_else(|| "Vela Mirror".to_string());
+        let snap = self
+            .phone_mirror
+            .start_session(resolved_opts, connected)
+            .await?;
+        self.show_mirror_window(&title);
+        Ok(snap)
+    }
+
+    pub fn mirror_stop(&self) -> crate::phone_mirror::PhoneMirrorSnapshot {
+        let snap = self.phone_mirror.stop_session();
+        self.close_mirror_window();
+        snap
+    }
+
+    pub fn mirror_set_screen_off(
+        &self,
+        off: bool,
+    ) -> Result<crate::phone_mirror::PhoneMirrorSnapshot, String> {
+        self.phone_mirror.set_screen_off(off)
+    }
+
+    pub fn mirror_input(&self, event: crate::phone_mirror::MirrorInputEvent) -> bool {
+        self.phone_mirror.handle_input(event)
+    }
+
+    // ==================== 10.6a PC -> HP UNIVERSAL CONTROL ====================
+
+    pub async fn set_universal_control_enabled(
+        &self,
+        enabled: bool,
+    ) -> crate::universal_control::UniversalControlSnapshot {
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                universal_control_enabled: Some(enabled),
+                ..Default::default()
+            },
+        );
+        let serial = self
+            .wireless_adb
+            .snapshot()
+            .connected_devices
+            .into_iter()
+            .next();
+        let phone_name = self
+            .state
+            .read()
+            .unwrap()
+            .enriched_devices
+            .iter()
+            .find(|d| d.device.kind == DeviceKind::Phone && d.device.online)
+            .map(|d| d.device.name.clone());
+        self.universal_control
+            .set_enabled(enabled, serial, phone_name)
+            .await
+    }
+
+    pub fn set_universal_control_edge(
+        &self,
+        edge: &str,
+    ) -> crate::universal_control::UniversalControlSnapshot {
+        let snap = self.universal_control.set_edge(edge);
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                universal_control_edge: Some(snap.edge.clone()),
+                ..Default::default()
+            },
+        );
+        snap
+    }
+
+    pub fn set_universal_control_sensitivity(
+        &self,
+        sensitivity: f32,
+    ) -> crate::universal_control::UniversalControlSnapshot {
+        let snap = self.universal_control.set_sensitivity(sensitivity);
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                universal_control_sensitivity: Some(snap.sensitivity),
+                ..Default::default()
+            },
+        );
+        snap
+    }
+
+    pub fn universal_control_engage(
+        &self,
+    ) -> Result<crate::universal_control::UniversalControlSnapshot, String> {
+        self.universal_control.engage_manual()
+    }
+
+    pub fn universal_control_release(
+        &self,
+    ) -> crate::universal_control::UniversalControlSnapshot {
+        self.universal_control.release_control()
     }
 
     #[allow(clippy::too_many_arguments)]

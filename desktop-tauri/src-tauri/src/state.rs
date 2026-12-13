@@ -72,6 +72,8 @@ pub struct AppRuntimeState {
     pub tab_handoff: crate::tab_handoff::TabHandoffSnapshot,
     pub wireless_adb: crate::wireless_adb::WirelessAdbSnapshot,
     pub webcam: crate::webcam::WebcamSnapshot,
+    pub phone_mirror: crate::phone_mirror::PhoneMirrorSnapshot,
+    pub universal_control: crate::universal_control::UniversalControlSnapshot,
 }
 
 impl AppRuntimeState {
@@ -138,6 +140,8 @@ impl AppRuntimeState {
             },
             wireless_adb: self.wireless_adb.clone(),
             webcam: self.webcam.clone(),
+            phone_mirror: self.phone_mirror.clone(),
+            universal_control: self.universal_control.clone(),
         }
     }
 

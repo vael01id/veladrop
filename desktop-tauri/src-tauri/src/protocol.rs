@@ -858,6 +858,10 @@ pub struct DesktopStateSnapshot {
     pub wireless_adb: crate::wireless_adb::WirelessAdbSnapshot,
     #[serde(default)]
     pub webcam: crate::webcam::WebcamSnapshot,
+    #[serde(default)]
+    pub phone_mirror: crate::phone_mirror::PhoneMirrorSnapshot,
+    #[serde(default)]
+    pub universal_control: crate::universal_control::UniversalControlSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

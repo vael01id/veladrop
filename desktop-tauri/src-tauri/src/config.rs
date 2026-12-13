@@ -35,6 +35,9 @@ pub struct DesktopConfig {
     pub tab_handoff_token: String,
     pub wireless_adb_enabled: bool,
     pub wireless_adb_auto_connect: bool,
+    pub universal_control_enabled: bool,
+    pub universal_control_edge: String,
+    pub universal_control_sensitivity: f32,
     pub last_update_check_at: Option<u64>,
     pub dismissed_update_version: Option<String>,
     pub active_target_id: Option<String>,
@@ -97,6 +100,12 @@ pub struct StoredConfig {
     pub wireless_adb_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wireless_adb_auto_connect: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universal_control_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universal_control_edge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universal_control_sensitivity: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_update_check_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -449,6 +458,20 @@ pub fn load_config() -> DesktopConfig {
         tab_handoff_token,
         wireless_adb_enabled: stored.wireless_adb_enabled.unwrap_or(false),
         wireless_adb_auto_connect: stored.wireless_adb_auto_connect.unwrap_or(true),
+        universal_control_enabled: stored.universal_control_enabled.unwrap_or(false),
+        universal_control_edge: crate::universal_control::UniversalControlEdge::parse(
+            stored
+                .universal_control_edge
+                .as_deref()
+                .unwrap_or(crate::universal_control::DEFAULT_UC_EDGE),
+        )
+        .as_str()
+        .to_string(),
+        universal_control_sensitivity: crate::universal_control::clamp_uc_sensitivity(
+            stored
+                .universal_control_sensitivity
+                .unwrap_or(crate::universal_control::DEFAULT_UC_SENSITIVITY),
+        ),
         last_update_check_at: stored.last_update_check_at,
         dismissed_update_version: stored
             .dismissed_update_version
