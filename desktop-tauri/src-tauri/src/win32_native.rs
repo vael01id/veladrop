@@ -348,11 +348,11 @@ mod imp {
         } else {
             1.0
         };
-        let top_y = (200.0 * s).round().max(200.0) as i32;
-        let min_upward_px = (20.0 * s).round().max(20.0) as i32;
-        let leave_y = (340.0 * s).round().max(340.0) as i32;
-        let center_min_x = (primary_w as f64 * 0.15).round() as i32;
-        let center_max_x = (primary_w as f64 * 0.85).round() as i32;
+        let top_y = (280.0 * s).round().max(280.0) as i32;
+        let min_upward_px = (16.0 * s).round().max(16.0) as i32;
+        let leave_y = (420.0 * s).round().max(420.0) as i32;
+        let center_min_x = (primary_w as f64 * 0.10).round() as i32;
+        let center_max_x = (primary_w as f64 * 0.90).round() as i32;
         (top_y, min_upward_px, leave_y, center_min_x, center_max_x)
     }
 
@@ -448,8 +448,8 @@ mod imp {
                     }
                     was_lbutton_down = lbutton_down;
 
-                    // 16ms during active drag for instant response; 24ms idle (~0% CPU)
-                    let sleep_ms = if lbutton_down || in_top_arm { 16 } else { 24 };
+                    // 8ms during active drag for instant response; 24ms idle (~0% CPU)
+                    let sleep_ms = if lbutton_down || in_top_arm { 8 } else { 24 };
                     thread::sleep(Duration::from_millis(sleep_ms));
                 }
             });
@@ -2389,34 +2389,34 @@ mod tests {
     fn drag_edge_geometry_calibration_scales_with_dpi() {
         let (top_100, up_100, leave_100, min_x, max_x) =
             imp::compute_drag_edge_metrics(1920, 1.0);
-        assert_eq!(top_100, 200);
-        assert_eq!(up_100, 20);
-        assert_eq!(leave_100, 340);
-        assert_eq!(min_x, 288);
-        assert_eq!(max_x, 1632);
+        assert_eq!(top_100, 280);
+        assert_eq!(up_100, 16);
+        assert_eq!(leave_100, 420);
+        assert_eq!(min_x, 192);
+        assert_eq!(max_x, 1728);
 
         let (top_150, up_150, leave_150, _, _) = imp::compute_drag_edge_metrics(2560, 1.5);
-        assert_eq!(top_150, 300);
-        assert_eq!(up_150, 30);
-        assert_eq!(leave_150, 510);
+        assert_eq!(top_150, 420);
+        assert_eq!(up_150, 24);
+        assert_eq!(leave_150, 630);
     }
 
     #[test]
     fn upward_intent_drag_trigger_arms_and_rejects_horizontal_or_downward() {
         let (top, min_up, _leave, min_x, max_x) = imp::compute_drag_edge_metrics(1920, 1.0);
-        // Grabbing from top Explorer row (y=140) and nudging up >=20dp -> arms inside 200dp band
-        assert!(imp::should_arm_upward_drag(960, 116, Some(140), top, min_up, min_x, max_x, false));
-        // Grabbing from middle of screen (y=520) and entering y=198 right below portal dome -> arms
-        assert!(imp::should_arm_upward_drag(960, 198, Some(520), top, min_up, min_x, max_x, false));
+        // Grabbing from top Explorer row (y=140) and nudging up >=16dp -> arms inside 280dp band
+        assert!(imp::should_arm_upward_drag(960, 120, Some(140), top, min_up, min_x, max_x, false));
+        // Grabbing from middle of screen (y=520) and entering y=275 early -> arms before hitting top edge
+        assert!(imp::should_arm_upward_drag(960, 275, Some(520), top, min_up, min_x, max_x, false));
         // Horizontal drag inside top band (browser tab drag at y=20) -> MUST NOT arm
         assert!(!imp::should_arm_upward_drag(800, 20, Some(20), top, min_up, min_x, max_x, false));
-        // Tiny upward jitter (< 20dp) -> MUST NOT arm
-        assert!(!imp::should_arm_upward_drag(960, 120, Some(135), top, min_up, min_x, max_x, false));
+        // Tiny upward jitter (< 16dp) -> MUST NOT arm
+        assert!(!imp::should_arm_upward_drag(960, 125, Some(135), top, min_up, min_x, max_x, false));
         // Downward drag inside top band -> MUST NOT arm
         assert!(!imp::should_arm_upward_drag(960, 140, Some(80), top, min_up, min_x, max_x, false));
         // Active window move/resize -> MUST NOT arm
         assert!(!imp::should_arm_upward_drag(960, 100, Some(300), top, min_up, min_x, max_x, true));
-        // Outside horizontal center 15%..85% -> MUST NOT arm
+        // Outside horizontal center 10%..90% -> MUST NOT arm
         assert!(!imp::should_arm_upward_drag(100, 100, Some(300), top, min_up, min_x, max_x, false));
     }
 

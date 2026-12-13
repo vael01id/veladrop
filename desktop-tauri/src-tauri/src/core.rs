@@ -103,7 +103,7 @@ fn hide_overlay_slot(slot: &AppSlot) {
 }
 
 pub const OVERLAY_HEIGHT: i32 = 520;
-pub const PROBE_HEIGHT: i32 = 230;
+pub const PROBE_HEIGHT: i32 = 280;
 pub const PORTAL_PROBE_WIDTH: i32 = 720;
 pub const PORTAL_PROBE_HEIGHT: i32 = 350;
 pub const NATIVE_DROP_COMMIT_MAX_Y: f64 = 320.0;
@@ -780,6 +780,18 @@ impl VelaCore {
                     let mut g = core_probe.state.write().unwrap();
                     g.native_drag_preview = Some(preview.clone());
                 }
+                #[cfg(windows)]
+                {
+                    // Expand probe and open portal immediately on FileEnter before thumbnail work
+                    // so WebView2 starts rendering on millisecond 0 while cursor is still rising.
+                    core_probe.expand_and_raise_portal_probe();
+                    let core_open = core_probe.clone();
+                    spawn_bg(async move {
+                        if core_open.arm_gen.load(Ordering::SeqCst) == my_arm_gen {
+                            core_open.open_portal(true);
+                        }
+                    });
+                }
                 #[cfg(feature = "tauri-ui")]
                 if let Some(app) = core_probe.app_handle.read().unwrap().as_ref() {
                     let _ = app.emit_to("overlay", "vela:native-drag-preview", &preview);
@@ -824,18 +836,6 @@ impl VelaCore {
                             }
                         });
                     }
-                }
-                #[cfg(windows)]
-                {
-                    // Immediately expand probe HWND over the Celestial Portal drop zone before
-                    // spawning/showing WebView2 (do NOT hide probe at 140ms!).
-                    core_probe.expand_and_raise_portal_probe();
-                    let core_open = core_probe.clone();
-                    spawn_bg(async move {
-                        if core_open.arm_gen.load(Ordering::SeqCst) == my_arm_gen {
-                            core_open.open_portal(true);
-                        }
-                    });
                 }
                 #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
                 {
@@ -1769,7 +1769,7 @@ impl VelaCore {
         let st_pulse = self.state.clone();
         let app_pulse = self.app_handle.clone();
         tauri::async_runtime::spawn(async move {
-            for delay_ms in [120u64, 350u64] {
+            for delay_ms in [35u64, 110u64, 260u64] {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 if let Some(a) = app_pulse.read().unwrap().as_ref() {
                     if a.get_webview_window("overlay").is_some() {
@@ -1921,8 +1921,8 @@ impl VelaCore {
 
         // Show native 0ms Win32 IDropTarget probe HWND ONLY (0 WebView2 spawned on non-file drags!)
         let mon = win32_native::primary_monitor_bounds();
-        let probe_w = (mon.width as f64 * 0.70).round() as i32;
-        let probe_x = mon.x + (mon.width as f64 * 0.15).round() as i32;
+        let probe_w = (mon.width as f64 * 0.80).round() as i32;
+        let probe_x = mon.x + (mon.width as f64 * 0.10).round() as i32;
         let probe_h = scaled_px(PROBE_HEIGHT, mon);
         if let Some(ref probe) = *self.native_probe.read().unwrap() {
             probe.show(probe_x, mon.y, probe_w, probe_h);
@@ -6047,7 +6047,7 @@ fn schedule_idle_teardown(
 
     let my_gen = idle_gen.fetch_add(1, Ordering::SeqCst) + 1;
     spawn_bg(async move {
-        tokio::time::sleep(Duration::from_secs(6)).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
         if idle_gen.load(Ordering::SeqCst) != my_gen {
             return;
         }
