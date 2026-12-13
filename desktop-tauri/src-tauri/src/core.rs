@@ -2160,12 +2160,21 @@ impl VelaCore {
                 .filter(|r| r.width >= 20.0 && r.height >= 16.0)
                 .collect();
             if rects.is_empty() {
-                rects.push(InteractiveRect {
-                    x: (logical_w / 2.0 - 210.0).round(),
-                    y: 68.0,
-                    width: 420.0,
-                    height: 180.0,
-                });
+                if !g.mirrored_notifications.is_empty() {
+                    rects.push(InteractiveRect {
+                        x: (logical_w - 340.0).max(0.0).round(),
+                        y: 14.0,
+                        width: 324.0,
+                        height: 180.0,
+                    });
+                } else {
+                    rects.push(InteractiveRect {
+                        x: (logical_w / 2.0 - 210.0).round(),
+                        y: 68.0,
+                        width: 420.0,
+                        height: 180.0,
+                    });
+                }
             }
             if g.pending_pair
                 .as_ref()
@@ -2210,7 +2219,9 @@ impl VelaCore {
                 hit,
                 g.last_overlay_clickable,
                 g.cursor_over_card,
-                g.active_incoming.is_some() || g.active_incoming_batch.is_some(),
+                g.active_incoming.is_some()
+                    || g.active_incoming_batch.is_some()
+                    || !g.mirrored_notifications.is_empty(),
                 g.incoming_closing,
             )
         };
@@ -5036,6 +5047,7 @@ impl VelaCore {
             let mut g = self.state.write().unwrap();
             g.overlay_mode = OverlayMode::Capsule;
             g.incoming_closing = false;
+            g.cursor_over_card = false;
             g.active_incoming = Some(IncomingCapsuleState {
                 transfer_id: transfer_id.clone(),
                 from_id: from_id.clone(),
@@ -5080,8 +5092,8 @@ impl VelaCore {
             });
         }
         self.sync_overlay_window();
-        self.broadcast_state();
         self.schedule_incoming_auto_dismiss();
+        self.broadcast_state();
     }
 
     pub async fn request_continuity_capture(&self, target_id: &str, mode: &str) -> OkResult {
@@ -5162,6 +5174,7 @@ impl VelaCore {
             .otp_code
             .filter(|s| !s.trim().is_empty())
             .or_else(|| crate::continuity::extract_otp_code(&payload.title, &payload.text));
+        let ttl_ms = crate::continuity::mirrored_notification_ttl_ms(otp_code.is_some());
         let item = crate::continuity::MirroredNotification {
             id: id.clone(),
             key: payload.key.clone(),
@@ -5184,9 +5197,11 @@ impl VelaCore {
             can_reply: payload.can_reply,
             reply_hint: payload.reply_hint,
             received_at: now_ms(),
+            ttl_ms,
         };
         {
             let mut g = self.state.write().unwrap();
+            g.cursor_over_card = false;
             crate::continuity::upsert_mirrored_notification(&mut g.mirrored_notifications, item);
         }
         self.sync_overlay_window();
@@ -5200,15 +5215,44 @@ impl VelaCore {
         let idle_gen = self.idle_trim_gen.clone();
         let idle_armed = self.idle_teardown_armed.clone();
         spawn_bg(async move {
-            tokio::time::sleep(Duration::from_millis(
-                crate::continuity::MIRRORED_NOTIFICATION_TTL_MS,
-            ))
-            .await;
+            tokio::time::sleep(Duration::from_millis(ttl_ms)).await;
+            // Pause auto-dismiss while user hovers card or types an inline reply (capped at 60s)
+            let mut waited_hover_ms = 0u64;
+            while waited_hover_ms < 60_000 {
+                let (still_present, hovering) = {
+                    let g = st.read().unwrap();
+                    (
+                        g.mirrored_notifications.iter().any(|n| n.id == id),
+                        g.cursor_over_card,
+                    )
+                };
+                if !still_present {
+                    return;
+                }
+                if !hovering {
+                    if waited_hover_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                        if st.read().unwrap().cursor_over_card {
+                            waited_hover_ms += 1200;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                waited_hover_ms += 400;
+            }
             let (changed, hide) = {
                 let mut g = st.write().unwrap();
                 let before = g.mirrored_notifications.len();
                 g.mirrored_notifications.retain(|n| n.id != id);
-                (g.mirrored_notifications.len() != before, !g.has_visible_overlay_content())
+                let should_hide = !g.has_visible_overlay_content();
+                if should_hide {
+                    g.interactive_rects.clear();
+                    g.last_overlay_clickable = false;
+                    g.cursor_over_card = false;
+                }
+                (g.mirrored_notifications.len() != before, should_hide)
             };
             if changed {
                 let snap = st.read().unwrap().build_snapshot();

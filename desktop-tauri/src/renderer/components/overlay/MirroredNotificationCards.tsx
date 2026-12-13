@@ -157,6 +157,11 @@ export function MirroredNotificationCards({
             {isReplying && replyError && (
               <div className="vela-notif-error">{replyError}</div>
             )}
+            <div
+              className="vela-notif-progress"
+              style={{ animationDuration: `${item.ttlMs || (item.otpCode ? 12000 : 6000)}ms` }}
+              aria-hidden="true"
+            />
           </div>
         );
       })}

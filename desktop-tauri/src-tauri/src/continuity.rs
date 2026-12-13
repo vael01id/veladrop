@@ -8,8 +8,17 @@ pub const MAX_INPUT_BATCH_LEN: usize = 32;
 pub const MAX_INPUT_TEXT_CHARS: usize = 512;
 pub const MAX_INPUT_DELTA: i32 = 1200;
 pub const MAX_MIRRORED_NOTIFICATIONS: usize = 3;
-pub const MIRRORED_NOTIFICATION_TTL_MS: u64 = 22_000;
+pub const MIRRORED_NOTIFICATION_TTL_MS: u64 = 6_000;
+pub const MIRRORED_NOTIFICATION_OTP_TTL_MS: u64 = 12_000;
 pub const MAX_CAPTURE_UPLOAD_BYTES: usize = 24 * 1024 * 1024;
+
+pub fn mirrored_notification_ttl_ms(has_otp: bool) -> u64 {
+    if has_otp {
+        MIRRORED_NOTIFICATION_OTP_TTL_MS
+    } else {
+        MIRRORED_NOTIFICATION_TTL_MS
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +83,8 @@ pub struct MirroredNotification {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_hint: Option<String>,
     pub received_at: u64,
+    #[serde(default)]
+    pub ttl_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

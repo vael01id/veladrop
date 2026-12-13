@@ -2203,6 +2203,10 @@ async fn continuity_notification_mirror_otp_and_dismiss_sync() {
         snap.mirrored_notifications[0].otp_code.as_deref(),
         Some("619402")
     );
+    assert_eq!(
+        snap.mirrored_notifications[0].ttl_ms,
+        crate::continuity::MIRRORED_NOTIFICATION_OTP_TTL_MS
+    );
     assert!(snap.mirrored_notifications[0].can_reply);
 
     // Remote dismissal clears local state synchronously

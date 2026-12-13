@@ -147,6 +147,7 @@ export interface MirroredNotification {
   canReply: boolean;
   replyHint?: string;
   receivedAt: number;
+  ttlMs?: number;
 }
 
 export interface PassiveNotice {

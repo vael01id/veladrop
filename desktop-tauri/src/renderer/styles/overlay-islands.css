@@ -1385,7 +1385,8 @@
 
 .vela-notif-card {
   position: relative;
-  padding: 10px 12px;
+  overflow: hidden;
+  padding: 10px 12px 11px;
   border-radius: 16px;
   background: rgba(20, 23, 30, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.11);
@@ -1529,5 +1530,33 @@
 .vela-notif-error {
   font-size: 11px;
   color: #e57373;
+}
+
+.vela-notif-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(214, 221, 232, 0.45);
+  transform-origin: left center;
+  animation-name: velaNotifDrain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  pointer-events: none;
+}
+
+.vela-notif-card:hover .vela-notif-progress,
+.vela-notif-card:focus-within .vela-notif-progress {
+  animation-play-state: paused;
+}
+
+@keyframes velaNotifDrain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
 }
 
