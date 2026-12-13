@@ -109,14 +109,15 @@ const OTP_KEYWORDS: &[&str] = &[
     "mfa",
 ];
 
-fn is_otp_digit_boundary(prev: Option<char>, next: Option<char>) -> bool {
+fn is_otp_digit_boundary(prev: Option<char>, next: Option<char>, next2: Option<char>) -> bool {
     let ok_prev = match prev {
         None => true,
         Some(c) => !c.is_ascii_alphanumeric() && c != '+' && c != '.' && c != ',' && c != '/' && c != ':',
     };
+    let is_decimal_sep = matches!(next, Some('.' | ',')) && next2.map(|c| c.is_ascii_digit()).unwrap_or(false);
     let ok_next = match next {
         None => true,
-        Some(c) => !c.is_ascii_alphanumeric() && c != '.' && c != ',' && c != '/' && c != ':',
+        Some(c) => !c.is_ascii_alphanumeric() && !is_decimal_sep && c != '/' && c != ':',
     };
     ok_prev && ok_next
 }
@@ -163,7 +164,8 @@ pub fn extract_otp_code(title: &str, text: &str) -> Option<String> {
             }
             let prev = if start > 0 { Some(chars[start - 1]) } else { None };
             let next = if end < chars.len() { Some(chars[end]) } else { None };
-            if (4..=8).contains(&digits.len()) && is_otp_digit_boundary(prev, next) {
+            let next2 = if end + 1 < chars.len() { Some(chars[end + 1]) } else { None };
+            if (4..=8).contains(&digits.len()) && is_otp_digit_boundary(prev, next, next2) {
                 // Skip obvious calendar years like 2024..2035 unless 6+ digits
                 let is_year = digits.len() == 4
                     && digits
@@ -445,7 +447,7 @@ mod tests {
             Some("482910".to_string())
         );
         assert_eq!(
-            extract_otp_code("BCA", "Kode OTP login Anda 739104 jangan dibagikan"),
+            extract_otp_code("BCA", "Kode OTP login Anda adalah 739104. Jangan bagikan."),
             Some("739104".to_string())
         );
         assert_eq!(

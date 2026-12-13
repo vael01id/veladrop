@@ -138,7 +138,7 @@ class BeamTransferEngine(
         path: String,
         jsonBody: String,
     ): Result<String> = withContext(Dispatchers.IO) {
-        val token = repo.getPairedSecret(target.deviceId).orEmpty()
+        val token = repo.getPairedPeer(target.deviceId)?.sharedSecret.orEmpty()
         if (token.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Device not paired"))
         }
@@ -174,7 +174,7 @@ class BeamTransferEngine(
         mime: String,
         extraHeaders: Map<String, String> = emptyMap(),
     ): Result<String> = withContext(Dispatchers.IO) {
-        val token = repo.getPairedSecret(target.deviceId).orEmpty()
+        val token = repo.getPairedPeer(target.deviceId)?.sharedSecret.orEmpty()
         if (token.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Device not paired"))
         }

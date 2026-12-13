@@ -11,9 +11,10 @@ object OtpExtractor {
         "konfirm", "confirm", "sandi", "one-time", "onetime", "2fa", "mfa",
     )
 
-    private fun isValidBoundary(prev: Char?, next: Char?): Boolean {
+    private fun isValidBoundary(prev: Char?, next: Char?, next2: Char?): Boolean {
         val okPrev = prev == null || (!prev.isLetterOrDigit() && prev !in charArrayOf('+', '.', ',', '/', ':'))
-        val okNext = next == null || (!next.isLetterOrDigit() && next !in charArrayOf('.', ',', '/', ':'))
+        val isDecimalDot = (next == '.' || next == ',') && (next2?.isDigit() == true)
+        val okNext = next == null || (!next.isLetterOrDigit() && !isDecimalDot && next !in charArrayOf('/', ':'))
         return okPrev && okNext
     }
 
@@ -53,8 +54,9 @@ object OtpExtractor {
                 }
                 val prev = if (start > 0) combined[start - 1] else null
                 val next = if (end < combined.length) combined[end] else null
+                val next2 = if (end + 1 < combined.length) combined[end + 1] else null
                 val digits = sb.toString()
-                if (digits.length in 4..8 && isValidBoundary(prev, next)) {
+                if (digits.length in 4..8 && isValidBoundary(prev, next, next2)) {
                     val isYear = digits.length == 4 && (digits.toIntOrNull() in 2020..2039)
                     if (!isYear) return digits
                 }

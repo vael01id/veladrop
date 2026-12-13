@@ -493,7 +493,6 @@ private fun RemoteIconPill(
     onClick: () -> Unit,
 ) {
     val palette = HmosTheme.colors
-    BackHandler(onBack = onClose)
     Box(
         modifier = Modifier
             .size(34.dp)
@@ -519,7 +518,6 @@ private fun MediaControlButton(
     onClick: () -> Unit,
 ) {
     val palette = HmosTheme.colors
-    BackHandler(onBack = onClose)
     Box(
         modifier = Modifier
             .size(38.dp)
@@ -542,7 +540,6 @@ private fun ShortcutChip(
     onClick: () -> Unit,
 ) {
     val palette = HmosTheme.colors
-    BackHandler(onBack = onClose)
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
