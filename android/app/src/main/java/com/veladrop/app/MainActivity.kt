@@ -468,7 +468,7 @@ class MainActivity : ComponentActivity() {
                             app.showToast("No paired PC online")
                         } else {
                             app.appScope.launch {
-                                val lanIp = com.veladrop.app.net.NetworkUtils.getLocalLanIp().orEmpty()
+                                val lanIp = com.veladrop.app.net.NetworkUtils.detectLanIp()
                                 app.continuityClient.sendWirelessAdbHint(
                                     target = targetPc,
                                     ip = lanIp,

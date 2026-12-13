@@ -32,10 +32,10 @@ import com.veladrop.app.net.RemoteTabHandoff
 import com.veladrop.app.net.TabHandoffHelper
 import com.veladrop.app.ui.components.CelestialDialog
 import com.veladrop.app.ui.components.CelestialGlassCard
-import com.veladrop.app.ui.components.CelestialPalette
 import com.veladrop.app.ui.components.CelestialTextField
 import com.veladrop.app.ui.components.PearlPrimaryButton
 import com.veladrop.app.ui.components.QuietGlassButton
+import com.veladrop.app.ui.theme.HmosTheme
 
 @Composable
 internal fun ContinueTabHandoffBar(
@@ -44,7 +44,7 @@ internal fun ContinueTabHandoffBar(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = CelestialPalette
+    val palette = HmosTheme.colors
     CelestialGlassCard(
         modifier = modifier.fillMaxWidth(),
         cornerRadius = 16.dp,

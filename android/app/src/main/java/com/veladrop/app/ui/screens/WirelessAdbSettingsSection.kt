@@ -26,9 +26,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.veladrop.app.net.WirelessAdbHelper
-import com.veladrop.app.ui.components.CelestialPalette
 import com.veladrop.app.ui.components.CelestialSwitch
 import com.veladrop.app.ui.components.QuietGlassButton
+import com.veladrop.app.ui.theme.HmosTheme
 
 @Composable
 internal fun WirelessAdbSettingsSection(
@@ -36,7 +36,7 @@ internal fun WirelessAdbSettingsSection(
     onToggleEnabled: (Boolean) -> Unit,
     onNotifyPcScan: () -> Unit,
 ) {
-    val palette = CelestialPalette
+    val palette = HmosTheme.colors
     val context = LocalContext.current
     var statusTick by remember { mutableIntStateOf(0) }
     val hasGrant = remember(enabled, statusTick) {
