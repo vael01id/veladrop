@@ -799,6 +799,13 @@ pub fn vela_webcam_rotate(core: State<'_, Arc<VelaCore>>) -> crate::webcam::Webc
 }
 
 #[tauri::command]
+pub fn vela_webcam_toggle_mirror(
+    core: State<'_, Arc<VelaCore>>,
+) -> crate::webcam::WebcamSnapshot {
+    core.webcam_toggle_mirror()
+}
+
+#[tauri::command]
 pub async fn vela_webcam_register_driver(
     core: State<'_, Arc<VelaCore>>,
 ) -> Result<OkResult, String> {

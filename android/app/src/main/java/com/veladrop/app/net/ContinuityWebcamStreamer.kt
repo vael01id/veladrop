@@ -58,6 +58,7 @@ data class WebcamStreamStats(
     val statusHint: String? = null,
     val torchAvailable: Boolean = false,
     val torchOn: Boolean = false,
+    val mirrorH: Boolean = false,
 )
 
 /**
@@ -79,6 +80,7 @@ class ContinuityWebcamStreamer(
     private val encoderOnlyFallback = AtomicBoolean(false)
     private val resendConfigOnNextFrame = AtomicBoolean(false)
     private val torchEnabled = AtomicBoolean(false)
+    private val mirrorHorizontal = AtomicBoolean(false)
     private val sessionOpenMs = AtomicLong(0L)
     private val framesSinceOpen = AtomicInteger(0)
     private val fallbackStage = AtomicInteger(0)
@@ -231,6 +233,14 @@ class ContinuityWebcamStreamer(
         val next = (manualRotation.get() + 90) % 360
         manualRotation.set(next)
         requestSyncFrame()
+        sendMetadataPacket()
+        notifyStats(actualFps)
+    }
+
+    fun toggleMirror() {
+        if (!running.get() || stopping.get()) return
+        val next = !mirrorHorizontal.get()
+        mirrorHorizontal.set(next)
         sendMetadataPacket()
         notifyStats(actualFps)
     }
@@ -505,6 +515,7 @@ class ContinuityWebcamStreamer(
                         }
                         "SWTC" -> switchCamera()
                         "ROTA" -> rotate90()
+                        "MIRR" -> toggleMirror()
                         "KFRM" -> requestSyncFrame()
                     }
                 }
@@ -1068,6 +1079,7 @@ class ContinuityWebcamStreamer(
         if (isKey) f = f or 0x01
         if (isConfig) f = f or 0x02
         if (currentFacing == "front") f = f or 0x10
+        if (mirrorHorizontal.get()) f = f or 0x20
         return f
     }
 
@@ -1128,6 +1140,7 @@ class ContinuityWebcamStreamer(
                 statusHint = statusHint,
                 torchAvailable = canTorch,
                 torchOn = canTorch && torchEnabled.get(),
+                mirrorH = mirrorHorizontal.get(),
             ),
         )
     }

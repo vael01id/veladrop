@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -220,6 +221,23 @@ class ContinuityWebcamActivity : ComponentActivity() {
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            val mirrorOn = liveStats?.mirrorH == true
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (mirrorOn) Color(0xFFF1F5F9) else Color(0x1AE2E8F0))
+                                    .clickable { streamer?.toggleMirror() }
+                                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Flip,
+                                    contentDescription = "Flip horizontal",
+                                    tint = if (mirrorOn) Color(0xFF0B0D11) else Color(0xFFE2E8F0),
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
                             val is1080 = (liveStats?.height ?: reqHeight) >= 1080
                             Box(
                                 modifier = Modifier
@@ -445,6 +463,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         refreshCachedDisplayRotation()
+        cachedPhysicalRotation.set(cachedDisplayRotation.get())
         previewTextureView?.post { applyPreviewTransform() }
     }
 
@@ -534,6 +553,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                 override fun onDisplayRemoved(displayId: Int) = Unit
                 override fun onDisplayChanged(displayId: Int) {
                     refreshCachedDisplayRotation()
+                    cachedPhysicalRotation.set(cachedDisplayRotation.get())
                     previewTextureView?.post { applyPreviewTransform() }
                 }
             }

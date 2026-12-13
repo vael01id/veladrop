@@ -219,6 +219,7 @@ export interface WebcamSnapshot {
   sessionId?: string;
   facing: 'back' | 'front' | string;
   rotation: number;
+  mirrorH?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -465,6 +466,7 @@ export interface VelaApi {
   webcamStop: () => Promise<{ ok: boolean; error?: string }>;
   webcamSwitchCamera: () => Promise<WebcamSnapshot>;
   webcamRotate: () => Promise<WebcamSnapshot>;
+  webcamToggleMirror: () => Promise<WebcamSnapshot>;
   webcamRegisterDriver: () => Promise<{ ok: boolean; error?: string }>;
   webcamUnregisterDriver: () => Promise<{ ok: boolean; error?: string }>;
 }

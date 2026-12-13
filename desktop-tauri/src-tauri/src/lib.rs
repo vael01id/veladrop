@@ -164,6 +164,7 @@ pub fn run() {
             vela_webcam_stop,
             vela_webcam_switch_camera,
             vela_webcam_rotate,
+            vela_webcam_toggle_mirror,
             vela_webcam_register_driver,
             vela_webcam_unregister_driver,
         ])

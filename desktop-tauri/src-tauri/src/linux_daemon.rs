@@ -1323,6 +1323,9 @@ async fn dispatch_rpc(
             Ok(serde_json::to_value(core.webcam_switch_camera()).unwrap())
         }
         "vela_webcam_rotate" => Ok(serde_json::to_value(core.webcam_rotate()).unwrap()),
+        "vela_webcam_toggle_mirror" => {
+            Ok(serde_json::to_value(core.webcam_toggle_mirror()).unwrap())
+        }
         "vela_webcam_register_driver" => {
             Ok(serde_json::to_value(core.webcam_register_driver().await).unwrap())
         }

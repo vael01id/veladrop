@@ -2592,11 +2592,15 @@ async fn wireless_adb_is_hidden_disabled_by_default_and_accepts_tls_hint() {
 fn webcam_wire_header_profile_and_nv12_rotation() {
     use crate::webcam::{
         clamp_video_profile, rotate_nv12, WebcamPacketHeader, MAX_WEBCAM_PACKET_BYTES,
-        WEBCAM_FLAG_FRONT, WEBCAM_FLAG_KEYFRAME, WEBCAM_FLAG_ROT_SHIFT, WEBCAM_PKT_H264,
+        WEBCAM_FLAG_FRONT, WEBCAM_FLAG_KEYFRAME, WEBCAM_FLAG_MIRROR_H, WEBCAM_FLAG_ROT_SHIFT,
+        WEBCAM_PKT_H264,
     };
 
-    // 1. Wire header roundtrip + rotation/facing flags
-    let flags = WEBCAM_FLAG_KEYFRAME | WEBCAM_FLAG_FRONT | (3u8 << WEBCAM_FLAG_ROT_SHIFT);
+    // 1. Wire header roundtrip + rotation/facing/mirror flags
+    let flags = WEBCAM_FLAG_KEYFRAME
+        | WEBCAM_FLAG_FRONT
+        | WEBCAM_FLAG_MIRROR_H
+        | (3u8 << WEBCAM_FLAG_ROT_SHIFT);
     let hdr = WebcamPacketHeader {
         packet_type: WEBCAM_PKT_H264,
         flags,
@@ -2608,6 +2612,7 @@ fn webcam_wire_header_profile_and_nv12_rotation() {
     assert_eq!(decoded, hdr);
     assert_eq!(decoded.rotation_degrees(), 270);
     assert!(decoded.is_front());
+    assert!(decoded.is_mirrored_h());
 
     // 2. Oversized packet guard
     let mut bad = encoded;

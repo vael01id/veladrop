@@ -376,9 +376,9 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
       }
       const res = await window.vela.webcamStart(dev.deviceId, {
         facing: 'back',
-        width: 1920,
-        height: 1080,
-        fps: 60,
+        width: 1280,
+        height: 720,
+        fps: 30,
       });
       if (res.ok) {
         flashNotice(`Starting Live Webcam from ${dev.name}`);
@@ -395,6 +395,10 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
 
   const handleWebcamRotate = useCallback(async () => {
     await window.vela.webcamRotate();
+  }, []);
+
+  const handleWebcamMirror = useCallback(async () => {
+    await window.vela.webcamToggleMirror();
   }, []);
 
   const handleWebcamStop = useCallback(async () => {
@@ -1083,6 +1087,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onToggleWebcam={(dev) => void handleToggleWebcam(dev)}
           onWebcamSwitchCamera={() => void handleWebcamSwitchCamera()}
           onWebcamRotate={() => void handleWebcamRotate()}
+          onWebcamMirror={() => void handleWebcamMirror()}
           onWebcamStop={() => void handleWebcamStop()}
           onWebcamRegister={() => void handleWebcamRegister()}
           onOpenContextMenu={(deviceId, idx) => {

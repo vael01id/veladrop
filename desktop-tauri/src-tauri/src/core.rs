@@ -5813,6 +5813,14 @@ impl VelaCore {
         snap
     }
 
+    pub fn webcam_toggle_mirror(&self) -> crate::webcam::WebcamSnapshot {
+        let _ = self.webcam.toggle_mirror_local();
+        let snap = self.webcam.snapshot();
+        self.state.write().unwrap().webcam = snap.clone();
+        self.broadcast_state();
+        snap
+    }
+
     pub async fn webcam_register_driver(&self) -> OkResult {
         let _ = self.webcam_stop().await;
         let res = tokio::task::spawn_blocking(crate::webcam::register_platform_virtual_camera)

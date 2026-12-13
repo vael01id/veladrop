@@ -712,6 +712,10 @@ const api: VelaApi = {
     return invoke<WebcamSnapshot>('vela_webcam_rotate');
   },
 
+  webcamToggleMirror: async () => {
+    return invoke<WebcamSnapshot>('vela_webcam_toggle_mirror');
+  },
+
   webcamRegisterDriver: async () => {
     if (!isTauriRuntime()) return { ok: true };
     return invoke<{ ok: boolean; error?: string }>('vela_webcam_register_driver');

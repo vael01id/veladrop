@@ -4,6 +4,7 @@ import {
   CornerDownLeft,
   ExternalLink,
   FileScan,
+  FlipHorizontal2,
   Folder,
   Globe,
   Laptop,
@@ -65,6 +66,7 @@ export interface TrayMainViewProps {
   onToggleWebcam: (dev: EnrichedDevice | null) => void;
   onWebcamSwitchCamera: () => void;
   onWebcamRotate: () => void;
+  onWebcamMirror: () => void;
   onWebcamStop: () => void;
   onWebcamRegister: () => void;
   onOpenContextMenu: (deviceId: string, navIdx: number) => void;
@@ -115,6 +117,7 @@ export function TrayMainView({
   onToggleWebcam,
   onWebcamSwitchCamera,
   onWebcamRotate,
+  onWebcamMirror,
   onWebcamStop,
   onWebcamRegister,
   onOpenContextMenu,
@@ -607,6 +610,14 @@ export function TrayMainView({
                       onClick={onWebcamRotate}
                     >
                       <RotateCw size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`tray-icon-btn ${state.webcam.mirrorH ? 'is-active' : ''}`}
+                      title="Flip Horizontal (Mirror)"
+                      onClick={onWebcamMirror}
+                    >
+                      <FlipHorizontal2 size={13} />
                     </button>
                     <button
                       type="button"

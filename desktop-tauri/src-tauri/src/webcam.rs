@@ -26,10 +26,12 @@ pub const WEBCAM_FLAG_CONFIG: u8 = 0x02;
 pub const WEBCAM_FLAG_ROT_SHIFT: u8 = 2;
 pub const WEBCAM_FLAG_ROT_MASK: u8 = 0x0C;
 pub const WEBCAM_FLAG_FRONT: u8 = 0x10;
+pub const WEBCAM_FLAG_MIRROR_H: u8 = 0x20;
 
 pub const WEBCAM_CMD_STOP: [u8; 4] = *b"STOP";
 pub const WEBCAM_CMD_SWITCH: [u8; 4] = *b"SWTC";
 pub const WEBCAM_CMD_ROTATE: [u8; 4] = *b"ROTA";
+pub const WEBCAM_CMD_MIRROR: [u8; 4] = *b"MIRR";
 pub const WEBCAM_CMD_KEYFRAME: [u8; 4] = *b"KFRM";
 
 pub const MAX_WEBCAM_PACKET_BYTES: usize = 4 * 1024 * 1024;
@@ -57,6 +59,8 @@ pub struct WebcamSnapshot {
     pub session_id: Option<String>,
     pub facing: String,
     pub rotation: u16,
+    #[serde(default)]
+    pub mirror_h: bool,
     pub width: u16,
     pub height: u16,
     pub fps: u16,
@@ -80,6 +84,7 @@ impl Default for WebcamSnapshot {
             session_id: None,
             facing: "back".to_string(),
             rotation: 0,
+            mirror_h: false,
             width: DEFAULT_WEBCAM_WIDTH,
             height: DEFAULT_WEBCAM_HEIGHT,
             fps: DEFAULT_WEBCAM_FPS,
@@ -194,6 +199,10 @@ impl WebcamPacketHeader {
 
     pub fn is_front(&self) -> bool {
         (self.flags & WEBCAM_FLAG_FRONT) != 0
+    }
+
+    pub fn is_mirrored_h(&self) -> bool {
+        (self.flags & WEBCAM_FLAG_MIRROR_H) != 0
     }
 }
 
@@ -565,6 +574,7 @@ pub struct EncodedVideoPacket {
     pub flags: u8,
     pub rotation: u16,
     pub is_front: bool,
+    pub mirror_h: bool,
     pub is_config: bool,
 }
 
@@ -660,6 +670,15 @@ impl WebcamManager {
         // Android owns the effective rotation (sensor + display + manual) and stamps it per packet.
         let _ = active.cmd_tx.send(WEBCAM_CMD_ROTATE);
         guard.snapshot.rotation = next;
+        Some(next)
+    }
+
+    pub fn toggle_mirror_local(&self) -> Option<bool> {
+        let mut guard = self.inner.lock().unwrap();
+        let active = guard.active.as_ref()?;
+        let next = !guard.snapshot.mirror_h;
+        let _ = active.cmd_tx.send(WEBCAM_CMD_MIRROR);
+        guard.snapshot.mirror_h = next;
         Some(next)
     }
 
@@ -775,6 +794,7 @@ impl WebcamManager {
                 session_id: Some(session_id.clone()),
                 facing: facing.clone(),
                 rotation: 0,
+                mirror_h: false,
                 width,
                 height,
                 fps,
@@ -962,7 +982,7 @@ async fn run_webcam_stream_session(
                                         &pkt.data,
                                         pkt.pts_us,
                                         pkt.rotation,
-                                        pkt.is_front,
+                                        pkt.mirror_h,
                                         pkt.is_config,
                                     ) {
                                         if n > 0 {
@@ -1097,6 +1117,7 @@ async fn run_webcam_stream_session(
                         flags: hdr.flags,
                         rotation: hdr.rotation_degrees(),
                         is_front: hdr.is_front(),
+                        mirror_h: hdr.is_mirrored_h(),
                         is_config,
                     };
                     if is_essential {
@@ -1141,6 +1162,7 @@ async fn run_webcam_stream_session(
                                 guard.snapshot.height = mh;
                             }
                             guard.snapshot.rotation = normalize_rotation(mrot);
+                            guard.snapshot.mirror_h = hdr.is_mirrored_h();
                             let next_facing = if mfront { "front" } else { "back" };
                             guard.snapshot.facing = next_facing.to_string();
                             let reinit_fps = guard.snapshot.fps.clamp(15, 60);
