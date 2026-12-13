@@ -442,6 +442,15 @@ class MainActivity : ComponentActivity() {
                             ),
                         )
                     },
+                    onLaunchRemoteDesktop = { target ->
+                        startActivity(
+                            RemoteDesktopActivity.createIntent(
+                                context = this,
+                                targetId = target.deviceId,
+                                targetName = target.name,
+                            ),
+                        )
+                    },
                     remoteTabHandoff = remoteTabHandoff,
                     onOpenTabHandoff = { handoff ->
                         runCatching {

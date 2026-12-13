@@ -45,6 +45,10 @@
 -keep class com.veladrop.app.net.RemoteTabHandoff { *; }
 -keep class com.veladrop.app.net.WebcamStreamConfig { *; }
 -keep class com.veladrop.app.net.WebcamStreamStats { *; }
+-keep class com.veladrop.app.net.RemoteDesktopStreamConfig { *; }
+-keep class com.veladrop.app.net.RemoteDesktopStats { *; }
+-keep class com.veladrop.app.net.RemoteDesktopClient { *; }
+-keep class com.veladrop.app.net.RemoteDesktopClient$** { *; }
 -keep class com.veladrop.app.service.VelaNotificationListenerService { *; }
 
 # Manifest entry points (Activities, Services, Tiles, NFC HCE, BootReceiver)
@@ -56,6 +60,7 @@
 -keep class com.veladrop.app.ProcessTextBeamActivity { *; }
 -keep class com.veladrop.app.ContinuityCaptureActivity { *; }
 -keep class com.veladrop.app.ContinuityWebcamActivity { *; }
+-keep class com.veladrop.app.RemoteDesktopActivity { *; }
 -keep class com.veladrop.app.service.VelaService { *; }
 -keep class com.veladrop.app.service.VelaTileService { *; }
 -keep class com.veladrop.app.service.VelaClipboardTileService { *; }

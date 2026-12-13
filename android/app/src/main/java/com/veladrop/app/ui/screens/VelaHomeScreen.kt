@@ -13,6 +13,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -205,6 +207,7 @@ fun VelaHomeScreen(
     onOpenTrackpadRemote: (DeviceRecord) -> Unit = {},
     onLaunchContinuityCapture: (DeviceRecord, String) -> Unit = { _, _ -> },
     onLaunchContinuityWebcam: (DeviceRecord) -> Unit = {},
+    onLaunchRemoteDesktop: (DeviceRecord) -> Unit = {},
     remoteTabHandoff: com.veladrop.app.net.RemoteTabHandoff? = null,
     onOpenTabHandoff: (com.veladrop.app.net.RemoteTabHandoff) -> Unit = {},
     onDismissTabHandoff: () -> Unit = {},
@@ -767,6 +770,62 @@ fun VelaHomeScreen(
                                                     .padding(12.dp),
                                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
+                                                // Milestone 11: Remote PC primary tile (biometric gated, LAN + Tailscale)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(13.dp))
+                                                        .background(palette.pillSurface)
+                                                        .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(13.dp))
+                                                        .clickable {
+                                                            haptics.hoverTick()
+                                                            onLaunchRemoteDesktop(continuityPc)
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.DesktopWindows,
+                                                            contentDescription = null,
+                                                            tint = palette.textPrimary,
+                                                            modifier = Modifier.size(19.dp),
+                                                        )
+                                                        Column {
+                                                            Text(
+                                                                text = "Remote PC",
+                                                                color = palette.textPrimary,
+                                                                fontSize = 13.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                            Text(
+                                                                text = "Screen mirror & full control · Biometric lock",
+                                                                color = palette.textSecondary,
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = "Connect",
+                                                        color = palette.textPrimary,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .background(palette.card)
+                                                            .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(999.dp))
+                                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    )
+                                                }
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),

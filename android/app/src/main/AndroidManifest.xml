@@ -133,6 +133,17 @@
             android:taskAffinity=""
             android:theme="@style/Theme.Vela" />
 
+        <!-- Vela Remote Desktop PC -> HP viewer & control host (Milestone 11) -->
+        <activity
+            android:name=".RemoteDesktopActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Vela"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Ultra-brief (~40ms) transparent focus trampoline for universal non-root Android 10+ clipboard read -->
         <activity
             android:name=".ClipboardTrampolineActivity"

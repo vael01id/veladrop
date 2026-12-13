@@ -5,6 +5,9 @@ import com.veladrop.app.protocol.ContinuityInputPayload
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.protocol.MirroredNotificationPayload
 import com.veladrop.app.protocol.ProtocolConstants
+import com.veladrop.app.protocol.RemoteDesktopStartRequest
+import com.veladrop.app.protocol.RemoteDesktopStartResponse
+import com.veladrop.app.protocol.RemoteDesktopStopRequest
 import com.veladrop.app.protocol.WebcamControlPayload
 import com.veladrop.app.protocol.WebcamControlResponse
 import kotlinx.coroutines.CoroutineScope
@@ -189,6 +192,39 @@ class ContinuityClient(
         return transferEngine.postAuthenticatedJson(
             target,
             ProtocolConstants.PATH_CONTINUITY_WEBCAM_CONTROL,
+            body,
+        ).map { Unit }
+    }
+
+    suspend fun startRemoteDesktop(
+        target: DeviceRecord,
+        monitorIndex: Int? = null,
+        quality: String = "auto",
+    ): Result<RemoteDesktopStartResponse> {
+        val body = json.encodeToString(
+            RemoteDesktopStartRequest(
+                monitorIndex = monitorIndex,
+                quality = quality,
+            ),
+        )
+        return transferEngine.postAuthenticatedJson(
+            target,
+            ProtocolConstants.PATH_CONTINUITY_REMOTE_START,
+            body,
+        ).mapCatching { respBody ->
+            val parsed = json.decodeFromString<RemoteDesktopStartResponse>(respBody)
+            if (!parsed.ok || parsed.streamPort <= 0 || parsed.sessionToken.isBlank()) {
+                throw IllegalStateException(parsed.error ?: "PC declined Remote Desktop session")
+            }
+            parsed
+        }
+    }
+
+    suspend fun stopRemoteDesktop(target: DeviceRecord, sessionId: String? = null): Result<Unit> {
+        val body = json.encodeToString(RemoteDesktopStopRequest(sessionId = sessionId))
+        return transferEngine.postAuthenticatedJson(
+            target,
+            ProtocolConstants.PATH_CONTINUITY_REMOTE_STOP,
             body,
         ).map { Unit }
     }

@@ -69,6 +69,9 @@ object ProtocolConstants {
     const val PATH_CONTINUITY_ADB_HINT = "/continuity/adb-hint"
     const val PATH_CONTINUITY_WEBCAM_REQUEST = "/continuity/webcam/request"
     const val PATH_CONTINUITY_WEBCAM_CONTROL = "/continuity/webcam/control"
+    const val PATH_CONTINUITY_REMOTE_START = "/continuity/remote/start"
+    const val PATH_CONTINUITY_REMOTE_STOP = "/continuity/remote/stop"
+    const val PATH_CONTINUITY_REMOTE_STATUS = "/continuity/remote/status"
 
     const val DISCOVERY_UDP_PORT = 3105
     const val DISCOVERY_MULTICAST_ADDR = "239.255.42.99"
@@ -625,5 +628,47 @@ data class WebcamControlResponse(
     val fps: Int = 60,
     val bitrateKbps: Int = 8000,
     val facing: String = "back",
+    val error: String? = null,
+)
+
+@Serializable
+data class RemoteMonitorInfo(
+    val index: Int = 0,
+    val name: String = "Display 1",
+    val left: Int = 0,
+    val top: Int = 0,
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val primary: Boolean = true,
+)
+
+@Serializable
+data class RemoteDesktopStartRequest(
+    val monitorIndex: Int? = null,
+    val quality: String? = null,
+    val maxWidth: Int? = null,
+    val maxHeight: Int? = null,
+    val fps: Int? = null,
+)
+
+@Serializable
+data class RemoteDesktopStopRequest(
+    val sessionId: String? = null,
+)
+
+@Serializable
+data class RemoteDesktopStartResponse(
+    val ok: Boolean = false,
+    val sessionId: String = "",
+    val streamPort: Int = 0,
+    val sessionToken: String = "",
+    val route: String = "lan",
+    val quality: String = "auto",
+    val monitorIndex: Int = 0,
+    val monitors: List<RemoteMonitorInfo> = emptyList(),
+    val width: Int = 1280,
+    val height: Int = 720,
+    val fps: Int = 30,
+    val bitrateKbps: Int = 3000,
     val error: String? = null,
 )
