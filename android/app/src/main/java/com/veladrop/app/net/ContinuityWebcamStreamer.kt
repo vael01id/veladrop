@@ -11,6 +11,7 @@ import android.hardware.camera2.CaptureRequest
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -70,8 +71,10 @@ class ContinuityWebcamStreamer(
 
     @Volatile private var currentFacing: String = if (cfg.initialFacing == "front") "front" else "back"
     @Volatile private var sensorOrientation: Int = 90
+    @Volatile private var activeProfile: CameraProfile? = null
     private val manualRotation = AtomicInteger(0)
 
+    @Volatile private var previewTexture: SurfaceTexture? = null
     @Volatile private var previewSurface: Surface? = null
     @Volatile private var sslSocket: SSLSocket? = null
     @Volatile private var dataOut: DataOutputStream? = null
@@ -93,13 +96,27 @@ class ContinuityWebcamStreamer(
     private var workerThread: Thread? = null
     private var cmdThread: Thread? = null
 
-    fun setPreviewSurface(surface: Surface?) {
-        val prev = previewSurface
-        previewSurface = surface
-        if (running.get() && prev != surface && cameraDevice != null && encoderSurface != null) {
-            cameraHandler?.post {
-                if (running.get() && !stopping.get()) {
-                    createCaptureSessionLocked()
+    /**
+     * Attach or detach the Activity TextureView's SurfaceTexture safely.
+     * Configures default buffer size to a valid Camera2 preview resolution so HAL never throws.
+     */
+    fun attachPreviewTexture(texture: SurfaceTexture?) {
+        previewTexture = texture
+        val camH = cameraHandler
+        if (camH != null && running.get() && !stopping.get()) {
+            camH.post {
+                runCatching {
+                    rebuildPreviewSurfaceLocked(texture)
+                    if (cameraDevice != null && encoderSurface != null && !stopping.get()) {
+                        createCaptureSessionLocked(allowPreview = true)
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "Preview attach error (falling back to encoder-only): ${err.message}")
+                    runCatching {
+                        if (cameraDevice != null && encoderSurface != null && !stopping.get()) {
+                            createCaptureSessionLocked(allowPreview = false)
+                        }
+                    }
                 }
             }
         }
@@ -110,6 +127,10 @@ class ContinuityWebcamStreamer(
         stopping.set(false)
         workerThread = Thread({ runPipeline() }, "VelaWebcamEnc").apply {
             priority = Thread.MAX_PRIORITY - 1
+            uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, e ->
+                Log.e(TAG, "Uncaught encoder thread error", e)
+                stop(e.message ?: "Webcam encoder error")
+            }
             start()
         }
     }
@@ -157,18 +178,21 @@ class ContinuityWebcamStreamer(
     fun stop(reasonError: String? = null) {
         if (!stopping.compareAndSet(false, true)) return
         running.set(false)
-        try {
-            sendEosBestEffort()
-        } catch (_: Throwable) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            try {
+                sendEosBestEffort()
+            } catch (_: Throwable) {
+            }
         }
         runCatching { sslSocket?.close() }
         sslSocket = null
 
         val camH = cameraHandler
-        if (camH != null) {
+        if (camH != null && Thread.currentThread() != cameraThread) {
             val latch = CountDownLatch(1)
             val posted = camH.post {
                 closeCameraOnly()
+                releasePreviewSurfaceLocked()
                 latch.countDown()
             }
             if (posted) {
@@ -176,6 +200,7 @@ class ContinuityWebcamStreamer(
             }
         } else {
             closeCameraOnly()
+            releasePreviewSurfaceLocked()
         }
 
         releaseEncoder()
@@ -192,15 +217,22 @@ class ContinuityWebcamStreamer(
         var fatalError: String? = null
         try {
             val selected = selectCameraProfile(currentFacing)
-            actualWidth = selected.size.width
-            actualHeight = selected.size.height
+            activeProfile = selected
+            actualWidth = selected.encodeSize.width
+            actualHeight = selected.encodeSize.height
             actualFps = selected.fpsRange.upper.coerceIn(15, 60)
             sensorOrientation = selected.sensorOrientation
 
             connectPinnedTlsSocket()
-            setupEncoder(actualWidth, actualHeight, actualFps, cfg.bitrateKbps)
+            setupEncoderWithFallback(actualWidth, actualHeight, actualFps, cfg.bitrateKbps)
 
-            val ht = HandlerThread("VelaWebcamCam").apply { start() }
+            val ht = HandlerThread("VelaWebcamCam").apply {
+                uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, e ->
+                    Log.e(TAG, "Uncaught camera thread error", e)
+                    stop(e.message ?: "Camera2 error")
+                }
+                start()
+            }
             cameraThread = ht
             cameraHandler = Handler(ht.looper)
 
@@ -211,7 +243,7 @@ class ContinuityWebcamStreamer(
             drainEncoderLoop()
         } catch (e: Throwable) {
             if (!stopping.get()) {
-                fatalError = e.message ?: "Webcam stream interrupted"
+                fatalError = e.message ?: e.javaClass.simpleName
                 Log.w(TAG, "Webcam pipeline error: $fatalError", e)
             }
         } finally {
@@ -274,7 +306,6 @@ class ContinuityWebcamStreamer(
         if (!reply.contentEquals(WIRE_REPLY_OK)) {
             throw IllegalStateException("PC rejected webcam session handshake")
         }
-        // Clear read timeout so reverse command thread blocks cleanly until PC sends a 4-byte command
         sock.soTimeout = 0
     }
 
@@ -306,24 +337,26 @@ class ContinuityWebcamStreamer(
         }
     }
 
-    private fun setupEncoder(width: Int, height: Int, fps: Int, bitrateKbps: Int) {
+    private fun setupEncoderWithFallback(width: Int, height: Int, fps: Int, bitrateKbps: Int) {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         val bitrate = (bitrateKbps.coerceIn(1500, 14_000)) * 1000
 
-        fun buildFormat(withProfile: Boolean): MediaFormat =
-            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+        fun buildFormat(w: Int, h: Int, f: Int, br: Int, lowLatencyHints: Boolean, baselineProfile: Boolean): MediaFormat =
+            MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                 setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
                 )
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_BIT_RATE, br)
+                setInteger(MediaFormat.KEY_FRAME_RATE, f)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
+                if (lowLatencyHints) {
+                    runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
+                    }
                 }
-                if (withProfile) {
+                if (baselineProfile) {
                     setInteger(
                         MediaFormat.KEY_PROFILE,
                         MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
@@ -335,12 +368,34 @@ class ContinuityWebcamStreamer(
                 }
             }
 
-        try {
-            codec.configure(buildFormat(withProfile = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        } catch (_: Throwable) {
-            codec.reset()
-            codec.configure(buildFormat(withProfile = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val attempts = listOf(
+            Triple(width, height, fps) to (true to true),
+            Triple(width, height, fps) to (false to false),
+            Triple(1280, 720, 30) to (false to false),
+        )
+        var configured = false
+        var lastErr: Throwable? = null
+        for ((dims, opts) in attempts) {
+            val (w, h, f) = dims
+            val (hints, profile) = opts
+            try {
+                codec.reset()
+                val br = if (w >= 1920) bitrate else 4_000_000
+                codec.configure(buildFormat(w, h, f, br, hints, profile), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                actualWidth = w
+                actualHeight = h
+                actualFps = f
+                configured = true
+                break
+            } catch (e: Throwable) {
+                lastErr = e
+            }
         }
+        if (!configured) {
+            runCatching { codec.release() }
+            throw IllegalStateException("Hardware H.264 encoder configure failed: ${lastErr?.message}")
+        }
+
         val surface = codec.createInputSurface()
         codec.start()
         encoder = codec
@@ -358,9 +413,12 @@ class ContinuityWebcamStreamer(
 
     private data class CameraProfile(
         val cameraId: String,
-        val size: Size,
+        val encodeSize: Size,
+        val previewSize: Size,
         val fpsRange: Range<Int>,
         val sensorOrientation: Int,
+        val supportsContinuousVideoAf: Boolean,
+        val supportsVideoStab: Boolean,
     )
 
     private fun selectCameraProfile(facing: String): CameraProfile {
@@ -380,18 +438,55 @@ class ContinuityWebcamStreamer(
         val chars = cameraManager.getCameraCharacteristics(chosenId)
         val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
-        val chosenSize = chooseBestSize(sizes, cfg.width, cfg.height)
+        val recSizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+        val prevSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+        val common = recSizes.filter { r -> prevSizes.any { p -> p.width == r.width && p.height == r.height } }
+        val encodeSize = chooseBestSize(common.ifEmpty { recSizes.ifEmpty { prevSizes } }, cfg.width, cfg.height)
+        val previewSize = chooseBestSize(prevSizes.ifEmpty { listOf(encodeSize) }, 1280, 720)
+
         val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?.toList()
             .orEmpty()
         val chosenFps = chooseBestFpsRange(ranges, cfg.fps)
-        return CameraProfile(chosenId, chosenSize, chosenFps, sensor)
+
+        val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
+        val supportsAf = afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+        val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
+        val supportsStab = stabModes.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+
+        return CameraProfile(
+            cameraId = chosenId,
+            encodeSize = encodeSize,
+            previewSize = previewSize,
+            fpsRange = chosenFps,
+            sensorOrientation = sensor,
+            supportsContinuousVideoAf = supportsAf,
+            supportsVideoStab = supportsStab,
+        )
+    }
+
+    private fun rebuildPreviewSurfaceLocked(texture: SurfaceTexture?) {
+        releasePreviewSurfaceLocked()
+        if (texture == null) return
+        val pSize = activeProfile?.previewSize ?: Size(1280, 720)
+        runCatching {
+            texture.setDefaultBufferSize(pSize.width, pSize.height)
+            previewSurface = Surface(texture)
+        }.onFailure { err ->
+            Log.w(TAG, "Preview surface creation failed: ${err.message}")
+            previewSurface = null
+        }
+    }
+
+    private fun releasePreviewSurfaceLocked() {
+        runCatching { previewSurface?.release() }
+        previewSurface = null
     }
 
     @SuppressLint("MissingPermission")
     private fun openCameraSync(facing: String) {
         val profile = selectCameraProfile(facing)
+        activeProfile = profile
         sensorOrientation = profile.sensorOrientation
         val handler = cameraHandler ?: throw IllegalStateException("Camera thread missing")
         val latch = CountDownLatch(1)
@@ -401,25 +496,33 @@ class ContinuityWebcamStreamer(
             profile.cameraId,
             object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
-                    if (stopping.get()) {
-                        camera.close()
+                    try {
+                        if (stopping.get()) {
+                            camera.close()
+                            return
+                        }
+                        cameraDevice = camera
+                        if (previewSurface == null && previewTexture != null) {
+                            rebuildPreviewSurfaceLocked(previewTexture)
+                        }
+                        createCaptureSessionLocked(allowPreview = true)
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "onOpened session setup failed: ${e.message}", e)
+                        openErr = e.message ?: "Camera session failed"
+                    } finally {
                         latch.countDown()
-                        return
                     }
-                    cameraDevice = camera
-                    createCaptureSessionLocked(profile.fpsRange)
-                    latch.countDown()
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
-                    camera.close()
+                    runCatching { camera.close() }
                     if (cameraDevice == camera) cameraDevice = null
                     latch.countDown()
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     openErr = "Camera2 error ($error)"
-                    camera.close()
+                    runCatching { camera.close() }
                     if (cameraDevice == camera) cameraDevice = null
                     latch.countDown()
                 }
@@ -436,47 +539,81 @@ class ContinuityWebcamStreamer(
     }
 
     @Suppress("DEPRECATION")
-    private fun createCaptureSessionLocked(fpsRange: Range<Int>? = null) {
+    private fun createCaptureSessionLocked(allowPreview: Boolean, fallback30Fps: Boolean = false) {
         val cam = cameraDevice ?: return
-        val encSurf = encoderSurface ?: return
+        val encSurf = encoderSurface?.takeIf { it.isValid } ?: return
         val handler = cameraHandler ?: return
+        val profile = activeProfile
+
         val targets = buildList {
             add(encSurf)
-            previewSurface?.takeIf { it.isValid }?.let { add(it) }
+            if (allowPreview) {
+                previewSurface?.takeIf { it.isValid }?.let { add(it) }
+            }
         }
         runCatching { captureSession?.close() }
         captureSession = null
 
-        val chosenFps = fpsRange ?: Range(actualFps.coerceAtMost(30), actualFps)
-        cam.createCaptureSession(
-            targets,
-            object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    if (stopping.get() || cameraDevice != cam) {
-                        session.close()
-                        return
-                    }
-                    captureSession = session
-                    runCatching {
-                        val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                            targets.forEach { addTarget(it) }
-                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosenFps)
-                            set(
-                                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON,
-                            )
-                        }
-                        session.setRepeatingRequest(req.build(), null, handler)
-                    }
-                }
+        val chosenFps = if (fallback30Fps) {
+            Range(30, 30)
+        } else {
+            profile?.fpsRange ?: Range(actualFps.coerceAtMost(30), actualFps)
+        }
 
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    Log.w(TAG, "CameraCaptureSession configure failed")
-                }
-            },
-            handler,
-        )
+        try {
+            cam.createCaptureSession(
+                targets,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (stopping.get() || cameraDevice != cam) {
+                            runCatching { session.close() }
+                            return
+                        }
+                        captureSession = session
+                        runCatching {
+                            val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                                targets.forEach { addTarget(it) }
+                                if (profile?.supportsContinuousVideoAf == true) {
+                                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                                }
+                                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosenFps)
+                                if (profile?.supportsVideoStab == true) {
+                                    set(
+                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON,
+                                    )
+                                }
+                            }
+                            session.setRepeatingRequest(req.build(), null, handler)
+                        }.onFailure { err ->
+                            Log.w(TAG, "setRepeatingRequest failed: ${err.message}")
+                            if (!fallback30Fps) {
+                                createCaptureSessionLocked(allowPreview = false, fallback30Fps = true)
+                            }
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        Log.w(TAG, "CameraCaptureSession configure failed (allowPreview=$allowPreview, fb30=$fallback30Fps)")
+                        if (allowPreview) {
+                            createCaptureSessionLocked(allowPreview = false, fallback30Fps = fallback30Fps)
+                        } else if (!fallback30Fps) {
+                            createCaptureSessionLocked(allowPreview = false, fallback30Fps = true)
+                        }
+                    }
+                },
+                handler,
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "createCaptureSession threw: ${e.message}")
+            if (allowPreview) {
+                createCaptureSessionLocked(allowPreview = false, fallback30Fps = fallback30Fps)
+            } else if (!fallback30Fps) {
+                createCaptureSessionLocked(allowPreview = false, fallback30Fps = true)
+            } else {
+                stop("Camera2 session unsupported: ${e.message}")
+            }
+        }
     }
 
     private fun closeCameraOnly() {
@@ -496,10 +633,7 @@ class ContinuityWebcamStreamer(
         while (running.get() && !stopping.get()) {
             val codec = encoder ?: break
             val idx = codec.dequeueOutputBuffer(info, 20_000L)
-            if (idx == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                continue
-            }
-            if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            if (idx == MediaCodec.INFO_TRY_AGAIN_LATER || idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 continue
             }
             if (idx < 0) continue
@@ -546,7 +680,7 @@ class ContinuityWebcamStreamer(
                     }
                 }
             } finally {
-                codec.releaseOutputBuffer(idx, false)
+                runCatching { codec.releaseOutputBuffer(idx, false) }
             }
 
             val now = System.currentTimeMillis()
@@ -672,6 +806,8 @@ class ContinuityWebcamStreamer(
         fun chooseBestFpsRange(ranges: List<Range<Int>>, targetFps: Int): Range<Int> {
             val exact = ranges.firstOrNull { it.lower == targetFps && it.upper == targetFps }
             if (exact != null) return exact
+            val variable = ranges.firstOrNull { it.upper == targetFps && it.lower >= 15 }
+            if (variable != null) return variable
             val capped = ranges.filter { it.upper <= targetFps }
             return capped.maxWithOrNull(compareBy<Range<Int>> { it.upper }.thenBy { it.lower })
                 ?: Range(30, 30)

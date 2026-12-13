@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Bundle
@@ -34,9 +35,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -59,10 +60,12 @@ import com.veladrop.app.net.WebcamStreamConfig
 import com.veladrop.app.net.WebcamStreamStats
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.ui.theme.VelaTheme
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Continuity Live Virtual Webcam 1080p60 Activity (Milestone 10.2b).
@@ -84,7 +87,8 @@ class ContinuityWebcamActivity : ComponentActivity() {
     private var reqFacing: String = "back"
 
     private var streamer: ContinuityWebcamStreamer? = null
-    private var previewSurface: Surface? = null
+    @Volatile private var activeTexture: SurfaceTexture? = null
+    private val cachedDisplayRotation = AtomicInteger(Surface.ROTATION_0)
 
     private var statusText by mutableStateOf("Connecting...")
     private var errorText by mutableStateOf<String?>(null)
@@ -104,11 +108,12 @@ class ContinuityWebcamActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        refreshCachedDisplayRotation()
         activeInstance = WeakReference(this)
         parseIntentExtras(intent)
 
@@ -125,17 +130,15 @@ class ContinuityWebcamActivity : ComponentActivity() {
                             TextureView(ctx).apply {
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                                        val s = Surface(st)
-                                        previewSurface = s
-                                        streamer?.setPreviewSurface(s)
+                                        activeTexture = st
+                                        streamer?.attachPreviewTexture(st)
                                     }
 
                                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
 
                                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                        streamer?.setPreviewSurface(null)
-                                        previewSurface?.release()
-                                        previewSurface = null
+                                        activeTexture = null
+                                        streamer?.attachPreviewTexture(null)
                                         return true
                                     }
 
@@ -208,6 +211,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)
+                                .padding(horizontal = 24.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xD90F1218))
                                 .border(1.dp, Color(0x29E2E8F0), RoundedCornerShape(16.dp))
@@ -272,7 +276,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.RotateRight,
+                                imageVector = Icons.AutoMirrored.Rounded.RotateRight,
                                 contentDescription = "Rotate",
                                 tint = Color(0xFFF1F5F9),
                                 modifier = Modifier.size(18.dp),
@@ -303,7 +307,16 @@ class ContinuityWebcamActivity : ComponentActivity() {
             }
         }
 
-        ensurePermissionAndStart()
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed) {
+                ensurePermissionAndStart()
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshCachedDisplayRotation()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -329,6 +342,18 @@ class ContinuityWebcamActivity : ComponentActivity() {
         reqFacing = src.getStringExtra(EXTRA_FACING).orEmpty().ifBlank { "back" }
     }
 
+    @Suppress("DEPRECATION")
+    private fun refreshCachedDisplayRotation() {
+        val rot = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.rotation ?: Surface.ROTATION_0
+            } else {
+                windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
+            }
+        }.getOrDefault(Surface.ROTATION_0)
+        cachedDisplayRotation.set(rot)
+    }
+
     private fun ensurePermissionAndStart() {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -336,7 +361,11 @@ class ContinuityWebcamActivity : ComponentActivity() {
             beginSession()
         } else {
             statusText = "Requesting camera permission..."
-            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+            runCatching {
+                cameraPermLauncher.launch(Manifest.permission.CAMERA)
+            }.onFailure { err ->
+                errorText = "Unable to request camera permission: ${err.message}"
+            }
         }
     }
 
@@ -348,100 +377,105 @@ class ContinuityWebcamActivity : ComponentActivity() {
     }
 
     private fun beginSession() {
-        lifecycleScope.launch {
-            val target = resolveTargetDevice()
-            if (target == null) {
-                errorText = "No paired PC found"
-                return@launch
+        val errHandler = CoroutineExceptionHandler { _, throwable ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    errorText = throwable.message ?: throwable.javaClass.simpleName
+                }
             }
-            targetId = target.deviceId
-            targetName = target.name
+        }
+        lifecycleScope.launch(errHandler) {
+            try {
+                val target = resolveTargetDevice()
+                if (target == null) {
+                    errorText = "No paired PC found"
+                    return@launch
+                }
+                targetId = target.deviceId
+                targetName = target.name
 
-            // If launched from Android Home without a pre-allocated PC streamPort, negotiate with PC first
-            if (streamPort <= 0 || sessionToken.isBlank()) {
-                statusText = "Starting Vela Camera on ${target.name}..."
-                val res = withContext(Dispatchers.IO) {
-                    app.continuityClient.startWebcamSession(
-                        target = target,
-                        facing = reqFacing,
+                // If launched from Android Home without a pre-allocated PC streamPort, negotiate with PC first
+                if (streamPort <= 0 || sessionToken.isBlank()) {
+                    statusText = "Starting Vela Camera on ${target.name}..."
+                    val res = withContext(Dispatchers.IO) {
+                        app.continuityClient.startWebcamSession(
+                            target = target,
+                            facing = reqFacing,
+                            width = reqWidth,
+                            height = reqHeight,
+                            fps = reqFps,
+                        )
+                    }
+                    val resp = res.getOrElse { err ->
+                        errorText = err.message ?: "PC virtual camera unavailable"
+                        return@launch
+                    }
+                    sessionId = resp.sessionId
+                    streamPort = resp.streamPort
+                    sessionToken = resp.sessionToken
+                    reqWidth = resp.width
+                    reqHeight = resp.height
+                    reqFps = resp.fps
+                    reqBitrateKbps = resp.bitrateKbps
+                    reqFacing = resp.facing
+                }
+
+                val paired = app.repository.getPairedPeer(target.deviceId)
+                val certFp = paired?.certFingerprint.orEmpty()
+                if (certFp.isBlank()) {
+                    errorText = "TLS certificate fingerprint missing for ${target.name}"
+                    return@launch
+                }
+
+                val hostCandidates = buildList {
+                    target.lanIp?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    paired?.lanIp?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    target.tailscaleIp?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    paired?.tailscaleIp?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }.distinct()
+                if (hostCandidates.isEmpty()) {
+                    errorText = "PC IP address unavailable"
+                    return@launch
+                }
+
+                statusText = "Connecting TLS camera stream..."
+                val s = ContinuityWebcamStreamer(
+                    context = applicationContext,
+                    cfg = WebcamStreamConfig(
+                        hostCandidates = hostCandidates,
+                        streamPort = streamPort,
+                        sessionToken = sessionToken,
+                        certFingerprint = certFp,
                         width = reqWidth,
                         height = reqHeight,
                         fps = reqFps,
-                    )
-                }
-                val resp = res.getOrElse { err ->
-                    errorText = err.message ?: "PC virtual camera unavailable"
-                    return@launch
-                }
-                sessionId = resp.sessionId
-                streamPort = resp.streamPort
-                sessionToken = resp.sessionToken
-                reqWidth = resp.width
-                reqHeight = resp.height
-                reqFps = resp.fps
-                reqBitrateKbps = resp.bitrateKbps
-                reqFacing = resp.facing
-            }
-
-            val paired = app.repository.getPairedPeer(target.deviceId)
-            val certFp = paired?.certFingerprint.orEmpty()
-            if (certFp.isBlank()) {
-                errorText = "TLS certificate fingerprint missing for ${target.name}"
-                return@launch
-            }
-
-            val hostCandidates = buildList {
-                target.lanIp?.takeIf { it.isNotBlank() }?.let { add(it) }
-                paired?.lanIp?.takeIf { it.isNotBlank() }?.let { add(it) }
-                target.tailscaleIp?.takeIf { it.isNotBlank() }?.let { add(it) }
-                paired?.tailscaleIp?.takeIf { it.isNotBlank() }?.let { add(it) }
-            }.distinct()
-            if (hostCandidates.isEmpty()) {
-                errorText = "PC IP address unavailable"
-                return@launch
-            }
-
-            statusText = "Connecting TLS camera stream..."
-            val s = ContinuityWebcamStreamer(
-                context = applicationContext,
-                cfg = WebcamStreamConfig(
-                    hostCandidates = hostCandidates,
-                    streamPort = streamPort,
-                    sessionToken = sessionToken,
-                    certFingerprint = certFp,
-                    width = reqWidth,
-                    height = reqHeight,
-                    fps = reqFps,
-                    bitrateKbps = reqBitrateKbps,
-                    initialFacing = reqFacing,
-                ),
-                displayRotationProvider = { currentDisplayRotation() },
-                onStats = { stats ->
-                    runOnUiThread { liveStats = stats }
-                },
-                onStopped = { err ->
-                    runOnUiThread {
-                        if (err != null && !isFinishing) {
-                            errorText = err
-                            liveStats = null
-                        } else if (!isFinishing) {
-                            finish()
+                        bitrateKbps = reqBitrateKbps,
+                        initialFacing = reqFacing,
+                    ),
+                    displayRotationProvider = { cachedDisplayRotation.get() },
+                    onStats = { stats ->
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) liveStats = stats
                         }
-                    }
-                },
-            )
-            previewSurface?.let { s.setPreviewSurface(it) }
-            streamer = s
-            s.start()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun currentDisplayRotation(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display?.rotation ?: Surface.ROTATION_0
-        } else {
-            windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
+                    },
+                    onStopped = { err ->
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            if (err != null) {
+                                errorText = err
+                                liveStats = null
+                            } else {
+                                finish()
+                            }
+                        }
+                    },
+                )
+                activeTexture?.let { s.attachPreviewTexture(it) }
+                streamer = s
+                s.start()
+            } catch (e: Throwable) {
+                errorText = e.message ?: e.javaClass.simpleName
+            }
         }
     }
 
@@ -458,8 +492,13 @@ class ContinuityWebcamActivity : ComponentActivity() {
     private fun stopAndFinish(notifyPc: Boolean = true) {
         val target = if (notifyPc && !notifiedPcStop) resolveTargetDevice() else null
         if (notifyPc) notifiedPcStop = true
-        streamer?.stop(null)
+        val activeStreamer = streamer
         streamer = null
+        if (activeStreamer != null) {
+            app.appScope.launch(Dispatchers.IO) {
+                runCatching { activeStreamer.stop(null) }
+            }
+        }
         if (target != null) {
             val sid = sessionId
             app.appScope.launch(Dispatchers.IO) {
@@ -472,10 +511,14 @@ class ContinuityWebcamActivity : ComponentActivity() {
     override fun onDestroy() {
         val target = if (!notifiedPcStop) resolveTargetDevice() else null
         notifiedPcStop = true
-        streamer?.stop(null)
+        val activeStreamer = streamer
         streamer = null
-        previewSurface?.release()
-        previewSurface = null
+        activeTexture = null
+        if (activeStreamer != null) {
+            app.appScope.launch(Dispatchers.IO) {
+                runCatching { activeStreamer.stop(null) }
+            }
+        }
         if (target != null && sessionId.isNotBlank()) {
             val sid = sessionId
             app.appScope.launch(Dispatchers.IO) {
