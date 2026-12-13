@@ -8,7 +8,7 @@
 
 #![cfg(target_os = "windows")]
 
-use crate::webcam::{letterbox_nv12, mirror_nv12_horizontal, rotate_nv12, DecoderFallbackTracker};
+use crate::webcam::{letterbox_nv12, rotate_nv12, DecoderFallbackTracker};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
@@ -583,7 +583,6 @@ pub struct WinWebcamSink {
     mft_provides_samples: bool,
     scratch_nv12: Vec<u8>,
     rotated_nv12: Vec<u8>,
-    mirrored_nv12: Vec<u8>,
     letterboxed_nv12: Vec<u8>,
     vcam_dll_supports_portrait: bool,
     com_inited: bool,
@@ -698,7 +697,6 @@ impl WinWebcamSink {
             mft_provides_samples: false,
             scratch_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
             rotated_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
-            mirrored_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
             letterboxed_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
             vcam_dll_supports_portrait: embedded_dll_matches_installed(&installed_vcam_dll_path()),
             com_inited,
@@ -995,7 +993,7 @@ impl WinWebcamSink {
         sample: &IMFSample,
         pts_us: u64,
         rotation: u16,
-        is_front: bool,
+        _is_front: bool,
     ) -> bool {
         let Ok(buf) = (unsafe { sample.ConvertToContiguousBuffer() }) else {
             return false;
@@ -1016,7 +1014,7 @@ impl WinWebcamSink {
             return false;
         }
 
-        let (oriented_w, oriented_h, use_rotated) = if rotation % 360 == 0 {
+        let (final_w, final_h, use_rotated) = if rotation % 360 == 0 {
             (w, h, false)
         } else {
             let (rw, rh) = rotate_nv12(&self.scratch_nv12, w, h, rotation, &mut self.rotated_nv12);
@@ -1026,23 +1024,8 @@ impl WinWebcamSink {
             (rw, rh, true)
         };
 
-        let (final_w, final_h, use_mirrored) = if is_front {
-            let src_slice = if use_rotated {
-                self.rotated_nv12.as_slice()
-            } else {
-                self.scratch_nv12.as_slice()
-            };
-            if !mirror_nv12_horizontal(src_slice, oriented_w, oriented_h, &mut self.mirrored_nv12) {
-                return false;
-            }
-            (oriented_w, oriented_h, true)
-        } else {
-            (oriented_w, oriented_h, false)
-        };
-
-        let publish_slice = if use_mirrored {
-            self.mirrored_nv12.as_slice()
-        } else if use_rotated {
+        // Standard webcams emit unmirrored optical frames; apps like Discord/Zoom mirror local self-preview.
+        let publish_slice = if use_rotated {
             self.rotated_nv12.as_slice()
         } else {
             self.scratch_nv12.as_slice()

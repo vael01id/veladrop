@@ -215,11 +215,11 @@ impl LinuxWebcamSink {
         annex_b: &[u8],
         _pts_us: u64,
         rotation: u16,
-        is_front: bool,
+        _is_front: bool,
         _is_config: bool,
     ) -> Result<u32, String> {
         let norm_rot = rotation % 360;
-        if norm_rot != self.active_rotation || is_front != self.active_mirror {
+        if norm_rot != self.active_rotation {
             self.kill_child();
             if let Ok(restarted) = Self::spawn_pipeline(
                 self.device.clone(),
@@ -227,7 +227,7 @@ impl LinuxWebcamSink {
                 self.height,
                 self.fps,
                 norm_rot,
-                is_front,
+                false,
                 self.hw_decode,
             ) {
                 *self = restarted;
