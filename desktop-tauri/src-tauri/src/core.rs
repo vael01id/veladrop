@@ -342,6 +342,7 @@ impl VelaCore {
             cached_drag_paths: Vec::new(),
             native_drag_preview: None,
             last_drop_dedupe: None,
+            mirrored_notifications: Vec::new(),
         }));
 
         #[cfg(feature = "tauri-ui")]
@@ -4952,6 +4953,229 @@ impl VelaCore {
                 self.sync_overlay_window();
                 self.broadcast_state();
             }
+            ReceiverEvent::MirroredNotification {
+                from_id,
+                from_name,
+                payload,
+            } => {
+                self.handle_mirrored_notification(from_id, from_name, payload);
+            }
+        }
+    }
+
+    fn handle_mirrored_notification(
+        &self,
+        from_id: String,
+        from_name: String,
+        payload: crate::continuity::MirroredNotificationPayload,
+    ) {
+        if payload.dismissed {
+            self.remove_local_mirrored_notification(&from_id, &payload.key);
+            return;
+        }
+        let sender_name = self
+            .state
+            .read()
+            .unwrap()
+            .paired_map
+            .get(&from_id)
+            .map(|p| p.name.clone())
+            .unwrap_or(from_name);
+        let id = if payload.id.trim().is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            payload.id.clone()
+        };
+        let otp_code = payload
+            .otp_code
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| crate::continuity::extract_otp_code(&payload.title, &payload.text));
+        let item = crate::continuity::MirroredNotification {
+            id: id.clone(),
+            key: payload.key.clone(),
+            from_id: from_id.clone(),
+            from_name: sender_name,
+            package_name: payload.package_name,
+            app_name: if payload.app_name.trim().is_empty() {
+                "Notification".to_string()
+            } else {
+                payload.app_name
+            },
+            title: payload.title.chars().take(120).collect(),
+            text: payload.text.chars().take(360).collect(),
+            timestamp: if payload.timestamp > 0 {
+                payload.timestamp
+            } else {
+                now_ms()
+            },
+            otp_code,
+            can_reply: payload.can_reply,
+            reply_hint: payload.reply_hint,
+            received_at: now_ms(),
+        };
+        {
+            let mut g = self.state.write().unwrap();
+            crate::continuity::upsert_mirrored_notification(&mut g.mirrored_notifications, item);
+        }
+        self.sync_overlay_window();
+        self.broadcast_state();
+
+        let st = self.state.clone();
+        #[cfg(feature = "tauri-ui")]
+        let app_slot = self.app_handle.clone();
+        #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+        let app_slot = self.ui_bridge.clone();
+        let idle_gen = self.idle_trim_gen.clone();
+        let idle_armed = self.idle_teardown_armed.clone();
+        spawn_bg(async move {
+            tokio::time::sleep(Duration::from_millis(
+                crate::continuity::MIRRORED_NOTIFICATION_TTL_MS,
+            ))
+            .await;
+            let (changed, hide) = {
+                let mut g = st.write().unwrap();
+                let before = g.mirrored_notifications.len();
+                g.mirrored_notifications.retain(|n| n.id != id);
+                (g.mirrored_notifications.len() != before, !g.has_visible_overlay_content())
+            };
+            if changed {
+                let snap = st.read().unwrap().build_snapshot();
+                emit_state_slot(&app_slot, &snap);
+                if hide {
+                    hide_overlay_slot(&app_slot);
+                    schedule_idle_teardown(idle_gen, idle_armed, st, app_slot);
+                }
+            }
+        });
+    }
+
+    fn remove_local_mirrored_notification(&self, from_id: &str, key: &str) {
+        let hide = {
+            let mut g = self.state.write().unwrap();
+            g.mirrored_notifications
+                .retain(|n| !(n.from_id == from_id && n.key == key));
+            !g.has_visible_overlay_content()
+        };
+        self.broadcast_state();
+        self.sync_overlay_window();
+        if hide {
+            #[cfg(feature = "tauri-ui")]
+            let app_slot = self.app_handle.clone();
+            #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
+            let app_slot = self.ui_bridge.clone();
+            schedule_idle_teardown(
+                self.idle_trim_gen.clone(),
+                self.idle_teardown_armed.clone(),
+                self.state.clone(),
+                app_slot,
+            );
+        }
+    }
+
+    pub fn dismiss_mirrored_notification(&self, from_id: &str, key: &str) -> OkResult {
+        self.remove_local_mirrored_notification(from_id, key);
+        if let Some(target) = self.find_device(from_id) {
+            let sender = self.sender.clone();
+            let payload = crate::continuity::NotificationActionPayload {
+                key: key.to_string(),
+                action: "dismiss".to_string(),
+                reply_text: None,
+            };
+            spawn_bg(async move {
+                let _ = sender
+                    .post_json_to_peer(
+                        &target,
+                        paths::CONTINUITY_NOTIFICATION_ACTION,
+                        &payload,
+                        2500,
+                        true,
+                    )
+                    .await;
+            });
+        }
+        OkResult {
+            ok: true,
+            error: None,
+        }
+    }
+
+    pub async fn reply_mirrored_notification(
+        &self,
+        from_id: &str,
+        key: &str,
+        reply_text: &str,
+    ) -> OkResult {
+        let cleaned = reply_text.trim();
+        if cleaned.is_empty() {
+            return OkResult {
+                ok: false,
+                error: Some("Reply text is empty".to_string()),
+            };
+        }
+        let Some(target) = self.find_device(from_id) else {
+            return OkResult {
+                ok: false,
+                error: Some("Device offline".to_string()),
+            };
+        };
+        let payload = crate::continuity::NotificationActionPayload {
+            key: key.to_string(),
+            action: "reply".to_string(),
+            reply_text: Some(cleaned.chars().take(512).collect()),
+        };
+        match self
+            .sender
+            .post_json_to_peer(
+                &target,
+                paths::CONTINUITY_NOTIFICATION_ACTION,
+                &payload,
+                4000,
+                true,
+            )
+            .await
+        {
+            Ok((status, _)) if (200..300).contains(&status) => {
+                self.remove_local_mirrored_notification(from_id, key);
+                OkResult {
+                    ok: true,
+                    error: None,
+                }
+            }
+            Ok((status, body)) => OkResult {
+                ok: false,
+                error: Some(format!("HTTP {status}: {body}")),
+            },
+            Err(err) => OkResult {
+                ok: false,
+                error: Some(err),
+            },
+        }
+    }
+
+    pub fn copy_mirrored_otp(&self, from_id: &str, key: &str, otp: &str) -> OkResult {
+        let cleaned = otp.trim();
+        if cleaned.is_empty() {
+            return OkResult {
+                ok: false,
+                error: Some("Empty OTP".to_string()),
+            };
+        }
+        let h = sha256_hex(cleaned.as_bytes());
+        {
+            let mut g = self.state.write().unwrap();
+            g.last_incoming_clip_hash = h.clone();
+            g.last_observed_clip_hash = h;
+            g.last_incoming_clip_at = now_ms();
+        }
+        let ok = win32_native::write_clipboard_text(cleaned);
+        self.remove_local_mirrored_notification(from_id, key);
+        OkResult {
+            ok,
+            error: if ok {
+                None
+            } else {
+                Some("Failed to copy OTP".to_string())
+            },
         }
     }
 

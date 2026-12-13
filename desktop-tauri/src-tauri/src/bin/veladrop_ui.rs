@@ -1022,6 +1022,50 @@ fn vela_hide_popover(app: tauri::AppHandle, client: State<'_, Arc<UiBridgeClient
     hide_popover_window(&app, &client);
 }
 
+#[tauri::command]
+async fn vela_dismiss_notification(
+    client: State<'_, Arc<UiBridgeClient>>,
+    from_id: String,
+    key: String,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_dismiss_notification",
+            serde_json::json!({ "fromId": from_id, "key": key }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_reply_notification(
+    client: State<'_, Arc<UiBridgeClient>>,
+    from_id: String,
+    key: String,
+    reply_text: String,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_reply_notification",
+            serde_json::json!({ "fromId": from_id, "key": key, "replyText": reply_text }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_copy_notification_otp(
+    client: State<'_, Arc<UiBridgeClient>>,
+    from_id: String,
+    key: String,
+    otp: String,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_copy_notification_otp",
+            serde_json::json!({ "fromId": from_id, "key": key, "otp": otp }),
+        )
+        .await
+}
+
 #[cfg(target_os = "linux")]
 fn main() {
     let (client, read_stream) = match UiBridgeClient::connect() {
@@ -1116,6 +1160,9 @@ fn main() {
             vela_pick_and_send_guest_file,
             vela_start_drag,
             vela_hide_popover,
+            vela_dismiss_notification,
+            vela_reply_notification,
+            vela_copy_notification_otp,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();

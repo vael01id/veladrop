@@ -68,6 +68,7 @@ pub struct AppRuntimeState {
     pub cached_drag_paths: Vec<String>,
     pub native_drag_preview: Option<NativeDragPreview>,
     pub last_drop_dedupe: Option<(u64, Vec<String>)>,
+    pub mirrored_notifications: Vec<crate::continuity::MirroredNotification>,
 }
 
 impl AppRuntimeState {
@@ -120,6 +121,7 @@ impl AppRuntimeState {
             sound_volume: self.sound_volume,
             clipboard_sound_enabled: self.clipboard_sound_enabled,
             update_state: self.update_state.clone(),
+            mirrored_notifications: self.mirrored_notifications.clone(),
         }
     }
 
@@ -137,6 +139,7 @@ impl AppRuntimeState {
                 .map(|p| p.request.direction == "incoming")
                 .unwrap_or(false)
             || self.pending_guest.is_some()
+            || !self.mirrored_notifications.is_empty()
     }
 
     pub fn needs_interactive_hit_test(&self) -> bool {
@@ -153,6 +156,7 @@ impl AppRuntimeState {
                 .map(|p| p.request.direction == "incoming")
                 .unwrap_or(false)
             || self.pending_guest.is_some()
+            || !self.mirrored_notifications.is_empty()
     }
 
     pub fn guest_status(&self) -> (bool, u64) {

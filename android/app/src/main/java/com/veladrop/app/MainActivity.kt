@@ -31,6 +31,7 @@ import com.veladrop.app.net.NfcProximityManager
 import com.veladrop.app.net.NfcStatus
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.service.VelaNfcHceService
+import com.veladrop.app.service.VelaNotificationListenerService
 import com.veladrop.app.service.VelaService
 import com.veladrop.app.ui.components.ThumbMemoryCache
 import com.veladrop.app.ui.screens.TrackpadRemoteScreen
@@ -143,6 +144,10 @@ class MainActivity : ComponentActivity() {
                 var quickItems by remember { mutableStateOf<List<QuickBeamItem>>(emptyList()) }
                 var refreshCounter by remember { mutableIntStateOf(0) }
                 var autoClip by remember { mutableStateOf(app.config.autoClipboardSync) }
+                var mirrorNotifications by remember { mutableStateOf(app.config.mirrorNotificationsEnabled) }
+                val notificationAccessGranted = remember(resumeTick) {
+                    VelaNotificationListenerService.isAccessGranted(this)
+                }
                 var autoGallery by remember { mutableStateOf(app.config.autoOpenGallery) }
                 var sortByCategory by remember { mutableStateOf(app.config.sortByCategory) }
                 var bleProximityEnabled by remember { mutableStateOf(app.config.bleProximityEnabled) }
@@ -294,6 +299,24 @@ class MainActivity : ComponentActivity() {
                     onToggleAutoClipboard = { enabled ->
                         autoClip = enabled
                         app.config.autoClipboardSync = enabled
+                    },
+                    mirrorNotificationsEnabled = mirrorNotifications,
+                    notificationAccessGranted = notificationAccessGranted,
+                    onToggleMirrorNotifications = { enabled ->
+                        if (enabled && !VelaNotificationListenerService.isAccessGranted(this)) {
+                            mirrorNotifications = true
+                            app.config.mirrorNotificationsEnabled = true
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            }
+                            app.showToast("Enable Vela under Notification Access")
+                        } else {
+                            mirrorNotifications = enabled
+                            app.config.mirrorNotificationsEnabled = enabled
+                            if (!enabled) {
+                                VelaNotificationListenerService.clearCache()
+                            }
+                        }
                     },
                     onToggleAutoGallery = { enabled ->
                         autoGallery = enabled

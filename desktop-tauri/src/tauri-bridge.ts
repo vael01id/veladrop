@@ -565,6 +565,29 @@ const api: VelaApi = {
 
   hidePopover: () => fireAndForget('vela_hide_popover'),
 
+  dismissNotification: async (fromId: string, key: string) => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_dismiss_notification', { fromId, key });
+  },
+
+  replyNotification: async (fromId: string, key: string, replyText: string) => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_reply_notification', {
+      fromId,
+      key,
+      replyText,
+    });
+  },
+
+  copyNotificationOtp: async (fromId: string, key: string, otp: string) => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_copy_notification_otp', {
+      fromId,
+      key,
+      otp,
+    });
+  },
+
   onNativeDragPreview: (cb: (preview: NativeDragPreview) => void) => {
     if (!isTauriRuntime()) return () => {};
     let unlisten: UnlistenFn | null = null;

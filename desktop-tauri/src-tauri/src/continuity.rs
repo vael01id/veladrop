@@ -7,6 +7,171 @@ use serde::{Deserialize, Serialize};
 pub const MAX_INPUT_BATCH_LEN: usize = 32;
 pub const MAX_INPUT_TEXT_CHARS: usize = 512;
 pub const MAX_INPUT_DELTA: i32 = 1200;
+pub const MAX_MIRRORED_NOTIFICATIONS: usize = 3;
+pub const MIRRORED_NOTIFICATION_TTL_MS: u64 = 22_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirroredNotificationPayload {
+    #[serde(default)]
+    pub id: String,
+    pub key: String,
+    #[serde(default)]
+    pub package_name: String,
+    #[serde(default)]
+    pub app_name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub timestamp: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otp_code: Option<String>,
+    #[serde(default)]
+    pub can_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_hint: Option<String>,
+    #[serde(default)]
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirroredNotification {
+    pub id: String,
+    pub key: String,
+    pub from_id: String,
+    pub from_name: String,
+    pub package_name: String,
+    pub app_name: String,
+    pub title: String,
+    pub text: String,
+    pub timestamp: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub otp_code: Option<String>,
+    pub can_reply: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_hint: Option<String>,
+    pub received_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationActionPayload {
+    pub key: String,
+    /// "reply" | "dismiss"
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_text: Option<String>,
+}
+
+const OTP_KEYWORDS: &[&str] = &[
+    "otp",
+    "code",
+    "kode",
+    "verif",
+    "pin",
+    "token",
+    "passcode",
+    "login",
+    "masuk",
+    "auth",
+    "security",
+    "keamanan",
+    "rahasia",
+    "konfirm",
+    "confirm",
+    "sandi",
+    "one-time",
+    "onetime",
+    "2fa",
+    "mfa",
+];
+
+fn is_otp_digit_boundary(prev: Option<char>, next: Option<char>) -> bool {
+    let ok_prev = match prev {
+        None => true,
+        Some(c) => !c.is_ascii_alphanumeric() && c != '+' && c != '.' && c != ',' && c != '/' && c != ':',
+    };
+    let ok_next = match next {
+        None => true,
+        Some(c) => !c.is_ascii_alphanumeric() && c != '.' && c != ',' && c != '/' && c != ':',
+    };
+    ok_prev && ok_next
+}
+
+/// Extract a 4-8 digit OTP code when the message carries an OTP/verification context.
+/// Avoids false positives on dates, times, currency amounts, and phone numbers.
+pub fn extract_otp_code(title: &str, text: &str) -> Option<String> {
+    let combined = format!("{title} {text}");
+    let lower = combined.to_ascii_lowercase();
+    let has_keyword = OTP_KEYWORDS.iter().any(|kw| lower.contains(kw));
+    if !has_keyword {
+        return None;
+    }
+
+    let chars: Vec<char> = combined.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            let mut digits = String::new();
+            let mut end = i;
+            while end < chars.len() {
+                let c = chars[end];
+                if c.is_ascii_digit() {
+                    digits.push(c);
+                    end += 1;
+                } else if (c == '-' || c == ' ')
+                    && digits.len() == 3
+                    && end + 3 < chars.len()
+                    && chars[end + 1].is_ascii_digit()
+                    && chars[end + 2].is_ascii_digit()
+                    && chars[end + 3].is_ascii_digit()
+                    && (end + 4 >= chars.len() || !chars[end + 4].is_ascii_digit())
+                {
+                    // Support 3+3 spaced/dashed OTP like "123-456" or "123 456"
+                    digits.push(chars[end + 1]);
+                    digits.push(chars[end + 2]);
+                    digits.push(chars[end + 3]);
+                    end += 4;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            let prev = if start > 0 { Some(chars[start - 1]) } else { None };
+            let next = if end < chars.len() { Some(chars[end]) } else { None };
+            if (4..=8).contains(&digits.len()) && is_otp_digit_boundary(prev, next) {
+                // Skip obvious calendar years like 2024..2035 unless 6+ digits
+                let is_year = digits.len() == 4
+                    && digits
+                        .parse::<u32>()
+                        .map(|n| (2020..=2039).contains(&n))
+                        .unwrap_or(false);
+                if !is_year {
+                    return Some(digits);
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+pub fn upsert_mirrored_notification(
+    list: &mut Vec<MirroredNotification>,
+    item: MirroredNotification,
+) {
+    list.retain(|n| !(n.from_id == item.from_id && n.key == item.key));
+    list.insert(0, item);
+    if list.len() > MAX_MIRRORED_NOTIFICATIONS {
+        list.truncate(MAX_MIRRORED_NOTIFICATIONS);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -251,5 +416,29 @@ mod tests {
             media: None,
         };
         assert!(sanitize_input_event(bad_text).is_err());
+    }
+
+    #[test]
+    fn extract_otp_handles_multilingual_codes_and_rejects_noise() {
+        assert_eq!(
+            extract_otp_code("WhatsApp", "Your verification code is 482-910"),
+            Some("482910".to_string())
+        );
+        assert_eq!(
+            extract_otp_code("BCA", "Kode OTP login Anda 739104 jangan dibagikan"),
+            Some("739104".to_string())
+        );
+        assert_eq!(
+            extract_otp_code("Gojek", "Kode rahasia 519 283 berlaku 2 menit"),
+            Some("519283".to_string())
+        );
+        assert_eq!(
+            extract_otp_code("Calendar", "Meeting at 14:30 in Room 402"),
+            None
+        );
+        assert_eq!(
+            extract_otp_code("Login Alert", "Signed in on 2026-12-13 at 09:45"),
+            None
+        );
     }
 }

@@ -156,6 +156,12 @@ class VelaConfig(context: Context) {
             prefs.edit().putBoolean(KEY_CLIPBOARD_SOUND_ENABLED, value).apply()
         }
 
+    var mirrorNotificationsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MIRROR_NOTIFICATIONS_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MIRROR_NOTIFICATIONS_ENABLED, value).apply()
+        }
+
     fun loadPairedDevices(): List<PairedDeviceRecord> {
         val raw = prefs.getString(KEY_PAIRED_DEVICES, null) ?: return emptyList()
         return runCatching {
@@ -326,6 +332,7 @@ class VelaConfig(context: Context) {
         private const val KEY_SOUND_ENABLED = "sound_enabled"
         private const val KEY_SOUND_VOLUME = "sound_volume"
         private const val KEY_CLIPBOARD_SOUND_ENABLED = "clipboard_sound_enabled"
+        private const val KEY_MIRROR_NOTIFICATIONS_ENABLED = "mirror_notifications_enabled"
         private const val KEY_PAIRED_DEVICES = "paired_devices_json"
         const val DEFAULT_SOUND_ENABLED = true
         const val DEFAULT_SOUND_VOLUME = 40

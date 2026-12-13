@@ -48,6 +48,8 @@ pub mod paths {
     pub const WEB_DROP_CLIPBOARD: &str = "/drop/clipboard";
     pub const GUEST_REQUEST: &str = "/guest/request";
     pub const CONTINUITY_INPUT: &str = "/continuity/input";
+    pub const CONTINUITY_NOTIFICATION: &str = "/continuity/notification";
+    pub const CONTINUITY_NOTIFICATION_ACTION: &str = "/continuity/notification/action";
 }
 
 pub mod headers {
@@ -838,6 +840,8 @@ pub struct DesktopStateSnapshot {
     pub sound_volume: u8,
     pub clipboard_sound_enabled: bool,
     pub update_state: UpdateStateSnapshot,
+    #[serde(default)]
+    pub mirrored_notifications: Vec<crate::continuity::MirroredNotification>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

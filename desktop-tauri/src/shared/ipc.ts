@@ -133,6 +133,22 @@ export interface OutgoingBatchState {
   completedAt?: number;
 }
 
+export interface MirroredNotification {
+  id: string;
+  key: string;
+  fromId: string;
+  fromName: string;
+  packageName: string;
+  appName: string;
+  title: string;
+  text: string;
+  timestamp: number;
+  otpCode?: string;
+  canReply: boolean;
+  replyHint?: string;
+  receivedAt: number;
+}
+
 export interface PassiveNotice {
   id: string;
   text: string;
@@ -254,6 +270,7 @@ export interface DesktopStateSnapshot {
   soundEnabled?: boolean;
   soundVolume?: number;
   clipboardSoundEnabled?: boolean;
+  mirroredNotifications?: MirroredNotification[];
 }
 
 export interface VelaApi {
@@ -332,6 +349,17 @@ export interface VelaApi {
   startDrag: (savedPath: string) => void;
   getFilePaths: (files: File[]) => string[];
   hidePopover: () => void;
+  dismissNotification: (fromId: string, key: string) => Promise<{ ok: boolean; error?: string }>;
+  replyNotification: (
+    fromId: string,
+    key: string,
+    replyText: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  copyNotificationOtp: (
+    fromId: string,
+    key: string,
+    otp: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export type { PairedDeviceRecord, PendingPairRequest };

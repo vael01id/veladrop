@@ -480,6 +480,10 @@ class LocalHttpReceiver(
                     handleClipboardImage(isTls, headers, query, input, output)
                     return
                 }
+                method == "POST" && path == ProtocolConstants.PATH_CONTINUITY_NOTIFICATION_ACTION -> {
+                    handleNotificationAction(isTls, headers, query, input, output)
+                    return
+                }
                 else -> writeJson(output, 404, "Not Found", """{"ok":false,"error":"not found"}""")
             }
             }
@@ -487,6 +491,49 @@ class LocalHttpReceiver(
             throw e
         } catch (e: Throwable) {
             Log.d(TAG, "Client socket closed (${if (isTls) "TLS" else "HTTP"}): ${e.message}")
+        }
+    }
+
+    private fun handleNotificationAction(
+        isTls: Boolean,
+        headers: Map<String, String>,
+        query: String,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val body = readBodyText(headers, input, 16_384L)
+        val senderId = headerAny(
+            headers,
+            ProtocolConstants.HEADER_SENDER_ID,
+            ProtocolConstants.HEADER_SENDER_ID_ALIAS,
+            "x-beam-sender-id",
+        )
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
+            return
+        }
+        if (rejectCleartextIfPinned(isTls, auth.pairedPeer, output)) return
+        val parsed = runCatching {
+            json.decodeFromString<com.veladrop.app.protocol.NotificationActionPayload>(body)
+        }.getOrNull()
+        if (parsed == null || parsed.key.isBlank()) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"error":"invalid notification action"}""")
+            return
+        }
+        val ok = when (parsed.action.lowercase()) {
+            "reply" -> com.veladrop.app.service.VelaNotificationListenerService.replyByKey(
+                context,
+                parsed.key,
+                parsed.replyText.orEmpty(),
+            )
+            "dismiss" -> com.veladrop.app.service.VelaNotificationListenerService.dismissByKey(parsed.key)
+            else -> false
+        }
+        if (ok) {
+            writeJson(output, 200, "OK", """{"ok":true}""")
+        } else {
+            writeJson(output, 409, "Conflict", """{"ok":false,"error":"notification no longer active or unavailable"}""")
         }
     }
 

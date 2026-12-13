@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
@@ -170,6 +171,9 @@ fun VelaHomeScreen(
     onRespondGuestRequest: (transferId: String, accepted: Boolean) -> Unit = { _, _ -> },
     onToggleWifiDirect: (Boolean) -> Unit = {},
     onToggleAutoClipboard: (Boolean) -> Unit,
+    mirrorNotificationsEnabled: Boolean = false,
+    notificationAccessGranted: Boolean = false,
+    onToggleMirrorNotifications: (Boolean) -> Unit = {},
     onToggleAutoGallery: (Boolean) -> Unit,
     onToggleSortByCategory: (Boolean) -> Unit = {},
     onToggleBleProximity: (Boolean) -> Unit = {},
@@ -784,6 +788,25 @@ fun VelaHomeScreen(
                                             },
                                             checked = autoClipboardSync,
                                             onCheckedChange = onToggleAutoClipboard,
+                                        )
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            thickness = 0.6.dp,
+                                            color = palette.hairline,
+                                        )
+                                        HmosToggleRow(
+                                            icon = Icons.Rounded.Notifications,
+                                            title = "Mirror Notifications & OTP",
+                                            subtitle = when {
+                                                mirrorNotificationsEnabled && notificationAccessGranted ->
+                                                    "Mirrors alerts, OTP copy & quick reply to PC"
+                                                mirrorNotificationsEnabled ->
+                                                    "Tap to grant Notification Access in Android Settings"
+                                                else ->
+                                                    "Off (opt-in, 0 MB idle)"
+                                            },
+                                            checked = mirrorNotificationsEnabled && notificationAccessGranted,
+                                            onCheckedChange = onToggleMirrorNotifications,
                                         )
                                         HorizontalDivider(
                                             modifier = Modifier.padding(horizontal = 16.dp),

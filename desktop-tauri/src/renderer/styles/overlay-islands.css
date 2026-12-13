@@ -1370,3 +1370,164 @@
   cursor: grabbing;
 }
 
+/* Continuity 10.1: Thin monochrome mirrored notification & OTP cards */
+.vela-notif-stack {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 316px;
+  pointer-events: auto;
+}
+
+.vela-notif-card {
+  position: relative;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(20, 23, 30, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #f5f7fa;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: default;
+  animation: passivePillSlide 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.vela-notif-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vela-notif-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #8b95a5;
+  min-width: 0;
+}
+
+.vela-notif-app {
+  color: #d6dde8;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-notif-sep {
+  opacity: 0.55;
+}
+
+.vela-notif-device {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-notif-close {
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
+  color: #8b95a5;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.vela-notif-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f5f7fa;
+}
+
+.vela-notif-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f5f7fa;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vela-notif-body {
+  font-size: 12px;
+  color: #a6b0c0;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.vela-notif-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.vela-notif-otp-btn,
+.vela-notif-reply-toggle {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.vela-notif-otp-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.vela-notif-reply-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.vela-notif-reply-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(11, 13, 18, 0.9);
+  color: #f5f7fa;
+  font-size: 12px;
+  outline: none;
+}
+
+.vela-notif-reply-input:focus {
+  border-color: rgba(214, 221, 232, 0.45);
+}
+
+.vela-notif-send-btn {
+  height: 28px;
+  width: 28px;
+  padding: 0;
+  border-radius: 8px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.vela-notif-error {
+  font-size: 11px;
+  color: #e57373;
+}
+

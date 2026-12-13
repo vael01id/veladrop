@@ -59,6 +59,8 @@ object ProtocolConstants {
     const val PATH_PAIR_RESPOND = "/pair/respond"
     const val PATH_PAIR_UNPAIR = "/pair/unpair"
     const val PATH_CONTINUITY_INPUT = "/continuity/input"
+    const val PATH_CONTINUITY_NOTIFICATION = "/continuity/notification"
+    const val PATH_CONTINUITY_NOTIFICATION_ACTION = "/continuity/notification/action"
 
     const val DISCOVERY_UDP_PORT = 3105
     const val DISCOVERY_MULTICAST_ADDR = "239.255.42.99"
@@ -544,4 +546,26 @@ data class ContinuityAckResponse(
     val ok: Boolean = false,
     val applied: Int? = null,
     val error: String? = null,
+)
+
+@Serializable
+data class MirroredNotificationPayload(
+    val id: String = "",
+    val key: String,
+    val packageName: String = "",
+    val appName: String = "",
+    val title: String = "",
+    val text: String = "",
+    val timestamp: Long = 0L,
+    val otpCode: String? = null,
+    val canReply: Boolean = false,
+    val replyHint: String? = null,
+    val dismissed: Boolean = false,
+)
+
+@Serializable
+data class NotificationActionPayload(
+    val key: String,
+    val action: String,
+    val replyText: String? = null,
 )

@@ -25,6 +25,7 @@ import {
 } from './PortalShaderCanvas';
 import { type FlyingOutCardState, IncomingBatchIsland } from './overlay/IncomingBatchIsland';
 import { IncomingSingleIsland } from './overlay/IncomingSingleIsland';
+import { MirroredNotificationCards } from './overlay/MirroredNotificationCards';
 import { OutgoingIsland } from './overlay/OutgoingIsland';
 import { CelestialPerimeterPill } from './overlay/OverlayPrimitives';
 import { PairApprovalCards } from './overlay/PairApprovalCards';
@@ -174,6 +175,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const outgoingRef = useRef<HTMLDivElement | null>(null);
   const outgoingBatchRef = useRef<HTMLDivElement | null>(null);
   const pairCardRef = useRef<HTMLDivElement | null>(null);
+  const notifStackRef = useRef<HTMLDivElement | null>(null);
   const pairRespondedRef = useRef<string | null>(null);
   const guestRespondedRef = useRef<string | null>(null);
   const lastBtnActionRef = useRef<{ key: string; at: number } | null>(null);
@@ -363,7 +365,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       return;
     }
 
-    for (const ref of [capsuleRef, batchDeckRef, outgoingRef, outgoingBatchRef, pairCardRef]) {
+    for (const ref of [capsuleRef, batchDeckRef, outgoingRef, outgoingBatchRef, pairCardRef, notifStackRef]) {
       const el = ref.current;
       if (!el) continue;
       if (
@@ -405,6 +407,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     if (outgoingRef.current) ro.observe(outgoingRef.current);
     if (outgoingBatchRef.current) ro.observe(outgoingBatchRef.current);
     if (pairCardRef.current) ro.observe(pairCardRef.current);
+    if (notifStackRef.current) ro.observe(notifStackRef.current);
     if (perimeterPillRef.current) ro.observe(perimeterPillRef.current);
 
     return () => {
@@ -428,6 +431,8 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     state.activeOutgoingBatch?.status,
     state.pendingPairRequest?.requestId,
     state.pendingGuestRequest?.requestId,
+    state.mirroredNotifications?.length,
+    state.mirroredNotifications?.[0]?.id,
     state.overlayMode,
     state.incomingClosing,
     incPhase,
@@ -1216,6 +1221,8 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     state.activeIncomingBatch?.batchId,
     state.pendingPairRequest?.requestId,
     state.pendingGuestRequest?.requestId,
+    state.mirroredNotifications?.length,
+    state.mirroredNotifications?.[0]?.id,
     state.overlayMode,
     dismissedOutBatchId,
     clearOutGenieTimers,
@@ -1315,6 +1322,8 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     state.activeIncomingBatch?.batchId,
     state.pendingPairRequest?.requestId,
     state.pendingGuestRequest?.requestId,
+    state.mirroredNotifications?.length,
+    state.mirroredNotifications?.[0]?.id,
     state.overlayMode,
     dismissedOutId,
     clearOutGenieTimers,
@@ -2063,6 +2072,14 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
         guestRespondedRef={guestRespondedRef}
         onReportInteractiveRects={reportInteractiveRects}
       />
+
+      {!incomingPair && !incomingGuest && (
+        <MirroredNotificationCards
+          notifications={state.mirroredNotifications ?? []}
+          stackRef={notifStackRef}
+          onReportInteractiveRects={reportInteractiveRects}
+        />
+      )}
 
       {/* v12 CELESTIAL PERIMETER PILL (LEFT-OF-CENTER 26px MINIMIZED RECEIVING PILL, PORTAL CLOSED) */}
       {isMinimized &&

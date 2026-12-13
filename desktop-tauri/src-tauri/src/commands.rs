@@ -629,3 +629,34 @@ pub async fn vela_install_update(core: State<'_, Arc<VelaCore>>) -> Result<OkRes
 pub fn vela_dismiss_update(core: State<'_, Arc<VelaCore>>, version: String) -> OkResult {
     core.dismiss_update(version)
 }
+
+#[tauri::command]
+pub fn vela_dismiss_notification(
+    core: State<'_, Arc<VelaCore>>,
+    from_id: String,
+    key: String,
+) -> OkResult {
+    core.dismiss_mirrored_notification(&from_id, &key)
+}
+
+#[tauri::command]
+pub async fn vela_reply_notification(
+    core: State<'_, Arc<VelaCore>>,
+    from_id: String,
+    key: String,
+    reply_text: String,
+) -> Result<OkResult, String> {
+    Ok(core
+        .reply_mirrored_notification(&from_id, &key, &reply_text)
+        .await)
+}
+
+#[tauri::command]
+pub fn vela_copy_notification_otp(
+    core: State<'_, Arc<VelaCore>>,
+    from_id: String,
+    key: String,
+    otp: String,
+) -> OkResult {
+    core.copy_mirrored_otp(&from_id, &key, &otp)
+}

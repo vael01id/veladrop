@@ -2171,3 +2171,62 @@ async fn continuity_input_endpoint_enforces_auth_tls_and_validation() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn continuity_notification_mirror_otp_and_dismiss_sync() {
+    let dir = temp_test_dir("continuity-notif");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = crate::core::VelaCore::initialize_from_config(cfg);
+
+    core.handle_receiver_event(ReceiverEvent::MirroredNotification {
+        from_id: "phone-1".to_string(),
+        from_name: "Pixel".to_string(),
+        payload: crate::continuity::MirroredNotificationPayload {
+            id: "n-1".to_string(),
+            key: "0|com.whatsapp|1|null|1000".to_string(),
+            package_name: "com.whatsapp".to_string(),
+            app_name: "WhatsApp".to_string(),
+            title: "Bank Alert".to_string(),
+            text: "Kode OTP verifikasi Anda adalah 619-402".to_string(),
+            timestamp: now_ms(),
+            otp_code: None,
+            can_reply: true,
+            reply_hint: Some("Reply".to_string()),
+            dismissed: false,
+        },
+    })
+    .await;
+
+    let snap = core.get_snapshot();
+    assert_eq!(snap.mirrored_notifications.len(), 1);
+    assert_eq!(
+        snap.mirrored_notifications[0].otp_code.as_deref(),
+        Some("619402")
+    );
+    assert!(snap.mirrored_notifications[0].can_reply);
+
+    // Remote dismissal clears local state synchronously
+    core.handle_receiver_event(ReceiverEvent::MirroredNotification {
+        from_id: "phone-1".to_string(),
+        from_name: "Pixel".to_string(),
+        payload: crate::continuity::MirroredNotificationPayload {
+            id: "n-2".to_string(),
+            key: "0|com.whatsapp|1|null|1000".to_string(),
+            package_name: "com.whatsapp".to_string(),
+            app_name: String::new(),
+            title: String::new(),
+            text: String::new(),
+            timestamp: now_ms(),
+            otp_code: None,
+            can_reply: false,
+            reply_hint: None,
+            dismissed: true,
+        },
+    })
+    .await;
+
+    let snap2 = core.get_snapshot();
+    assert!(snap2.mirrored_notifications.is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}

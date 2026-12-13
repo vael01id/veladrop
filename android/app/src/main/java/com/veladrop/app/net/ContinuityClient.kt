@@ -3,6 +3,7 @@ package com.veladrop.app.net
 import com.veladrop.app.protocol.ContinuityInputEvent
 import com.veladrop.app.protocol.ContinuityInputPayload
 import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.MirroredNotificationPayload
 import com.veladrop.app.protocol.ProtocolConstants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,18 @@ class ContinuityClient(
         val body = json.encodeToString(ContinuityInputPayload(batch = events.take(32)))
         return transferEngine.postAuthenticatedJson(target, ProtocolConstants.PATH_CONTINUITY_INPUT, body)
             .map { Unit }
+    }
+
+    suspend fun sendMirroredNotification(
+        target: DeviceRecord,
+        payload: MirroredNotificationPayload,
+    ): Result<Unit> {
+        val body = json.encodeToString(payload)
+        return transferEngine.postAuthenticatedJson(
+            target,
+            ProtocolConstants.PATH_CONTINUITY_NOTIFICATION,
+            body,
+        ).map { Unit }
     }
 
     fun openTrackpadSession(

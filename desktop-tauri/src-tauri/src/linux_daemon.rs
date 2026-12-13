@@ -1172,6 +1172,42 @@ async fn dispatch_rpc(
             core.destroy_popover();
             Ok(serde_json::Value::Null)
         }
+        "vela_dismiss_notification" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                from_id: String,
+                key: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.dismiss_mirrored_notification(&a.from_id, &a.key)).unwrap())
+        }
+        "vela_reply_notification" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                from_id: String,
+                key: String,
+                reply_text: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(
+                core.reply_mirrored_notification(&a.from_id, &a.key, &a.reply_text)
+                    .await,
+            )
+            .unwrap())
+        }
+        "vela_copy_notification_otp" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                from_id: String,
+                key: String,
+                otp: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.copy_mirrored_otp(&a.from_id, &a.key, &a.otp)).unwrap())
+        }
         "vela_set_auto_check_updates" => {
             #[derive(Deserialize)]
             struct A {

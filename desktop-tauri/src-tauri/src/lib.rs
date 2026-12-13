@@ -136,6 +136,9 @@ pub fn run() {
             vela_pick_and_send_guest_file,
             vela_start_drag,
             vela_hide_popover,
+            vela_dismiss_notification,
+            vela_reply_notification,
+            vela_copy_notification_otp,
         ])
         .setup(move |app| {
             let core_state = app.state::<Arc<VelaCore>>();

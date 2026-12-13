@@ -133,6 +133,11 @@ pub enum ReceiverEvent {
         request: PendingGuestRequest,
         responder: oneshot::Sender<bool>,
     },
+    MirroredNotification {
+        from_id: String,
+        from_name: String,
+        payload: crate::continuity::MirroredNotificationPayload,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -657,6 +662,10 @@ pub fn build_router(state: Arc<ReceiverShared>) -> Router {
         .route(paths::PEER_CLIPBOARD_IMAGE, post(handle_clipboard_image))
         .route(paths::CLIPBOARD_IMAGE, post(handle_clipboard_image))
         .route(paths::CONTINUITY_INPUT, post(handle_continuity_input))
+        .route(
+            paths::CONTINUITY_NOTIFICATION,
+            post(handle_continuity_notification),
+        )
         .fallback(|| async {
             json_resp(
                 StatusCode::NOT_FOUND,
@@ -2580,4 +2589,63 @@ async fn handle_continuity_input(
         StatusCode::OK,
         serde_json::json!({ "ok": true, "applied": count }),
     )
+}
+
+async fn handle_continuity_notification(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if body.len() > 16 * 1024 {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "ok": false, "error": "Notification payload exceeds 16 KB" }),
+        );
+    }
+    let (auth_ok, sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    let payload: crate::continuity::MirroredNotificationPayload =
+        match serde_json::from_slice(&body) {
+            Ok(p) => p,
+            Err(_) => {
+                return json_resp(
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({ "ok": false, "error": "Invalid notification payload" }),
+                );
+            }
+        };
+    if payload.key.trim().is_empty() {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": "Missing notification key" }),
+        );
+    }
+    let from_id = if sender_id.is_empty() {
+        peer.as_ref()
+            .map(|p| p.device_id.clone())
+            .unwrap_or_else(|| "peer".to_string())
+    } else {
+        sender_id
+    };
+    let from_name = peer
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Phone".to_string());
+
+    let _ = st.event_tx.send(ReceiverEvent::MirroredNotification {
+        from_id,
+        from_name,
+        payload,
+    });
+
+    json_resp(StatusCode::OK, serde_json::json!({ "ok": true }))
 }
