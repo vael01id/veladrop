@@ -168,13 +168,12 @@ pub fn validate_pairing_code(raw: &str) -> Option<String> {
     }
 }
 
-/// Builds a minimal RFC 6762 mDNS PTR query packet for a service FQDN
-/// (e.g. `_adb-tls-connect._tcp.local`).
-pub fn build_mdns_ptr_query(service_fqdn: &str) -> Vec<u8> {
+/// Builds a minimal RFC 6762 mDNS query packet (`qtype`: 12=PTR, 33=SRV; `unicast_response`: QU bit 0x8001).
+pub fn build_mdns_query(fqdn: &str, qtype: u16, unicast_response: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
     // Transaction ID = 0, Flags = 0 (standard query), QDCOUNT = 1, AN/NS/AR = 0
     out.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-    for label in service_fqdn.trim_end_matches('.').split('.') {
+    for label in fqdn.trim_end_matches('.').split('.') {
         let bytes = label.as_bytes();
         if bytes.is_empty() || bytes.len() > 63 {
             continue;
@@ -183,10 +182,119 @@ pub fn build_mdns_ptr_query(service_fqdn: &str) -> Vec<u8> {
         out.extend_from_slice(bytes);
     }
     out.push(0x00);
-    // QTYPE = PTR (12), QCLASS = IN (1)
-    out.extend_from_slice(&12u16.to_be_bytes());
-    out.extend_from_slice(&1u16.to_be_bytes());
+    let qclass: u16 = if unicast_response { 0x8001 } else { 0x0001 };
+    out.extend_from_slice(&qtype.to_be_bytes());
+    out.extend_from_slice(&qclass.to_be_bytes());
     out
+}
+
+/// Builds a minimal RFC 6762 mDNS PTR query packet for a service FQDN
+/// (e.g. `_adb-tls-connect._tcp.local`).
+pub fn build_mdns_ptr_query(service_fqdn: &str) -> Vec<u8> {
+    build_mdns_query(service_fqdn, 12, false)
+}
+
+/// Parses `adb mdns services` output lines such as:
+/// `studio-1234abcd\t_adb-tls-pairing._tcp\t192.168.1.42:37891`
+/// `adb-XYZ\t_adb-tls-connect._tcp\t192.168.1.42:41235`
+pub fn parse_adb_mdns_services(output: &str) -> Vec<ParsedAdbService> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("List of discovered")
+            || trimmed.starts_with('*')
+        {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let instance_name = parts[0].trim();
+        let service_type = parts[1].trim().to_ascii_lowercase();
+        let addr_raw = parts[2].trim();
+        let service_kind = if service_type.contains("_adb-tls-pairing") {
+            "pairing"
+        } else if service_type.contains("_adb-tls-connect") {
+            "connect"
+        } else {
+            continue;
+        };
+        let Some((ip, port)) = validate_adb_address(addr_raw) else {
+            continue;
+        };
+        if !instance_name.is_empty() {
+            out.push(ParsedAdbService {
+                instance_name: instance_name.to_string(),
+                service_kind,
+                ip,
+                port,
+            });
+        }
+    }
+    out
+}
+
+/// Extracts PTR instance FQDNs for `_adb-tls-connect._tcp.local` or `_adb-tls-pairing._tcp.local`
+/// so the browser can send follow-up SRV queries if a responder omitted Additional records.
+pub fn parse_mdns_ptr_targets(packet: &[u8]) -> Vec<String> {
+    if packet.len() < 12 {
+        return Vec::new();
+    }
+    let flags = u16::from_be_bytes([packet[2], packet[3]]);
+    if (flags & 0x8000) == 0 {
+        return Vec::new();
+    }
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    let nscount = u16::from_be_bytes([packet[8], packet[9]]) as usize;
+    let arcount = u16::from_be_bytes([packet[10], packet[11]]) as usize;
+
+    let mut pos = 12usize;
+    for _ in 0..qdcount {
+        let Some((_, next)) = read_dns_name(packet, pos) else {
+            return Vec::new();
+        };
+        if next + 4 > packet.len() {
+            return Vec::new();
+        }
+        pos = next + 4;
+    }
+
+    let total_rr = ancount.saturating_add(nscount).saturating_add(arcount).min(128);
+    let mut ptrs = Vec::new();
+    for _ in 0..total_rr {
+        let Some((_, after_name)) = read_dns_name(packet, pos) else {
+            break;
+        };
+        if after_name + 10 > packet.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([packet[after_name], packet[after_name + 1]]);
+        let ttl = u32::from_be_bytes([
+            packet[after_name + 4],
+            packet[after_name + 5],
+            packet[after_name + 6],
+            packet[after_name + 7],
+        ]);
+        let rdlen = u16::from_be_bytes([packet[after_name + 8], packet[after_name + 9]]) as usize;
+        let rdata_start = after_name + 10;
+        let rdata_end = rdata_start.saturating_add(rdlen);
+        if rdata_end > packet.len() {
+            break;
+        }
+        pos = rdata_end;
+        if ttl == 0 || rtype != 12 {
+            continue;
+        }
+        if let Some((target, _)) = read_dns_name(packet, rdata_start) {
+            if classify_adb_instance(&target).is_some() {
+                ptrs.push(target);
+            }
+        }
+    }
+    ptrs
 }
 
 fn read_dns_name(packet: &[u8], start_offset: usize) -> Option<(String, usize)> {
@@ -519,6 +627,26 @@ fn bind_mdns_socket() -> Result<UdpSocket, String> {
     UdpSocket::from_std(std_sock).map_err(|e| format!("mDNS tokio wrap failed: {e}"))
 }
 
+/// Binds an ephemeral UDP socket on the real LAN IPv4 adapter for RFC 6762 QU (Unicast-Response)
+/// mDNS queries. Avoids port 5353 conflicts with Windows dnscache and passes stateful firewalls.
+fn bind_mdns_unicast_querier() -> Option<UdpSocket> {
+    let sock2 = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    let _ = sock2.set_nonblocking(true);
+    let (lan_str, _) = detect_local_ips();
+    let lan_v4 = lan_str.parse::<Ipv4Addr>().unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let bind_addr = SocketAddrV4::new(lan_v4, 0);
+    if sock2.bind(&bind_addr.into()).is_err() {
+        let fallback = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+        sock2.bind(&fallback.into()).ok()?;
+    }
+    let _ = sock2.set_multicast_ttl_v4(255);
+    if lan_v4 != Ipv4Addr::UNSPECIFIED {
+        let _ = sock2.set_multicast_if_v4(&lan_v4);
+    }
+    let std_sock: std::net::UdpSocket = sock2.into();
+    UdpSocket::from_std(std_sock).ok()
+}
+
 struct WirelessAdbInner {
     enabled: bool,
     auto_connect: bool,
@@ -822,6 +950,11 @@ impl WirelessAdbManager {
                 }
                 self.emit_change();
                 self.wake_notify.notify_one();
+                let wake_later = self.wake_notify.clone();
+                crate::core::spawn_bg(async move {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    wake_later.notify_one();
+                });
                 OkResult {
                     ok: true,
                     error: None,
@@ -1066,34 +1199,64 @@ impl WirelessAdbManager {
         let mgr = self.clone();
 
         crate::core::spawn_bg(async move {
-            let sock = match bind_mdns_socket() {
-                Ok(s) => Some(Arc::new(s)),
-                Err(err) => {
-                    {
-                        let mut g = mgr.inner.write().unwrap();
-                        g.last_error = Some(err);
+            // Ensure adb server (and its built-in Openscreen mDNS backend) is up once opted in
+            let initial_adb = { mgr.inner.read().unwrap().adb_path.clone() };
+            if let Some(ref adb) = initial_adb {
+                let _ = run_adb_command(adb, &["start-server"], 6_000).await;
+            }
+
+            let multicast_sock = bind_mdns_socket().ok().map(Arc::new);
+            let querier_sock = bind_mdns_unicast_querier().map(Arc::new);
+
+            let dst = SocketAddr::new(IpAddr::V4(MDNS_MULTICAST_V4), MDNS_PORT);
+            let connect_qm = build_mdns_query(ADB_CONNECT_SERVICE, 12, false);
+            let pairing_qm = build_mdns_query(ADB_PAIRING_SERVICE, 12, false);
+            let connect_qu = build_mdns_query(ADB_CONNECT_SERVICE, 12, true);
+            let pairing_qu = build_mdns_query(ADB_PAIRING_SERVICE, 12, true);
+
+            let send_queries = |include_pairing: bool, qr_svc: Option<String>| {
+                let m = multicast_sock.clone();
+                let q = querier_sock.clone();
+                let c_qm = connect_qm.clone();
+                let p_qm = pairing_qm.clone();
+                let c_qu = connect_qu.clone();
+                let p_qu = pairing_qu.clone();
+                async move {
+                    if let Some(ref s) = q {
+                        let _ = s.send_to(&c_qu, dst).await;
+                        if include_pairing {
+                            let _ = s.send_to(&p_qu, dst).await;
+                        }
+                        if let Some(ref inst) = qr_svc {
+                            let fqdn = format!("{inst}.{ADB_PAIRING_SERVICE}");
+                            let srv_q = build_mdns_query(&fqdn, 33, true);
+                            let _ = s.send_to(&srv_q, dst).await;
+                        }
                     }
-                    mgr.emit_change();
-                    None
+                    if let Some(ref s) = m {
+                        let _ = s.send_to(&c_qm, dst).await;
+                        if include_pairing {
+                            let _ = s.send_to(&p_qm, dst).await;
+                        }
+                        if let Some(ref inst) = qr_svc {
+                            let fqdn = format!("{inst}.{ADB_PAIRING_SERVICE}");
+                            let srv_q = build_mdns_query(&fqdn, 33, false);
+                            let _ = s.send_to(&srv_q, dst).await;
+                        }
+                    }
                 }
             };
 
-            let dst = SocketAddr::new(IpAddr::V4(MDNS_MULTICAST_V4), MDNS_PORT);
-            let connect_query = build_mdns_ptr_query(ADB_CONNECT_SERVICE);
-            let pairing_query = build_mdns_ptr_query(ADB_PAIRING_SERVICE);
-
-            if let Some(ref s) = sock {
-                let _ = s.send_to(&connect_query, dst).await;
-                let _ = s.send_to(&pairing_query, dst).await;
-            }
-            let initial_adb = { mgr.inner.read().unwrap().adb_path.clone() };
+            send_queries(true, None).await;
             if let Some(adb) = initial_adb {
+                mgr.poll_adb_mdns_services(&adb).await;
                 mgr.refresh_connected_devices(&adb).await;
                 mgr.emit_change();
             }
 
-            let mut buf = [0u8; 4096];
-            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            let mut m_buf = [0u8; 4096];
+            let mut q_buf = [0u8; 4096];
+            let mut tick = tokio::time::interval(Duration::from_millis(1500));
             let mut tick_count: u64 = 0;
 
             loop {
@@ -1101,63 +1264,113 @@ impl WirelessAdbManager {
                     break;
                 }
 
-                if let Some(ref s) = sock {
-                    tokio::select! {
-                        recv_res = s.recv_from(&mut buf) => {
-                            if let Ok((n, SocketAddr::V4(src))) = recv_res {
-                                let services = parse_mdns_response(&buf[..n], *src.ip());
-                                if !services.is_empty() {
-                                    mgr.handle_discovered_services(services).await;
+                let m_recv = async {
+                    if let Some(ref s) = multicast_sock {
+                        s.recv_from(&mut m_buf).await.ok()
+                    } else {
+                        std::future::pending::<Option<(usize, SocketAddr)>>().await
+                    }
+                };
+                let q_recv = async {
+                    if let Some(ref s) = querier_sock {
+                        s.recv_from(&mut q_buf).await.ok()
+                    } else {
+                        std::future::pending::<Option<(usize, SocketAddr)>>().await
+                    }
+                };
+
+                tokio::select! {
+                    Some((n, SocketAddr::V4(src))) = m_recv => {
+                        let pkt = &m_buf[..n];
+                        let ptrs = parse_mdns_ptr_targets(pkt);
+                        if !ptrs.is_empty() {
+                            if let Some(ref qs) = querier_sock {
+                                for target in ptrs {
+                                    let srv_q = build_mdns_query(&target, 33, true);
+                                    let _ = qs.send_to(&srv_q, dst).await;
                                 }
                             }
                         }
-                        _ = mgr.wake_notify.notified() => {
-                            if !mgr.is_enabled() || mgr.run_gen.load(Ordering::SeqCst) != my_gen {
-                                break;
-                            }
-                            let _ = s.send_to(&connect_query, dst).await;
-                            let _ = s.send_to(&pairing_query, dst).await;
-                            mgr.attempt_auto_connect_if_needed().await;
-                        }
-                        _ = tick.tick() => {
-                            tick_count += 1;
-                            let (has_qr, qr_expired, has_connected) = {
-                                let mut g = mgr.inner.write().unwrap();
-                                let now = now_ms();
-                                let expired = g.qr_session.as_ref().map(|q| now >= q.expires_at).unwrap_or(false);
-                                if expired {
-                                    g.qr_session = None;
-                                    g.qr_pair_in_flight = false;
-                                    if g.status == "pairing" {
-                                        g.status = if g.connected_devices.is_empty() { "ready".to_string() } else { "connected".to_string() };
-                                        g.status_detail = Some("QR pairing expired".to_string());
-                                    }
-                                }
-                                g.discovered_connect.retain(|_, v| now.saturating_sub(v.last_seen) < ENDPOINT_STALE_MS);
-                                g.discovered_pairing.retain(|_, v| now.saturating_sub(v.last_seen) < ENDPOINT_STALE_MS);
-                                (g.qr_session.is_some(), expired, !g.connected_devices.is_empty())
-                            };
-                            if qr_expired {
-                                mgr.emit_change();
-                            }
-                            if has_qr {
-                                let _ = s.send_to(&pairing_query, dst).await;
-                            }
-                            if (!has_connected && tick_count % 7 == 0) || (has_connected && tick_count % 20 == 0) {
-                                let _ = s.send_to(&connect_query, dst).await;
-                                let tick_adb = { mgr.inner.read().unwrap().adb_path.clone() };
-                                if let Some(adb) = tick_adb {
-                                    mgr.refresh_connected_devices(&adb).await;
-                                    mgr.emit_change();
-                                }
-                                mgr.attempt_auto_connect_if_needed().await;
-                            }
+                        let services = parse_mdns_response(pkt, *src.ip());
+                        if !services.is_empty() {
+                            mgr.handle_discovered_services(services).await;
                         }
                     }
-                } else {
-                    tokio::select! {
-                        _ = mgr.wake_notify.notified() => {}
-                        _ = tick.tick() => {}
+                    Some((n, SocketAddr::V4(src))) = q_recv => {
+                        let pkt = &q_buf[..n];
+                        let ptrs = parse_mdns_ptr_targets(pkt);
+                        if !ptrs.is_empty() {
+                            if let Some(ref qs) = querier_sock {
+                                for target in ptrs {
+                                    let srv_q = build_mdns_query(&target, 33, true);
+                                    let _ = qs.send_to(&srv_q, dst).await;
+                                }
+                            }
+                        }
+                        let services = parse_mdns_response(pkt, *src.ip());
+                        if !services.is_empty() {
+                            mgr.handle_discovered_services(services).await;
+                        }
+                    }
+                    _ = mgr.wake_notify.notified() => {
+                        if !mgr.is_enabled() || mgr.run_gen.load(Ordering::SeqCst) != my_gen {
+                            break;
+                        }
+                        let (qr_svc, adb_opt) = {
+                            let g = mgr.inner.read().unwrap();
+                            (
+                                g.qr_session.as_ref().map(|q| q.service_name.clone()),
+                                g.adb_path.clone(),
+                            )
+                        };
+                        send_queries(true, qr_svc).await;
+                        if let Some(adb) = adb_opt {
+                            mgr.poll_adb_mdns_services(&adb).await;
+                            mgr.refresh_connected_devices(&adb).await;
+                            mgr.emit_change();
+                        }
+                        mgr.attempt_auto_connect_if_needed().await;
+                    }
+                    _ = tick.tick() => {
+                        tick_count += 1;
+                        let (qr_svc, qr_expired, has_connected, adb_opt) = {
+                            let mut g = mgr.inner.write().unwrap();
+                            let now = now_ms();
+                            let expired = g.qr_session.as_ref().map(|q| now >= q.expires_at).unwrap_or(false);
+                            if expired {
+                                g.qr_session = None;
+                                g.qr_pair_in_flight = false;
+                                if g.status == "pairing" {
+                                    g.status = if g.connected_devices.is_empty() { "ready".to_string() } else { "connected".to_string() };
+                                    g.status_detail = Some("QR pairing expired".to_string());
+                                }
+                            }
+                            g.discovered_connect.retain(|_, v| now.saturating_sub(v.last_seen) < ENDPOINT_STALE_MS);
+                            g.discovered_pairing.retain(|_, v| now.saturating_sub(v.last_seen) < ENDPOINT_STALE_MS);
+                            (
+                                g.qr_session.as_ref().map(|q| q.service_name.clone()),
+                                expired,
+                                !g.connected_devices.is_empty(),
+                                g.adb_path.clone(),
+                            )
+                        };
+                        if qr_expired {
+                            mgr.emit_change();
+                        }
+                        if qr_svc.is_some() {
+                            send_queries(true, qr_svc).await;
+                            if let Some(ref adb) = adb_opt {
+                                mgr.poll_adb_mdns_services(adb).await;
+                            }
+                        } else if (!has_connected && tick_count % 4 == 0) || (has_connected && tick_count % 14 == 0) {
+                            send_queries(true, None).await;
+                            if let Some(ref adb) = adb_opt {
+                                mgr.poll_adb_mdns_services(adb).await;
+                                mgr.refresh_connected_devices(adb).await;
+                                mgr.emit_change();
+                            }
+                            mgr.attempt_auto_connect_if_needed().await;
+                        }
                     }
                 }
             }
@@ -1166,6 +1379,15 @@ impl WirelessAdbManager {
                 mgr.running.store(false, Ordering::SeqCst);
             }
         });
+    }
+
+    async fn poll_adb_mdns_services(self: &Arc<Self>, adb: &str) {
+        if let Ok(out) = run_adb_command(adb, &["mdns", "services"], 3_000).await {
+            let services = parse_adb_mdns_services(&out);
+            if !services.is_empty() {
+                self.handle_discovered_services(services).await;
+            }
+        }
     }
 
     async fn handle_discovered_services(self: &Arc<Self>, services: Vec<ParsedAdbService>) {

@@ -2540,6 +2540,17 @@ fn wireless_adb_mdns_query_parser_and_validation() {
         parse_connected_wireless_devices("List of devices attached\n192.168.1.50:41235\tdevice\nABCD1234\tdevice\n"),
         vec!["192.168.1.50:41235".to_string()]
     );
+
+    let qu = build_mdns_query(ADB_PAIRING_SERVICE, 12, true);
+    assert_eq!(&qu[qu.len() - 4..], &[0x00, 0x0C, 0x80, 0x01]);
+    let mdns_out = "List of discovered mdns services\nstudio-a1b2c3d4\t_adb-tls-pairing._tcp\t192.168.1.50:37891\nadb-12345\t_adb-tls-connect._tcp\t192.168.1.50:41923\n";
+    let svcs = parse_adb_mdns_services(mdns_out);
+    assert_eq!(svcs.len(), 2);
+    assert_eq!(svcs[0].service_kind, "pairing");
+    assert_eq!(svcs[0].instance_name, "studio-a1b2c3d4");
+    assert_eq!(svcs[0].port, 37891);
+    assert_eq!(svcs[1].service_kind, "connect");
+    assert_eq!(svcs[1].port, 41923);
 }
 
 #[tokio::test]
