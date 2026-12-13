@@ -3,13 +3,14 @@ package com.veladrop.app
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.SurfaceTexture
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -23,18 +24,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,17 +43,21 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
@@ -63,29 +67,39 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.veladrop.app.net.RemoteDesktopClient
 import com.veladrop.app.net.RemoteDesktopStats
@@ -93,15 +107,30 @@ import com.veladrop.app.net.RemoteDesktopStreamConfig
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.ui.theme.VelaTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private enum class RemoteControlMode {
     TRACKPAD,
     DIRECT_TOUCH,
+}
+
+private enum class RemoteDisplayMode {
+    FIT,
+    STRETCH,
+    FILL,
+}
+
+private enum class TwoFingerGesture {
+    UNDECIDED,
+    PINCH_PAN,
+    SCROLL,
 }
 
 private enum class AuthGateState {
@@ -114,9 +143,9 @@ private enum class AuthGateState {
 /**
  * Vela Remote Desktop Viewer & Full PC Control Activity (Milestone 11).
  * - Mandatory Biometric / Device PIN gate before opening full PC control.
- * - Hardware MediaCodec H.264 decode directly to SurfaceView (aspect-ratio preserving,
- *   pinch-to-zoom & pan, rotation safe).
- * - Trackpad Mode (default) + Direct Touch Mode + collapsible monochrome dock + keyboard shortcuts.
+ * - Hardware MediaCodec H.264 decode directly to TextureView for jitter-free pinch-to-zoom,
+ *   pan, Fit/Full/Fill immersive fullscreen, and rock-solid Compose overlay compositing.
+ * - Trackpad Mode (default) + Direct Touch Mode + collapsible monochrome dock + live keyboard.
  * - 0 MB idle: tears down MediaCodec, Surface, and TLS socket cleanly on finish.
  */
 class RemoteDesktopActivity : ComponentActivity() {
@@ -127,7 +156,7 @@ class RemoteDesktopActivity : ComponentActivity() {
     private var sessionId: String = ""
     private var remoteClient: RemoteDesktopClient? = null
     private var notifiedPcStop = false
-    private var activeSurface: android.view.Surface? = null
+    private var activeSurface: Surface? = null
 
     private var authGate by mutableStateOf(AuthGateState.PENDING)
     private var statusText by mutableStateOf("Authenticate to connect")
@@ -135,15 +164,15 @@ class RemoteDesktopActivity : ComponentActivity() {
     private var stats by mutableStateOf<RemoteDesktopStats?>(null)
 
     private var controlMode by mutableStateOf(RemoteControlMode.TRACKPAD)
+    private var displayMode by mutableStateOf(RemoteDisplayMode.FIT)
     private var dockExpanded by mutableStateOf(true)
     private var keyboardOpen by mutableStateOf(false)
-    private var typedText by mutableStateOf("")
+    private var liveInputValue by mutableStateOf(TextFieldValue(LIVE_SENTINEL, TextRange(1)))
     private var stickyMods by mutableStateOf(0)
 
     private var zoomScale by mutableFloatStateOf(1f)
     private var panX by mutableFloatStateOf(0f)
     private var panY by mutableFloatStateOf(0f)
-    private var viewportSize by mutableStateOf(IntSize(1, 1))
 
     @Suppress("DEPRECATION")
     private val credentialFallbackLauncher = registerForActivityResult(
@@ -164,13 +193,26 @@ class RemoteDesktopActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        applyImmersiveFullscreen()
 
         targetId = intent.getStringExtra(EXTRA_TARGET_ID).orEmpty()
         targetName = intent.getStringExtra(EXTRA_TARGET_NAME).orEmpty().ifBlank { "PC" }
 
         setContent {
             VelaTheme {
-                BackHandler { disconnectAndFinish() }
+                BackHandler {
+                    if (keyboardOpen) {
+                        keyboardOpen = false
+                    } else {
+                        disconnectAndFinish()
+                    }
+                }
                 RemoteDesktopRoot()
             }
         }
@@ -178,9 +220,32 @@ class RemoteDesktopActivity : ComponentActivity() {
         triggerBiometricGate()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !keyboardOpen) {
+            applyImmersiveFullscreen()
+        }
+    }
+
     override fun onDestroy() {
         stopSessionInternal(notifyPc = true)
+        releaseActiveSurface()
         super.onDestroy()
+    }
+
+    private fun applyImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun releaseActiveSurface() {
+        val prev = activeSurface
+        activeSurface = null
+        remoteClient?.attachSurface(null)
+        runCatching { prev?.release() }
     }
 
     private fun triggerBiometricGate() {
@@ -190,7 +255,6 @@ class RemoteDesktopActivity : ComponentActivity() {
 
         val kg = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         if (kg == null || !kg.isDeviceSecure) {
-            // Safe explicit confirmation fallback if device has no lock screen configured.
             authGate = AuthGateState.NO_LOCKSCREEN_CONFIRM
             return
         }
@@ -282,6 +346,7 @@ class RemoteDesktopActivity : ComponentActivity() {
     private fun onAuthSucceeded() {
         authGate = AuthGateState.AUTHENTICATED
         errorText = null
+        applyImmersiveFullscreen()
         beginRemoteSession()
     }
 
@@ -323,7 +388,6 @@ class RemoteDesktopActivity : ComponentActivity() {
             }
             sessionId = info.sessionId
 
-            // Order LAN first, automatic fallback to Tailscale (or Tailscale first if negotiated via TS).
             val lanIps = listOfNotNull(
                 target.lanIp.takeIf { it.isNotBlank() && !it.startsWith("100.") },
                 paired?.lanIp?.takeIf { it.isNotBlank() && !it.startsWith("100.") },
@@ -411,23 +475,44 @@ class RemoteDesktopActivity : ComponentActivity() {
         finish()
     }
 
-    private fun mapTouchToNormalized(x: Float, y: Float, size: IntSize): Pair<Int, Int> {
-        val w = size.width.coerceAtLeast(1).toFloat()
-        val h = size.height.coerceAtLeast(1).toFloat()
-        val cx = w * 0.5f
-        val cy = h * 0.5f
-        val unpannedX = (x - cx - panX) / zoomScale + cx
-        val unpannedY = (y - cy - panY) / zoomScale + cy
-        val nx = ((unpannedX / w).coerceIn(0f, 1f) * 65535f).roundToInt()
-        val ny = ((unpannedY / h).coerceIn(0f, 1f) * 65535f).roundToInt()
+    private fun clampPan(
+        newPanX: Float,
+        newPanY: Float,
+        scale: Float,
+        containerW: Float,
+        containerH: Float,
+        vidBoxW: Float,
+        vidBoxH: Float,
+    ): Pair<Float, Float> {
+        val maxX = ((vidBoxW * scale - containerW) * 0.5f).coerceAtLeast(0f)
+        val maxY = ((vidBoxH * scale - containerH) * 0.5f).coerceAtLeast(0f)
+        return newPanX.coerceIn(-maxX, maxX) to newPanY.coerceIn(-maxY, maxY)
+    }
+
+    private fun mapOuterTouchToNormalized(
+        touchX: Float,
+        touchY: Float,
+        containerW: Float,
+        containerH: Float,
+        vidBoxW: Float,
+        vidBoxH: Float,
+    ): Pair<Int, Int> {
+        val relX = (touchX - containerW * 0.5f - panX) / zoomScale + vidBoxW * 0.5f
+        val relY = (touchY - containerH * 0.5f - panY) / zoomScale + vidBoxH * 0.5f
+        val nx = ((relX / vidBoxW.coerceAtLeast(1f)).coerceIn(0f, 1f) * 65535f).roundToInt()
+        val ny = ((relY / vidBoxH.coerceAtLeast(1f)).coerceIn(0f, 1f) * 65535f).roundToInt()
         return nx to ny
     }
 
-    private fun clampPan(newPanX: Float, newPanY: Float, scale: Float, size: IntSize): Pair<Float, Float> {
-        if (scale <= 1.01f) return 0f to 0f
-        val maxX = size.width * (scale - 1f) * 0.5f
-        val maxY = size.height * (scale - 1f) * 0.5f
-        return newPanX.coerceIn(-maxX, maxX) to newPanY.coerceIn(-maxY, maxY)
+    private fun cycleDisplayMode() {
+        displayMode = when (displayMode) {
+            RemoteDisplayMode.FIT -> RemoteDisplayMode.STRETCH
+            RemoteDisplayMode.STRETCH -> RemoteDisplayMode.FILL
+            RemoteDisplayMode.FILL -> RemoteDisplayMode.FIT
+        }
+        zoomScale = 1f
+        panX = 0f
+        panY = 0f
     }
 
     private fun cycleQuality() {
@@ -447,11 +532,36 @@ class RemoteDesktopActivity : ComponentActivity() {
         remoteClient?.switchMonitor((cur + 1) % count)
     }
 
-    private fun submitTypedText() {
-        val txt = typedText
-        if (txt.isEmpty()) return
-        remoteClient?.sendText(txt)
-        typedText = ""
+    private fun handleLiveKeyboardChange(newValue: TextFieldValue) {
+        val text = newValue.text
+        if (text.isEmpty()) {
+            // Sentinel character was deleted -> Backspace on PC
+            remoteClient?.sendKey("backspace", mods = stickyMods)
+            stickyMods = 0
+            liveInputValue = TextFieldValue(LIVE_SENTINEL, TextRange(1))
+            return
+        }
+        if (text.startsWith(LIVE_SENTINEL)) {
+            val added = text.substring(LIVE_SENTINEL.length)
+            if (added.isNotEmpty()) {
+                if (stickyMods != 0 && added.length == 1) {
+                    val ch = added[0].lowercaseChar()
+                    if (ch.isLetterOrDigit()) {
+                        remoteClient?.sendKey(ch.toString(), mods = stickyMods)
+                        stickyMods = 0
+                    } else {
+                        remoteClient?.sendText(added)
+                    }
+                } else {
+                    remoteClient?.sendText(added)
+                }
+            }
+            liveInputValue = TextFieldValue(LIVE_SENTINEL, TextRange(1))
+        } else {
+            // User pasted or replaced full text
+            remoteClient?.sendText(text)
+            liveInputValue = TextFieldValue(LIVE_SENTINEL, TextRange(1))
+        }
     }
 
     private fun sendShortcutKey(key: String, extraMods: Int = 0) {
@@ -467,10 +577,11 @@ class RemoteDesktopActivity : ComponentActivity() {
     @Composable
     private fun RemoteDesktopRoot() {
         val bg = Color(0xFF0B0D11)
-        val surfaceCard = Color(0xE612161E)
-        val borderStroke = Color(0x2ED6DDE8)
+        val surfaceCard = Color(0xE812161E)
+        val borderStroke = Color(0x33D6DDE8)
         val textPrimary = Color(0xFFF1F5FB)
         val textSecondary = Color(0xFF94A3B8)
+        val density = LocalDensity.current
 
         Box(
             modifier = Modifier
@@ -487,29 +598,44 @@ class RemoteDesktopActivity : ComponentActivity() {
                 return@Box
             }
 
-            val vidW = (stats?.width ?: 16).coerceAtLeast(16)
-            val vidH = (stats?.height ?: 9).coerceAtLeast(9)
-            val aspect = vidW.toFloat() / vidH.toFloat()
+            val vidW = (stats?.width ?: 1920).coerceAtLeast(320).toFloat()
+            val vidH = (stats?.height ?: 1080).coerceAtLeast(240).toFloat()
 
-            // Aspect-ratio-preserving SurfaceView with pinch-to-zoom, pan, Trackpad & Direct Touch gestures.
-            Box(
+            // Stationary outer viewport handles ALL pointer gestures in unscaled screen coordinates
+            // so pinch-to-zoom & pan have ZERO coordinate feedback jitter!
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(bg),
+                    .background(bg)
+                    .clipToBounds(),
                 contentAlignment = Alignment.Center,
             ) {
+                val containerW = constraints.maxWidth.coerceAtLeast(1).toFloat()
+                val containerH = constraints.maxHeight.coerceAtLeast(1).toFloat()
+
+                val (vidBoxW, vidBoxH) = when (displayMode) {
+                    RemoteDisplayMode.FIT -> {
+                        val s = min(containerW / vidW, containerH / vidH)
+                        (vidW * s) to (vidH * s)
+                    }
+                    RemoteDisplayMode.FILL -> {
+                        val s = max(containerW / vidW, containerH / vidH)
+                        (vidW * s) to (vidH * s)
+                    }
+                    RemoteDisplayMode.STRETCH -> containerW to containerH
+                }
+
+                // Clamp pan automatically if screen rotates or displayMode changes.
+                LaunchedEffect(containerW, containerH, vidBoxW, vidBoxH, displayMode) {
+                    val (cx, cy) = clampPan(panX, panY, zoomScale, containerW, containerH, vidBoxW, vidBoxH)
+                    panX = cx
+                    panY = cy
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .aspectRatio(aspect, matchHeightConstraintsFirst = false)
-                        .onSizeChanged { viewportSize = it }
-                        .graphicsLayer(
-                            scaleX = zoomScale,
-                            scaleY = zoomScale,
-                            translationX = panX,
-                            translationY = panY,
-                        )
-                        .pointerInput(controlMode) {
+                        .pointerInput(controlMode, displayMode, containerW, containerH, vidBoxW, vidBoxH) {
                             var lastTapTimeMs = 0L
                             var isDraggingButton = false
                             var dragStartTimeMs = 0L
@@ -518,7 +644,11 @@ class RemoteDesktopActivity : ComponentActivity() {
                             var longPressTriggered = false
                             var lastCentroidX = 0f
                             var lastCentroidY = 0f
-                            var lastSpan = 0f
+                            var initialTwoCx = 0f
+                            var initialTwoCy = 0f
+                            var initialSpan = 1f
+                            var lastSpan = 1f
+                            var twoFingerMode = TwoFingerGesture.UNDECIDED
                             var remX = 0f
                             var remY = 0f
                             var remScrollX = 0f
@@ -539,6 +669,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 totalTravel = 0f
                                                 maxPointers = 1
                                                 longPressTriggered = false
+                                                twoFingerMode = TwoFingerGesture.UNDECIDED
                                                 lastCentroidX = p.x
                                                 lastCentroidY = p.y
                                                 remX = 0f
@@ -553,7 +684,9 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                         )
                                                     }
                                                 } else {
-                                                    val (nx, ny) = mapTouchToNormalized(p.x, p.y, viewportSize)
+                                                    val (nx, ny) = mapOuterTouchToNormalized(
+                                                        p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
+                                                    )
                                                     remoteClient?.sendMoveAbs(nx, ny)
                                                 }
                                             } else if (count >= 2) {
@@ -567,9 +700,24 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 }
                                                 val p0 = active[0].position
                                                 val p1 = active[1].position
-                                                lastCentroidX = (p0.x + p1.x) * 0.5f
-                                                lastCentroidY = (p0.y + p1.y) * 0.5f
-                                                lastSpan = hypot(p1.x - p0.x, p1.y - p0.y).coerceAtLeast(1f)
+                                                val cx = (p0.x + p1.x) * 0.5f
+                                                val cy = (p0.y + p1.y) * 0.5f
+                                                val span = hypot(p1.x - p0.x, p1.y - p0.y).coerceAtLeast(1f)
+                                                lastCentroidX = cx
+                                                lastCentroidY = cy
+                                                initialTwoCx = cx
+                                                initialTwoCy = cy
+                                                initialSpan = span
+                                                lastSpan = span
+                                                twoFingerMode = if (
+                                                    controlMode == RemoteControlMode.DIRECT_TOUCH ||
+                                                    zoomScale > 1.05f ||
+                                                    displayMode == RemoteDisplayMode.FILL
+                                                ) {
+                                                    TwoFingerGesture.PINCH_PAN
+                                                } else {
+                                                    TwoFingerGesture.UNDECIDED
+                                                }
                                                 remScrollX = 0f
                                                 remScrollY = 0f
                                             }
@@ -598,23 +746,27 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     }
                                                 } else {
                                                     val elapsed = System.currentTimeMillis() - dragStartTimeMs
-                                                    if (!isDraggingButton && !longPressTriggered && totalTravel < 14f && elapsed >= 450L) {
+                                                    if (!isDraggingButton && !longPressTriggered && totalTravel < 16f && elapsed >= 450L) {
                                                         longPressTriggered = true
-                                                        val (nx, ny) = mapTouchToNormalized(p.x, p.y, viewportSize)
+                                                        val (nx, ny) = mapOuterTouchToNormalized(
+                                                            p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
+                                                        )
                                                         remoteClient?.sendMoveAbs(nx, ny)
                                                         remoteClient?.sendButton(
                                                             RemoteDesktopClient.BTN_RIGHT,
                                                             RemoteDesktopClient.BTN_ACT_TAP,
                                                         )
                                                     } else if (!longPressTriggered) {
-                                                        if (!isDraggingButton && totalTravel > 14f) {
+                                                        if (!isDraggingButton && totalTravel > 16f) {
                                                             isDraggingButton = true
                                                             remoteClient?.sendButton(
                                                                 RemoteDesktopClient.BTN_LEFT,
                                                                 RemoteDesktopClient.BTN_ACT_DOWN,
                                                             )
                                                         }
-                                                        val (nx, ny) = mapTouchToNormalized(p.x, p.y, viewportSize)
+                                                        val (nx, ny) = mapOuterTouchToNormalized(
+                                                            p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
+                                                        )
                                                         remoteClient?.sendMoveAbs(nx, ny)
                                                     }
                                                 }
@@ -626,31 +778,49 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 val span = hypot(p1.x - p0.x, p1.y - p0.y).coerceAtLeast(1f)
                                                 val dx = cx - lastCentroidX
                                                 val dy = cy - lastCentroidY
-                                                val spanRatio = span / lastSpan.coerceAtLeast(1f)
                                                 totalTravel += hypot(dx, dy) + abs(span - lastSpan)
 
-                                                val isPinching = abs(spanRatio - 1f) > 0.03f
-                                                if (isPinching || zoomScale > 1.05f) {
-                                                    val nextScale = (zoomScale * spanRatio).coerceIn(1f, 4f)
-                                                    val (clampedX, clampedY) = clampPan(
-                                                        panX + dx,
-                                                        panY + dy,
-                                                        nextScale,
-                                                        viewportSize,
-                                                    )
-                                                    zoomScale = nextScale
-                                                    panX = clampedX
-                                                    panY = clampedY
-                                                } else if (controlMode == RemoteControlMode.TRACKPAD) {
-                                                    remScrollX += dx * 2.2f
-                                                    remScrollY += dy * 3.0f
-                                                    val sx = remScrollX.roundToInt()
-                                                    val sy = remScrollY.roundToInt()
-                                                    if (sx != 0 || sy != 0) {
-                                                        remScrollX -= sx
-                                                        remScrollY -= sy
-                                                        remoteClient?.sendScroll(sx, sy)
+                                                if (twoFingerMode == TwoFingerGesture.UNDECIDED) {
+                                                    val spanDelta = abs(span - initialSpan)
+                                                    val moveDelta = hypot(cx - initialTwoCx, cy - initialTwoCy)
+                                                    if (spanDelta > 26f) {
+                                                        twoFingerMode = TwoFingerGesture.PINCH_PAN
+                                                    } else if (moveDelta > 20f && spanDelta < 18f) {
+                                                        twoFingerMode = TwoFingerGesture.SCROLL
                                                     }
+                                                }
+
+                                                when (twoFingerMode) {
+                                                    TwoFingerGesture.PINCH_PAN -> {
+                                                        val oldScale = zoomScale
+                                                        val ratio = (span / lastSpan.coerceAtLeast(1f)).coerceIn(0.85f, 1.18f)
+                                                        val nextScale = (oldScale * ratio).coerceIn(1f, 4f)
+                                                        val actualRatio = nextScale / oldScale
+                                                        // Focal-point zoom around pinch centroid + smooth pan
+                                                        val focusX = cx - containerW * 0.5f
+                                                        val focusY = cy - containerH * 0.5f
+                                                        val rawPanX = focusX - (focusX - panX) * actualRatio + dx
+                                                        val rawPanY = focusY - (focusY - panY) * actualRatio + dy
+                                                        val (clampedX, clampedY) = clampPan(
+                                                            rawPanX, rawPanY, nextScale,
+                                                            containerW, containerH, vidBoxW, vidBoxH,
+                                                        )
+                                                        zoomScale = nextScale
+                                                        panX = clampedX
+                                                        panY = clampedY
+                                                    }
+                                                    TwoFingerGesture.SCROLL -> {
+                                                        remScrollX += dx * 2.2f
+                                                        remScrollY += dy * 3.0f
+                                                        val sx = remScrollX.roundToInt()
+                                                        val sy = remScrollY.roundToInt()
+                                                        if (sx != 0 || sy != 0) {
+                                                            remScrollX -= sx
+                                                            remScrollY -= sy
+                                                            remoteClient?.sendScroll(sx, sy)
+                                                        }
+                                                    }
+                                                    TwoFingerGesture.UNDECIDED -> Unit
                                                 }
 
                                                 lastCentroidX = cx
@@ -684,45 +854,68 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     }
                                                 }
                                                 maxPointers = 0
+                                                twoFingerMode = TwoFingerGesture.UNDECIDED
                                             }
                                         }
                                     }
                                 }
                             }
                         },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            SurfaceView(ctx).apply {
-                                holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                        activeSurface = holder.surface
-                                        remoteClient?.attachSurface(holder.surface)
-                                    }
+                    val vidWidthDp = with(density) { vidBoxW.toDp() }
+                    val vidHeightDp = with(density) { vidBoxH.toDp() }
 
-                                    override fun surfaceChanged(
-                                        holder: SurfaceHolder,
-                                        format: Int,
-                                        width: Int,
-                                        height: Int,
-                                    ) {
-                                        activeSurface = holder.surface
-                                        remoteClient?.attachSurface(holder.surface)
-                                    }
+                    // Inner TextureView receives the smooth zoom/pan transform without touching pointerInput!
+                    Box(
+                        modifier = Modifier
+                            .width(vidWidthDp)
+                            .height(vidHeightDp)
+                            .graphicsLayer(
+                                scaleX = zoomScale,
+                                scaleY = zoomScale,
+                                translationX = panX,
+                                translationY = panY,
+                            ),
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                TextureView(ctx).apply {
+                                    isOpaque = true
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(
+                                            st: SurfaceTexture,
+                                            width: Int,
+                                            height: Int,
+                                        ) {
+                                            releaseActiveSurface()
+                                            val s = Surface(st)
+                                            activeSurface = s
+                                            remoteClient?.attachSurface(s)
+                                        }
 
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        activeSurface = null
-                                        remoteClient?.attachSurface(null)
+                                        override fun onSurfaceTextureSizeChanged(
+                                            st: SurfaceTexture,
+                                            width: Int,
+                                            height: Int,
+                                        ) = Unit
+
+                                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                            releaseActiveSurface()
+                                            return true
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                                     }
-                                })
-                            }
-                        },
-                    )
+                                }
+                            },
+                        )
+                    }
                 }
             }
 
-            // Loading or error banner
+            // Loading / Error card
             if (stats?.connected != true || errorText != null) {
                 Box(
                     modifier = Modifier
@@ -769,146 +962,169 @@ class RemoteDesktopActivity : ComponentActivity() {
                 }
             }
 
-            // Collapsible Floating Monochrome Control Dock (top-center)
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
+            // Floating Monochrome Control Dock (bottom-center when keyboard closed; always on top of TextureView)
+            if (!keyboardOpen) {
+                Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(surfaceCard)
-                        .border(1.dp, borderStroke, RoundedCornerShape(999.dp))
-                        .clickable { dockExpanded = !dockExpanded }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .align(Alignment.BottomCenter)
+                        .safeDrawingPadding()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (stats?.connected == true) Color(0xFFE2E8F0) else Color(0xFF64748B)),
-                    )
-                    Text(
-                        text = targetName,
-                        color = textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    stats?.let { st ->
-                        val routeLabel = if (st.route == "tailscale") "TS" else "LAN"
-                        Text(
-                            text = "$routeLabel · ${st.decodedFps.takeIf { it > 0 } ?: st.fps}fps",
-                            color = textSecondary,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Icon(
-                        imageVector = if (dockExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = "Toggle Dock",
-                        tint = textSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-
-                if (dockExpanded) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(surfaceCard)
-                            .border(1.dp, borderStroke, RoundedCornerShape(16.dp))
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DockActionChip(
-                            icon = if (controlMode == RemoteControlMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
-                            label = if (controlMode == RemoteControlMode.TRACKPAD) "Trackpad" else "Touch",
-                            active = controlMode == RemoteControlMode.DIRECT_TOUCH,
-                            onClick = {
-                                controlMode = if (controlMode == RemoteControlMode.TRACKPAD) {
-                                    RemoteControlMode.DIRECT_TOUCH
-                                } else {
-                                    RemoteControlMode.TRACKPAD
-                                }
-                            },
-                        )
-                        DockActionChip(
-                            icon = Icons.Rounded.Keyboard,
-                            label = "Keys",
-                            active = keyboardOpen,
-                            onClick = { keyboardOpen = !keyboardOpen },
-                        )
-                        if ((stats?.monitorCount ?: 1) > 1) {
+                    if (dockExpanded) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(surfaceCard)
+                                .border(1.dp, borderStroke, RoundedCornerShape(16.dp))
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             DockActionChip(
-                                icon = Icons.Rounded.DesktopWindows,
-                                label = "M${(stats?.monitorIndex ?: 0) + 1}/${stats?.monitorCount ?: 1}",
-                                active = false,
-                                onClick = { cycleMonitor() },
-                            )
-                        }
-                        DockActionChip(
-                            icon = Icons.Rounded.Tune,
-                            label = (stats?.quality ?: "auto").replaceFirstChar { it.uppercase() },
-                            active = false,
-                            onClick = { cycleQuality() },
-                        )
-                        DockActionChip(
-                            icon = if (stats?.privacyOn == true) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            label = "Privacy",
-                            active = stats?.privacyOn == true,
-                            onClick = { remoteClient?.setPrivacy(!(stats?.privacyOn ?: false)) },
-                        )
-                        if (zoomScale > 1.05f) {
-                            DockActionChip(
-                                icon = Icons.Rounded.ZoomOutMap,
-                                label = "1x",
-                                active = true,
+                                icon = if (controlMode == RemoteControlMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
+                                label = if (controlMode == RemoteControlMode.TRACKPAD) "Trackpad" else "Touch",
+                                active = controlMode == RemoteControlMode.DIRECT_TOUCH,
                                 onClick = {
-                                    zoomScale = 1f
-                                    panX = 0f
-                                    panY = 0f
+                                    controlMode = if (controlMode == RemoteControlMode.TRACKPAD) {
+                                        RemoteControlMode.DIRECT_TOUCH
+                                    } else {
+                                        RemoteControlMode.TRACKPAD
+                                    }
                                 },
                             )
+                            DockActionChip(
+                                icon = Icons.Rounded.Keyboard,
+                                label = "Keyboard",
+                                active = false,
+                                onClick = { keyboardOpen = true },
+                            )
+                            DockActionChip(
+                                icon = if (displayMode == RemoteDisplayMode.FIT) Icons.Rounded.AspectRatio else Icons.Rounded.Fullscreen,
+                                label = when (displayMode) {
+                                    RemoteDisplayMode.FIT -> "Fit"
+                                    RemoteDisplayMode.STRETCH -> "Full"
+                                    RemoteDisplayMode.FILL -> "Fill"
+                                },
+                                active = displayMode != RemoteDisplayMode.FIT,
+                                onClick = { cycleDisplayMode() },
+                            )
+                            if ((stats?.monitorCount ?: 1) > 1) {
+                                DockActionChip(
+                                    icon = Icons.Rounded.DesktopWindows,
+                                    label = "M${(stats?.monitorIndex ?: 0) + 1}/${stats?.monitorCount ?: 1}",
+                                    active = false,
+                                    onClick = { cycleMonitor() },
+                                )
+                            }
+                            DockActionChip(
+                                icon = Icons.Rounded.Tune,
+                                label = (stats?.quality ?: "auto").replaceFirstChar { it.uppercase() },
+                                active = false,
+                                onClick = { cycleQuality() },
+                            )
+                            DockActionChip(
+                                icon = if (stats?.privacyOn == true) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                label = "Privacy",
+                                active = stats?.privacyOn == true,
+                                onClick = { remoteClient?.setPrivacy(!(stats?.privacyOn ?: false)) },
+                            )
+                            if (zoomScale > 1.05f) {
+                                DockActionChip(
+                                    icon = Icons.Rounded.ZoomOutMap,
+                                    label = "${"%.1f".format(zoomScale)}x",
+                                    active = true,
+                                    onClick = {
+                                        zoomScale = 1f
+                                        panX = 0f
+                                        panY = 0f
+                                    },
+                                )
+                            }
+                            DockActionChip(
+                                icon = Icons.Rounded.PowerSettingsNew,
+                                label = "Disconnect",
+                                active = false,
+                                emphasized = true,
+                                onClick = { disconnectAndFinish() },
+                            )
                         }
-                        DockActionChip(
-                            icon = Icons.Rounded.PowerSettingsNew,
-                            label = "Disconnect",
-                            active = false,
-                            emphasized = true,
-                            onClick = { disconnectAndFinish() },
+                    }
+
+                    // Compact status & collapse handle pill
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(surfaceCard)
+                            .border(1.dp, borderStroke, RoundedCornerShape(999.dp))
+                            .clickable { dockExpanded = !dockExpanded }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (stats?.connected == true) Color(0xFFE2E8F0) else Color(0xFF64748B)),
+                        )
+                        Text(
+                            text = targetName,
+                            color = textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        stats?.let { st ->
+                            val routeLabel = if (st.route == "tailscale") "TS" else "LAN"
+                            Text(
+                                text = "$routeLabel · ${st.decodedFps.takeIf { it > 0 } ?: st.fps}fps",
+                                color = textSecondary,
+                                fontSize = 10.sp,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (dockExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "Toggle Controls",
+                            tint = textSecondary,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
             }
 
-            // Keyboard & Shortcut Bar (bottom overlay, IME-safe, scrollable)
+            // Live Keyboard + Full Shortcut Bar (auto-focuses & opens Android IME immediately!)
             if (keyboardOpen) {
+                val focusRequester = remember { FocusRequester() }
+                val kbController = LocalSoftwareKeyboardController.current
+
+                LaunchedEffect(Unit) {
+                    delay(80L)
+                    runCatching { focusRequester.requestFocus() }
+                    kbController?.show()
+                }
+
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .safeDrawingPadding()
                         .imePadding()
-                        .background(Color(0xF010141B))
+                        .background(Color(0xF210141B))
                         .border(0.8.dp, borderStroke)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Scrollable modifier + shortcut strip
+                    // Scrollable modifier + PC shortcut + arrow strip
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         KeyShortcutChip(
                             label = "Ctrl",
@@ -948,9 +1164,29 @@ class RemoteDesktopActivity : ComponentActivity() {
                             label = "Win+D",
                             onClick = { sendShortcutKey("d", RemoteDesktopClient.MOD_WIN) },
                         )
+                        SmallIconAction(
+                            icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            desc = "Left",
+                            onClick = { sendShortcutKey("left") },
+                        )
+                        SmallIconAction(
+                            icon = Icons.Rounded.KeyboardArrowUp,
+                            desc = "Up",
+                            onClick = { sendShortcutKey("up") },
+                        )
+                        SmallIconAction(
+                            icon = Icons.Rounded.KeyboardArrowDown,
+                            desc = "Down",
+                            onClick = { sendShortcutKey("down") },
+                        )
+                        SmallIconAction(
+                            icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            desc = "Right",
+                            onClick = { sendShortcutKey("right") },
+                        )
                     }
 
-                    // Unicode text input row
+                    // Live typing bar (auto-focused -> Android soft keyboard pops up immediately)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -964,40 +1200,49 @@ class RemoteDesktopActivity : ComponentActivity() {
                                 .border(0.8.dp, borderStroke, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                         ) {
-                            if (typedText.isEmpty()) {
-                                Text(
-                                    text = "Type text to send to $targetName...",
-                                    color = textSecondary,
-                                    fontSize = 13.sp,
-                                )
-                            }
+                            Text(
+                                text = "Live keyboard active for $targetName (tap to type)",
+                                color = textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             BasicTextField(
-                                value = typedText,
-                                onValueChange = { typedText = it },
+                                value = liveInputValue,
+                                onValueChange = { handleLiveKeyboardChange(it) },
                                 singleLine = true,
-                                textStyle = TextStyle(color = textPrimary, fontSize = 13.sp),
-                                cursorBrush = SolidColor(textPrimary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { submitTypedText() }),
-                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = TextStyle(color = Color.Transparent, fontSize = 13.sp),
+                                cursorBrush = SolidColor(Color.Transparent),
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = ImeAction.Send,
+                                    autoCorrectEnabled = false,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onSend = { sendShortcutKey("enter") },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester),
                             )
                         }
                         SmallIconAction(
-                            icon = Icons.Rounded.Backspace,
+                            icon = Icons.AutoMirrored.Rounded.Backspace,
                             desc = "Backspace",
                             onClick = { sendShortcutKey("backspace") },
                         )
                         SmallIconAction(
-                            icon = Icons.Rounded.Send,
-                            desc = "Send",
-                            onClick = {
-                                if (typedText.isNotEmpty()) submitTypedText() else sendShortcutKey("enter")
-                            },
+                            icon = Icons.AutoMirrored.Rounded.Send,
+                            desc = "Enter",
+                            onClick = { sendShortcutKey("enter") },
                         )
                         SmallIconAction(
                             icon = Icons.Rounded.Close,
-                            desc = "Hide keyboard",
-                            onClick = { keyboardOpen = false },
+                            desc = "Close keyboard",
+                            onClick = {
+                                kbController?.hide()
+                                keyboardOpen = false
+                                applyImmersiveFullscreen()
+                            },
                         )
                     }
                 }
@@ -1015,8 +1260,7 @@ class RemoteDesktopActivity : ComponentActivity() {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .safeDrawingPadding()
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1153,10 +1397,10 @@ class RemoteDesktopActivity : ComponentActivity() {
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
                 .background(Color(0xFF1B212D))
-                .border(0.8.dp, Color(0x28D6DDE8), RoundedCornerShape(10.dp))
+                .border(0.8.dp, Color(0x28D6DDE8), RoundedCornerShape(9.dp))
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
@@ -1187,6 +1431,7 @@ class RemoteDesktopActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_TARGET_ID = "extra_target_id"
         private const val EXTRA_TARGET_NAME = "extra_target_name"
+        private const val LIVE_SENTINEL = " "
 
         fun createIntent(
             context: Context,

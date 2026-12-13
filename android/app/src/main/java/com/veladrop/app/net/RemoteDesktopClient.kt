@@ -68,7 +68,9 @@ class RemoteDesktopClient(
     @Volatile private var decoderWidth: Int = cfg.initialWidth.coerceIn(320, 1920)
     @Volatile private var decoderHeight: Int = cfg.initialHeight.coerceIn(240, 1080)
     @Volatile private var waitingForKeyframe: Boolean = true
+    @Volatile private var hasRenderedFirstFrame: Boolean = false
     @Volatile private var cachedSpsPps: ByteArray? = null
+    @Volatile private var cachedKeyframe: ByteArray? = null
 
     @Volatile private var activeRoute: String = cfg.route
     @Volatile private var activeQuality: String = cfg.initialQuality
@@ -92,12 +94,22 @@ class RemoteDesktopClient(
             synchronized(codecLock) { releaseDecoderLocked() }
             return
         }
-        if (prev !== newSurface && running.get() && !stopping.get()) {
+        if (prev !== newSurface) {
             synchronized(codecLock) {
                 releaseDecoderLocked()
                 waitingForKeyframe = true
+                hasRenderedFirstFrame = false
             }
-            requestKeyframe()
+            // Immediately render cached IDR keyframe if we already received one before Surface attached.
+            val cached = cachedKeyframe
+            if (cached != null && running.get() && !stopping.get()) {
+                runCatching {
+                    decodeH264Packet(cached, FLAG_KEYFRAME, 0L)
+                }
+            }
+            if (running.get() && !stopping.get()) {
+                requestKeyframe()
+            }
         }
     }
 
@@ -284,6 +296,9 @@ class RemoteDesktopClient(
                     }
                     PKT_PING -> {
                         if (payloadLen > 0) inp.skipBytes(payloadLen)
+                        synchronized(codecLock) {
+                            decoder?.let { runCatching { drainOutputsLocked(it) } }
+                        }
                     }
                     PKT_EOS -> {
                         if (payloadLen > 0) inp.skipBytes(payloadLen)
@@ -371,6 +386,17 @@ class RemoteDesktopClient(
         if (isConfig || containsSpsPps(data)) {
             cachedSpsPps = extractSpsPps(data) ?: cachedSpsPps
         }
+        if (isKeyframe && !isConfig) {
+            val csd = cachedSpsPps
+            cachedKeyframe = if (csd != null && !containsSpsPps(data)) {
+                ByteArray(csd.size + data.size).also {
+                    System.arraycopy(csd, 0, it, 0, csd.size)
+                    System.arraycopy(data, 0, it, csd.size, data.size)
+                }
+            } else {
+                data
+            }
+        }
 
         synchronized(codecLock) {
             val outSurface = surface ?: return false
@@ -448,15 +474,21 @@ class RemoteDesktopClient(
     private fun drainOutputsLocked(codec: MediaCodec): Boolean {
         val info = MediaCodec.BufferInfo()
         var rendered = false
-        while (true) {
-            val outIdx = codec.dequeueOutputBuffer(info, 2_000L)
+        val maxAttempts = if (hasRenderedFirstFrame) 1 else 8
+        var attempts = 0
+        while (attempts < maxAttempts) {
+            val waitUs = if (hasRenderedFirstFrame) 2_000L else 10_000L
+            val outIdx = codec.dequeueOutputBuffer(info, waitUs)
             if (outIdx >= 0) {
                 codec.releaseOutputBuffer(outIdx, true)
                 rendered = true
+                hasRenderedFirstFrame = true
             } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 continue
-            } else {
+            } else if (rendered) {
                 break
+            } else {
+                attempts++
             }
         }
         return rendered
@@ -465,6 +497,7 @@ class RemoteDesktopClient(
     private fun releaseDecoderLocked() {
         val c = decoder ?: return
         decoder = null
+        hasRenderedFirstFrame = false
         runCatching { c.stop() }
         runCatching { c.release() }
     }

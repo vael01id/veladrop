@@ -245,8 +245,6 @@ struct GpuColorConverter {
     nv12_out_view: ID3D11VideoProcessorOutputView,
     staging_nv12: ID3D11Texture2D,
     video_device: ID3D11VideoDevice,
-    src_w: u32,
-    src_h: u32,
     dst_w: u32,
     dst_h: u32,
 }
@@ -370,8 +368,6 @@ impl GpuColorConverter {
                 nv12_out_view,
                 staging_nv12,
                 video_device,
-                src_w,
-                src_h,
                 dst_w,
                 dst_h,
             })
@@ -1254,6 +1250,9 @@ pub fn run_capture_loop(
     let mut encoder: Option<MfH264Encoder> = None;
     let mut cpu_nv12: Vec<u8> = Vec::new();
     let mut has_last_frame = false;
+    let mut sent_first_keyframe = false;
+    let mut warmup_frames_left: u8 = 4;
+    let mut init_timeout_streak: u8 = 0;
     let mut hw_disabled = false;
     let mut hw_empty_streak = 0u32;
 
@@ -1323,6 +1322,9 @@ pub fn run_capture_loop(
                             capture = Some(cap);
                             encoder = Some(enc);
                             has_last_frame = false;
+                            sent_first_keyframe = false;
+                            warmup_frames_left = 4;
+                            init_timeout_streak = 0;
                             hw_empty_streak = 0;
                             control.force_keyframe.store(true, Ordering::SeqCst);
                         }
@@ -1363,18 +1365,31 @@ pub fn run_capture_loop(
                 continue;
             }
             CaptureOutcome::Timeout => {
+                if !has_last_frame {
+                    init_timeout_streak = init_timeout_streak.saturating_add(1);
+                    if init_timeout_streak == 1 || init_timeout_streak % 4 == 0 {
+                        // Zero-pixel move nudges Windows DWM to publish the initial static desktop frame immediately.
+                        let nudge = [make_mouse_input(0, 0, 0, MOUSEEVENTF_MOVE)];
+                        unsafe {
+                            let _ = SendInput(&nudge, size_of::<INPUT>() as i32);
+                        }
+                    }
+                    continue;
+                }
                 let want_kf = control.force_keyframe.load(Ordering::Relaxed);
+                let need_warmup = !sent_first_keyframe || warmup_frames_left > 0;
                 let repeat_due = last_send_at.elapsed() >= Duration::from_millis(500);
-                if !(has_last_frame && (want_kf || repeat_due)) {
+                if !(want_kf || need_warmup || repeat_due) {
                     continue;
                 }
             }
             CaptureOutcome::FrameReady => {
                 has_last_frame = true;
+                init_timeout_streak = 0;
             }
         }
 
-        let force_kf = control.force_keyframe.swap(false, Ordering::SeqCst);
+        let force_kf = control.force_keyframe.swap(false, Ordering::SeqCst) || !sent_first_keyframe;
         let pts_us = session_start.elapsed().as_micros() as u64;
         let gpu_tex = cap.nv12_gpu_texture();
         let cpu_slice = if need_cpu && !cpu_nv12.is_empty() {
@@ -1406,6 +1421,12 @@ pub fn run_capture_loop(
                         pts_us,
                     };
                     let is_key = (flags & (FLAG_KEYFRAME | FLAG_CONFIG)) != 0;
+                    if (flags & FLAG_KEYFRAME) != 0 {
+                        sent_first_keyframe = true;
+                    }
+                    if sent_first_keyframe && warmup_frames_left > 0 {
+                        warmup_frames_left -= 1;
+                    }
                     if is_key {
                         if frame_tx.blocking_send(msg).is_err() {
                             return None;
