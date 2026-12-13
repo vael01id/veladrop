@@ -113,6 +113,7 @@ pub struct LinuxWebcamSink {
     height: u16,
     fps: u16,
     active_rotation: u16,
+    active_mirror: bool,
 }
 
 impl LinuxWebcamSink {
@@ -122,7 +123,7 @@ impl LinuxWebcamSink {
                 .to_string()
         })?;
         let use_vaapi = Path::new("/dev/dri/renderD128").exists();
-        Self::spawn_pipeline(device, width, height, fps, 0, use_vaapi)
+        Self::spawn_pipeline(device, width, height, fps, 0, false, use_vaapi)
     }
 
     fn spawn_pipeline(
@@ -131,6 +132,7 @@ impl LinuxWebcamSink {
         height: u16,
         fps: u16,
         rotation: u16,
+        mirror_h: bool,
         use_vaapi: bool,
     ) -> Result<Self, String> {
         let mut cmd = Command::new("ffmpeg");
@@ -147,8 +149,11 @@ impl LinuxWebcamSink {
             270 => vf_parts.push("transpose=2".to_string()),
             _ => {}
         }
+        if mirror_h {
+            vf_parts.push("hflip".to_string());
+        }
         vf_parts.push(format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=#14171c,format=yuv420p",
+            "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=#101010,format=yuv420p",
             w = width,
             h = height
         ));
@@ -179,6 +184,7 @@ impl LinuxWebcamSink {
             height,
             fps,
             active_rotation: rotation % 360,
+            active_mirror: mirror_h,
         })
     }
 
@@ -186,9 +192,34 @@ impl LinuxWebcamSink {
         self.hw_decode
     }
 
-    pub fn push_h264(&mut self, annex_b: &[u8], _pts_us: u64, rotation: u16) -> Result<u32, String> {
+    pub fn reconfigure(&mut self, width: u16, height: u16, fps: u16) -> Result<(), String> {
+        let w = width.clamp(320, 1920) & !1;
+        let h = height.clamp(240, 1080) & !1;
+        let f = fps.clamp(15, 60);
+        self.kill_child();
+        let restarted = Self::spawn_pipeline(
+            self.device.clone(),
+            w,
+            h,
+            f,
+            self.active_rotation,
+            self.active_mirror,
+            self.hw_decode,
+        )?;
+        *self = restarted;
+        Ok(())
+    }
+
+    pub fn push_h264(
+        &mut self,
+        annex_b: &[u8],
+        _pts_us: u64,
+        rotation: u16,
+        is_front: bool,
+        _is_config: bool,
+    ) -> Result<u32, String> {
         let norm_rot = rotation % 360;
-        if norm_rot != self.active_rotation {
+        if norm_rot != self.active_rotation || is_front != self.active_mirror {
             self.kill_child();
             if let Ok(restarted) = Self::spawn_pipeline(
                 self.device.clone(),
@@ -196,6 +227,7 @@ impl LinuxWebcamSink {
                 self.height,
                 self.fps,
                 norm_rot,
+                is_front,
                 self.hw_decode,
             ) {
                 *self = restarted;
@@ -212,6 +244,7 @@ impl LinuxWebcamSink {
                         self.height,
                         self.fps,
                         self.active_rotation,
+                        self.active_mirror,
                         false,
                     ) {
                         *self = sw;

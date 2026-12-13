@@ -2644,6 +2644,71 @@ fn webcam_wire_header_profile_and_nv12_rotation() {
     assert_eq!(&dst[8..12], &[30, 40, 10, 20]);
 }
 
+#[test]
+fn webcam_nv12_mirror_letterbox_and_decoder_fallback() {
+    use crate::webcam::{letterbox_nv12, mirror_nv12_horizontal, DecoderFallbackTracker};
+
+    // 1. Horizontal NV12 mirror preserves UV pairs while flipping X
+    let src: Vec<u8> = vec![
+        1, 2, 3, 4,
+        5, 6, 7, 8,
+        10, 20, 30, 40,
+    ];
+    let mut mirrored = Vec::new();
+    assert!(mirror_nv12_horizontal(&src, 4, 2, &mut mirrored));
+    assert_eq!(&mirrored[..8], &[4, 3, 2, 1, 8, 7, 6, 5]);
+    assert_eq!(&mirrored[8..12], &[30, 40, 10, 20]);
+
+    // 2. Portrait 4x8 -> Landscape 8x4 pillarbox preserves aspect ratio on Y=16, UV=128 black bars
+    let mut portrait = vec![200u8; 4 * 8];
+    portrait.extend(std::iter::repeat_n(90u8, 4 * 4));
+    let mut out = Vec::new();
+    assert!(letterbox_nv12(&portrait, 4, 8, 8, 4, &mut out));
+    assert_eq!(out.len(), 8 * 4 * 3 / 2);
+    // Fit is 2x4 centered at off_x = 2 (even!) -> columns 0..2 and 4..8 are black Y=16, columns 2..4 are Y=200
+    for row in 0..4 {
+        let r = &out[row * 8..(row + 1) * 8];
+        assert_eq!(r[0], 16);
+        assert_eq!(r[1], 16);
+        assert_eq!(r[2], 200);
+        assert_eq!(r[3], 200);
+        assert_eq!(r[4], 16);
+        assert_eq!(r[7], 16);
+    }
+    let uv = &out[8 * 4..];
+    for row in 0..2 {
+        let r = &uv[row * 8..(row + 1) * 8];
+        assert_eq!(&r[0..2], &[128, 128]);
+        assert_eq!(&r[2..4], &[90, 90]);
+        assert_eq!(&r[4..6], &[128, 128]);
+    }
+
+    // 3. Odd dimensions rejected cleanly
+    assert!(!letterbox_nv12(&portrait, 4, 8, 9, 4, &mut out));
+
+    // 4. GPU -> Software decoder fallback state machine
+    let mut tracker = DecoderFallbackTracker::new(true);
+    for _ in 0..DecoderFallbackTracker::PACKETS_WITHOUT_OUTPUT_LIMIT {
+        tracker.record_input();
+        assert!(!tracker.should_fallback_to_software());
+    }
+    tracker.record_input();
+    assert!(tracker.should_fallback_to_software());
+    tracker.mark_software_fallback();
+    assert!(!tracker.is_hw_decode());
+    assert!(!tracker.should_fallback_to_software());
+
+    // 5. Extract failures trigger fallback cleanly on GPU mode
+    let mut tracker2 = DecoderFallbackTracker::new(true);
+    tracker2.record_extract_failure();
+    tracker2.record_extract_failure();
+    assert!(!tracker2.should_fallback_to_software());
+    tracker2.record_extract_failure();
+    assert!(tracker2.should_fallback_to_software());
+    tracker2.record_output_success();
+    assert!(!tracker2.should_fallback_to_software());
+}
+
 #[tokio::test]
 async fn webcam_core_starts_idle_and_rejects_unpaired_target() {
     let dir = temp_test_dir("webcam-core");

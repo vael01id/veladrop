@@ -4,7 +4,7 @@
 
 use crate::tls::safe_compare_str;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -33,10 +33,10 @@ pub const WEBCAM_CMD_ROTATE: [u8; 4] = *b"ROTA";
 pub const WEBCAM_CMD_KEYFRAME: [u8; 4] = *b"KFRM";
 
 pub const MAX_WEBCAM_PACKET_BYTES: usize = 4 * 1024 * 1024;
-pub const DEFAULT_WEBCAM_WIDTH: u16 = 1920;
-pub const DEFAULT_WEBCAM_HEIGHT: u16 = 1080;
-pub const DEFAULT_WEBCAM_FPS: u16 = 60;
-pub const DEFAULT_WEBCAM_BITRATE_KBPS: u32 = 8000;
+pub const DEFAULT_WEBCAM_WIDTH: u16 = 1280;
+pub const DEFAULT_WEBCAM_HEIGHT: u16 = 720;
+pub const DEFAULT_WEBCAM_FPS: u16 = 30;
+pub const DEFAULT_WEBCAM_BITRATE_KBPS: u32 = 4000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -342,6 +342,174 @@ pub fn rotate_nv12(
     (out_w, out_h)
 }
 
+/// Mirror tightly packed NV12 (`w * h * 3 / 2` bytes) horizontally while preserving UV pair order.
+pub fn mirror_nv12_horizontal(src: &[u8], w: usize, h: usize, dst: &mut Vec<u8>) -> bool {
+    let needed = w * h * 3 / 2;
+    if src.len() < needed || w < 2 || h < 2 || (w & 1) != 0 || (h & 1) != 0 {
+        dst.clear();
+        return false;
+    }
+    dst.resize(needed, 0);
+    let src_y = &src[..w * h];
+    let src_uv = &src[w * h..needed];
+    let (dst_y, dst_uv) = dst.split_at_mut(w * h);
+
+    for y in 0..h {
+        let srow = &src_y[y * w..(y + 1) * w];
+        let drow = &mut dst_y[y * w..(y + 1) * w];
+        for x in 0..w {
+            drow[w - 1 - x] = srow[x];
+        }
+    }
+
+    let hw = w / 2;
+    let hh = h / 2;
+    for y in 0..hh {
+        let srow = &src_uv[y * w..(y + 1) * w];
+        let drow = &mut dst_uv[y * w..(y + 1) * w];
+        for x in 0..hw {
+            let di = (hw - 1 - x) * 2;
+            drow[di] = srow[x * 2];
+            drow[di + 1] = srow[x * 2 + 1];
+        }
+    }
+    true
+}
+
+/// Aspect-ratio preserving NV12 letterbox/pillarbox fit into `dst_w x dst_h`
+/// on standard video black background (Y=16, UV=128) with even-aligned offsets.
+pub fn letterbox_nv12(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+    dst: &mut Vec<u8>,
+) -> bool {
+    if src_w < 2
+        || src_h < 2
+        || dst_w < 2
+        || dst_h < 2
+        || (src_w & 1) != 0
+        || (src_h & 1) != 0
+        || (dst_w & 1) != 0
+        || (dst_h & 1) != 0
+    {
+        dst.clear();
+        return false;
+    }
+    let src_need = src_w * src_h * 3 / 2;
+    if src.len() < src_need {
+        dst.clear();
+        return false;
+    }
+    let dst_need = dst_w * dst_h * 3 / 2;
+    dst.resize(dst_need, 0);
+
+    if src_w == dst_w && src_h == dst_h {
+        dst.copy_from_slice(&src[..src_need]);
+        return true;
+    }
+
+    let dst_y_len = dst_w * dst_h;
+    dst[..dst_y_len].fill(16);
+    dst[dst_y_len..].fill(128);
+
+    let (mut fit_w, mut fit_h) = if (src_w as u64) * (dst_h as u64) > (dst_w as u64) * (src_h as u64) {
+        (dst_w, ((dst_w as u64 * src_h as u64) / src_w as u64) as usize)
+    } else {
+        (((dst_h as u64 * src_w as u64) / src_h as u64) as usize, dst_h)
+    };
+    fit_w = (fit_w & !1).clamp(2, dst_w);
+    fit_h = (fit_h & !1).clamp(2, dst_h);
+    let off_x = ((dst_w - fit_w) / 2) & !1;
+    let off_y = ((dst_h - fit_h) / 2) & !1;
+
+    let src_y = &src[..src_w * src_h];
+    let src_uv = &src[src_w * src_h..src_need];
+    let (dst_y, dst_uv) = dst.split_at_mut(dst_y_len);
+
+    for y in 0..fit_h {
+        let sy = ((y as u64 * src_h as u64) / fit_h as u64).min((src_h - 1) as u64) as usize;
+        let srow = &src_y[sy * src_w..(sy + 1) * src_w];
+        let drow = &mut dst_y[(off_y + y) * dst_w + off_x..(off_y + y) * dst_w + off_x + fit_w];
+        for x in 0..fit_w {
+            let sx = ((x as u64 * src_w as u64) / fit_w as u64).min((src_w - 1) as u64) as usize;
+            drow[x] = srow[sx];
+        }
+    }
+
+    let fit_hw = fit_w / 2;
+    let fit_hh = fit_h / 2;
+    let src_hw = src_w / 2;
+    let src_hh = src_h / 2;
+    for y in 0..fit_hh {
+        let sy = ((y as u64 * src_hh as u64) / fit_hh as u64).min((src_hh - 1) as u64) as usize;
+        let srow = &src_uv[sy * src_w..(sy + 1) * src_w];
+        let drow_off = (off_y / 2 + y) * dst_w + off_x;
+        for x in 0..fit_hw {
+            let sx = (((x as u64 * src_hw as u64) / fit_hw as u64).min((src_hw - 1) as u64) as usize) * 2;
+            dst_uv[drow_off + x * 2] = srow[sx];
+            dst_uv[drow_off + x * 2 + 1] = srow[sx + 1];
+        }
+    }
+    true
+}
+
+/// Tracks GPU/DXVA2 decoder health and decides when to auto-fallback to software MFT decode.
+#[derive(Debug, Clone)]
+pub struct DecoderFallbackTracker {
+    hw_decode: bool,
+    packets_since_output: u32,
+    consecutive_extract_failures: u32,
+}
+
+impl DecoderFallbackTracker {
+    pub const PACKETS_WITHOUT_OUTPUT_LIMIT: u32 = 15;
+    pub const CONSECUTIVE_EXTRACT_FAIL_LIMIT: u32 = 3;
+
+    pub fn new(hw_decode: bool) -> Self {
+        Self {
+            hw_decode,
+            packets_since_output: 0,
+            consecutive_extract_failures: 0,
+        }
+    }
+
+    pub fn is_hw_decode(&self) -> bool {
+        self.hw_decode
+    }
+
+    pub fn record_input(&mut self) {
+        self.packets_since_output = self.packets_since_output.saturating_add(1);
+    }
+
+    pub fn record_output_success(&mut self) {
+        self.packets_since_output = 0;
+        self.consecutive_extract_failures = 0;
+    }
+
+    pub fn record_extract_failure(&mut self) {
+        self.consecutive_extract_failures = self.consecutive_extract_failures.saturating_add(1);
+    }
+
+    pub fn reset_counters(&mut self) {
+        self.packets_since_output = 0;
+        self.consecutive_extract_failures = 0;
+    }
+
+    pub fn should_fallback_to_software(&self) -> bool {
+        self.hw_decode
+            && (self.packets_since_output > Self::PACKETS_WITHOUT_OUTPUT_LIMIT
+                || self.consecutive_extract_failures >= Self::CONSECUTIVE_EXTRACT_FAIL_LIMIT)
+    }
+
+    pub fn mark_software_fallback(&mut self) {
+        self.hw_decode = false;
+        self.reset_counters();
+    }
+}
+
 pub fn platform_driver_status() -> (String, bool, Option<String>) {
     #[cfg(target_os = "windows")]
     {
@@ -396,6 +564,13 @@ pub struct EncodedVideoPacket {
     pub pts_us: u64,
     pub flags: u8,
     pub rotation: u16,
+    pub is_front: bool,
+    pub is_config: bool,
+}
+
+pub enum DecoderCommand {
+    Packet(EncodedVideoPacket),
+    Reconfigure { width: u16, height: u16, fps: u16 },
 }
 
 #[cfg(target_os = "windows")]
@@ -408,7 +583,6 @@ struct ActiveSessionHandle {
     peer_id: String,
     cmd_tx: mpsc::UnboundedSender<[u8; 4]>,
     cancel_tx: watch::Sender<bool>,
-    manual_rotation: Arc<AtomicU16>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -483,7 +657,7 @@ impl WebcamManager {
         let mut guard = self.inner.lock().unwrap();
         let active = guard.active.as_ref()?;
         let next = (guard.snapshot.rotation + 90) % 360;
-        active.manual_rotation.store(next, Ordering::Relaxed);
+        // Android owns the effective rotation (sensor + display + manual) and stamps it per packet.
         let _ = active.cmd_tx.send(WEBCAM_CMD_ROTATE);
         guard.snapshot.rotation = next;
         Some(next)
@@ -581,12 +755,11 @@ impl WebcamManager {
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<[u8; 4]>();
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let manual_rotation = Arc::new(AtomicU16::new(0));
 
         let mgr = Arc::clone(self);
         let task_session_id = session_id.clone();
         let task_token = session_token.clone();
-        let task_rot = Arc::clone(&manual_rotation);
+        let task_cmd_tx = cmd_tx.clone();
         let task_cb = Arc::clone(&on_update);
 
         let snap = {
@@ -623,9 +796,9 @@ impl WebcamManager {
                 width,
                 height,
                 fps,
+                task_cmd_tx,
                 cmd_rx,
                 cancel_rx,
-                task_rot,
                 task_cb,
             )
             .await;
@@ -638,7 +811,6 @@ impl WebcamManager {
                 peer_id,
                 cmd_tx,
                 cancel_tx,
-                manual_rotation,
                 task,
             });
         }
@@ -666,9 +838,9 @@ async fn run_webcam_stream_session(
     width: u16,
     height: u16,
     fps: u16,
+    cmd_tx: mpsc::UnboundedSender<[u8; 4]>,
     mut cmd_rx: mpsc::UnboundedReceiver<[u8; 4]>,
     mut cancel_rx: watch::Receiver<bool>,
-    manual_rotation: Arc<AtomicU16>,
     on_update: Arc<dyn Fn(WebcamSnapshot) + Send + Sync>,
 ) {
     let acceptor = TlsAcceptor::from(tls_config);
@@ -763,7 +935,7 @@ async fn run_webcam_stream_session(
     }
 
     // Start dedicated blocking GPU decoder + virtual camera sink thread
-    let (pkt_tx, pkt_rx) = std::sync::mpsc::sync_channel::<EncodedVideoPacket>(6);
+    let (pkt_tx, pkt_rx) = std::sync::mpsc::sync_channel::<DecoderCommand>(12);
     let decoded_frames = Arc::new(AtomicU32::new(0));
     let hw_decode_flag = Arc::new(AtomicBool::new(false));
     let sink_err_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -783,10 +955,25 @@ async fn run_webcam_stream_session(
                 match PlatformSink::open(sink_w, sink_h, sink_fps) {
                     Ok(mut sink) => {
                         dec_hw_ref.store(sink.is_hw_decode(), Ordering::Relaxed);
-                        while let Ok(pkt) = pkt_rx.recv() {
-                            if let Ok(n) = sink.push_h264(&pkt.data, pkt.pts_us, pkt.rotation) {
-                                if n > 0 {
-                                    dec_frames_ref.fetch_add(n, Ordering::Relaxed);
+                        while let Ok(cmd) = pkt_rx.recv() {
+                            match cmd {
+                                DecoderCommand::Packet(pkt) => {
+                                    if let Ok(n) = sink.push_h264(
+                                        &pkt.data,
+                                        pkt.pts_us,
+                                        pkt.rotation,
+                                        pkt.is_front,
+                                        pkt.is_config,
+                                    ) {
+                                        if n > 0 {
+                                            dec_frames_ref.fetch_add(n, Ordering::Relaxed);
+                                        }
+                                    }
+                                    dec_hw_ref.store(sink.is_hw_decode(), Ordering::Relaxed);
+                                }
+                                DecoderCommand::Reconfigure { width, height, fps } => {
+                                    let _ = sink.reconfigure(width, height, fps);
+                                    dec_hw_ref.store(sink.is_hw_decode(), Ordering::Relaxed);
                                 }
                             }
                         }
@@ -848,6 +1035,9 @@ async fn run_webcam_stream_session(
     let mut hdr_buf = [0u8; WebcamPacketHeader::WIRE_SIZE];
     let mut payload_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
     let mut last_fps_tick = Instant::now();
+    let mut zero_decode_since: Option<Instant> = None;
+    let mut last_kfrm_sent: Option<Instant> = None;
+    let mut pkts_in_window: u32 = 0;
     let mut session_err: Option<String> = None;
 
     loop {
@@ -898,22 +1088,34 @@ async fn run_webcam_stream_session(
         match hdr.packet_type {
             WEBCAM_PKT_H264 => {
                 if !payload_buf.is_empty() {
-                    let pkt_rot = (hdr.rotation_degrees() + manual_rotation.load(Ordering::Relaxed)) % 360;
+                    pkts_in_window = pkts_in_window.saturating_add(1);
+                    let is_config = (hdr.flags & WEBCAM_FLAG_CONFIG) != 0;
+                    let is_essential = (hdr.flags & (WEBCAM_FLAG_KEYFRAME | WEBCAM_FLAG_CONFIG)) != 0;
                     let pkt = EncodedVideoPacket {
                         data: payload_buf.clone(),
                         pts_us: hdr.pts_us,
                         flags: hdr.flags,
-                        rotation: pkt_rot,
+                        rotation: hdr.rotation_degrees(),
+                        is_front: hdr.is_front(),
+                        is_config,
                     };
-                    // Drop non-keyframe/non-config packets if decoder queue is full to keep latency < 40ms
-                    let is_essential = (hdr.flags & (WEBCAM_FLAG_KEYFRAME | WEBCAM_FLAG_CONFIG)) != 0;
                     if is_essential {
-                        if pkt_tx.send(pkt).is_err() {
+                        if pkt_tx.send(DecoderCommand::Packet(pkt)).is_err() {
                             break;
                         }
                     } else {
-                        match pkt_tx.try_send(pkt) {
-                            Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                        match pkt_tx.try_send(DecoderCommand::Packet(pkt)) {
+                            Ok(()) => {}
+                            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                                // Dropped P-frame breaks decoder reference chain; request fresh IDR + SPS/PPS.
+                                let should_req = last_kfrm_sent
+                                    .map(|t| t.elapsed() >= Duration::from_millis(800))
+                                    .unwrap_or(true);
+                                if should_req {
+                                    let _ = cmd_tx.send(WEBCAM_CMD_KEYFRAME);
+                                    last_kfrm_sent = Some(Instant::now());
+                                }
+                            }
                             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
                         }
                     }
@@ -925,17 +1127,48 @@ async fn run_webcam_stream_session(
                     let mh = u16::from_be_bytes([payload_buf[2], payload_buf[3]]);
                     let mrot = u16::from_be_bytes([payload_buf[4], payload_buf[5]]);
                     let mfront = payload_buf[6] != 0;
-                    let mut guard = mgr.inner.lock().unwrap();
-                    if guard.snapshot.session_id.as_deref() == Some(session_id.as_str()) {
-                        if mw >= 320 && mw <= 1920 {
-                            guard.snapshot.width = mw;
+                    let mut reinit_dims: Option<(u16, u16, u16)> = None;
+                    {
+                        let mut guard = mgr.inner.lock().unwrap();
+                        if guard.snapshot.session_id.as_deref() == Some(session_id.as_str()) {
+                            let prev_w = guard.snapshot.width;
+                            let prev_h = guard.snapshot.height;
+                            let prev_facing = guard.snapshot.facing.clone();
+                            if (320..=1920).contains(&mw) {
+                                guard.snapshot.width = mw;
+                            }
+                            if (240..=1080).contains(&mh) {
+                                guard.snapshot.height = mh;
+                            }
+                            guard.snapshot.rotation = normalize_rotation(mrot);
+                            let next_facing = if mfront { "front" } else { "back" };
+                            guard.snapshot.facing = next_facing.to_string();
+                            let reinit_fps = guard.snapshot.fps.clamp(15, 60);
+                            if guard.snapshot.width != prev_w
+                                || guard.snapshot.height != prev_h
+                                || prev_facing != next_facing
+                            {
+                                reinit_dims = Some((
+                                    guard.snapshot.width,
+                                    guard.snapshot.height,
+                                    reinit_fps,
+                                ));
+                            }
+                            on_update(guard.snapshot.clone());
                         }
-                        if mh >= 240 && mh <= 1080 {
-                            guard.snapshot.height = mh;
+                    }
+                    if let Some((rw, rh, rfps)) = reinit_dims {
+                        zero_decode_since = None;
+                        if pkt_tx
+                            .send(DecoderCommand::Reconfigure {
+                                width: rw,
+                                height: rh,
+                                fps: rfps,
+                            })
+                            .is_err()
+                        {
+                            break;
                         }
-                        guard.snapshot.rotation = normalize_rotation(mrot);
-                        guard.snapshot.facing = if mfront { "front" } else { "back" }.to_string();
-                        on_update(guard.snapshot.clone());
                     }
                 }
             }
@@ -948,6 +1181,23 @@ async fn run_webcam_stream_session(
             let count = decoded_frames.swap(0, Ordering::Relaxed);
             let hw = hw_decode_flag.load(Ordering::Relaxed);
             last_fps_tick = Instant::now();
+
+            if count > 0 {
+                zero_decode_since = None;
+            } else if pkts_in_window > 0 {
+                let stalled_since = *zero_decode_since.get_or_insert_with(Instant::now);
+                if stalled_since.elapsed() >= Duration::from_millis(1500) {
+                    let should_req = last_kfrm_sent
+                        .map(|t| t.elapsed() >= Duration::from_millis(1500))
+                        .unwrap_or(true);
+                    if should_req {
+                        let _ = cmd_tx.send(WEBCAM_CMD_KEYFRAME);
+                        last_kfrm_sent = Some(Instant::now());
+                    }
+                }
+            }
+            pkts_in_window = 0;
+
             let mut guard = mgr.inner.lock().unwrap();
             if guard.snapshot.session_id.as_deref() == Some(session_id.as_str()) {
                 guard.snapshot.decoded_fps = count.min(240) as u16;

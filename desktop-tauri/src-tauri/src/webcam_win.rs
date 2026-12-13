@@ -8,7 +8,7 @@
 
 #![cfg(target_os = "windows")]
 
-use crate::webcam::rotate_nv12;
+use crate::webcam::{mirror_nv12_horizontal, rotate_nv12, DecoderFallbackTracker};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
@@ -32,9 +32,10 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup,
     MFVideoFormat_H264, MFVideoFormat_NV12, MFVirtualCameraAccess, MFVirtualCameraAccess_CurrentUser,
     MFVirtualCameraLifetime, MFVirtualCameraLifetime_Session, MFVirtualCameraType,
-    MFVirtualCameraType_SoftwareCameraSource, MFSTARTUP_LITE, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_INFO, MF_LOW_LATENCY,
+    MFVirtualCameraType_SoftwareCameraSource, MFSTARTUP_LITE, MFT_MESSAGE_COMMAND_FLUSH,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_INFO, MF_LOW_LATENCY,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
     MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_VERSION, MFVideoArea,
 };
@@ -79,6 +80,7 @@ const SHM_SLOT_BYTES: usize = 3_112_960; // align_up(1920*1080*3/2, 4096)
 const SHM_TOTAL_BYTES: usize = SHM_HEADER_OFFSET + 2 * SHM_SLOT_BYTES;
 const MAX_FRAME_W: usize = 1920;
 const MAX_FRAME_H: usize = 1080;
+const MAX_FRAME_DIM: usize = 1920;
 
 #[repr(C)]
 struct ShmHeader {
@@ -392,8 +394,8 @@ impl ShmWriter {
     fn write_nv12(&mut self, nv12: &[u8], width: usize, height: usize, fps: u16, pts_us: u64) {
         if width < 16
             || height < 16
-            || width > MAX_FRAME_W
-            || height > MAX_FRAME_H
+            || width > MAX_FRAME_DIM
+            || height > MAX_FRAME_DIM
             || (width & 1) != 0
             || (height & 1) != 0
         {
@@ -554,7 +556,8 @@ pub struct WinWebcamSink {
     d3d_ctx: Option<ID3D11DeviceContext>,
     _dxgi_mgr: Option<IMFDXGIDeviceManager>,
     staging_tex: Option<(u32, u32, ID3D11Texture2D)>,
-    hw_decode: bool,
+    fallback_tracker: DecoderFallbackTracker,
+    cached_config_nal: Option<Vec<u8>>,
     out_w: usize,
     out_h: usize,
     crop_w: usize,
@@ -564,11 +567,63 @@ pub struct WinWebcamSink {
     mft_provides_samples: bool,
     scratch_nv12: Vec<u8>,
     rotated_nv12: Vec<u8>,
+    mirrored_nv12: Vec<u8>,
     com_inited: bool,
     mf_started: bool,
 }
 
 impl WinWebcamSink {
+    fn create_configured_mft(
+        width: u16,
+        height: u16,
+        fps: u16,
+        allow_hw: bool,
+    ) -> Result<
+        (
+            IMFTransform,
+            Option<ID3D11Device>,
+            Option<ID3D11DeviceContext>,
+            Option<IMFDXGIDeviceManager>,
+            bool,
+        ),
+        String,
+    > {
+        let mft: IMFTransform = unsafe {
+            CoCreateInstance(&CLSID_CMSH264_DECODER_MFT, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("Failed to create H.264 decoder MFT: {e}"))?
+        };
+        unsafe {
+            if let Ok(attrs) = mft.GetAttributes() {
+                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+            }
+        }
+        let (d3d_device, d3d_ctx, dxgi_mgr, hw_decode) = if allow_hw {
+            try_attach_d3d11_dxva(&mft)
+        } else {
+            (None, None, None, false)
+        };
+        Self::set_h264_input_type(&mft, width, height, fps)?;
+        Ok((mft, d3d_device, d3d_ctx, dxgi_mgr, hw_decode))
+    }
+
+    fn set_h264_input_type(mft: &IMFTransform, width: u16, height: u16, fps: u16) -> Result<(), String> {
+        unsafe {
+            let in_mt: IMFMediaType =
+                MFCreateMediaType().map_err(|e| format!("MFCreateMediaType input failed: {e}"))?;
+            in_mt
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(|e| format!("SetGUID major failed: {e}"))?;
+            in_mt
+                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .map_err(|e| format!("SetGUID H264 failed: {e}"))?;
+            let _ = in_mt.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(width as u32, height as u32));
+            let _ = in_mt.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(fps as u32, 1));
+            mft.SetInputType(0, &in_mt, 0)
+                .map_err(|e| format!("MFT SetInputType H.264 failed: {e}"))?;
+        }
+        Ok(())
+    }
+
     pub fn open(width: u16, height: u16, fps: u16) -> Result<Self, String> {
         let shm = ShmWriter::open(width, height, fps)?;
 
@@ -591,36 +646,20 @@ impl WinWebcamSink {
             }
         };
 
-        let mft: IMFTransform = unsafe {
-            CoCreateInstance(&CLSID_CMSH264_DECODER_MFT, None, CLSCTX_INPROC_SERVER)
-                .map_err(|e| format!("Failed to create H.264 decoder MFT: {e}"))?
-        };
-
-        // Enable low-latency decode mode
-        unsafe {
-            if let Ok(attrs) = mft.GetAttributes() {
-                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-            }
-        }
-
-        // Try D3D11 / DXVA2 GPU acceleration (graceful fallback to software MFT if unavailable)
-        let (d3d_device, d3d_ctx, dxgi_mgr, hw_decode) = try_attach_d3d11_dxva(&mft);
-
-        // Configure H.264 input media type
-        unsafe {
-            let in_mt: IMFMediaType =
-                MFCreateMediaType().map_err(|e| format!("MFCreateMediaType input failed: {e}"))?;
-            in_mt
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .map_err(|e| format!("SetGUID major failed: {e}"))?;
-            in_mt
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
-                .map_err(|e| format!("SetGUID H264 failed: {e}"))?;
-            let _ = in_mt.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(width as u32, height as u32));
-            let _ = in_mt.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(fps as u32, 1));
-            mft.SetInputType(0, &in_mt, 0)
-                .map_err(|e| format!("MFT SetInputType H.264 failed: {e}"))?;
-        }
+        let (mft, d3d_device, d3d_ctx, dxgi_mgr, hw_decode) =
+            match Self::create_configured_mft(width, height, fps, true) {
+                Ok(v) => v,
+                Err(e) => {
+                    drop(vcam);
+                    unsafe {
+                        let _ = MFShutdown();
+                        if com_inited {
+                            CoUninitialize();
+                        }
+                    }
+                    return Err(e);
+                }
+            };
 
         let mut sink = Self {
             shm,
@@ -630,7 +669,8 @@ impl WinWebcamSink {
             d3d_ctx,
             _dxgi_mgr: dxgi_mgr,
             staging_tex: None,
-            hw_decode,
+            fallback_tracker: DecoderFallbackTracker::new(hw_decode),
+            cached_config_nal: None,
             out_w: width as usize,
             out_h: height as usize,
             crop_w: width as usize,
@@ -640,6 +680,7 @@ impl WinWebcamSink {
             mft_provides_samples: false,
             scratch_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
             rotated_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
+            mirrored_nv12: Vec::with_capacity(MAX_FRAME_W * MAX_FRAME_H * 3 / 2),
             com_inited,
             mf_started: true,
         };
@@ -659,7 +700,82 @@ impl WinWebcamSink {
     }
 
     pub fn is_hw_decode(&self) -> bool {
-        self.hw_decode
+        self.fallback_tracker.is_hw_decode()
+    }
+
+    pub fn reconfigure(&mut self, width: u16, height: u16, fps: u16) -> Result<(), String> {
+        let w = width.clamp(320, 1920) & !1;
+        let h = height.clamp(240, 1080) & !1;
+        let f = fps.clamp(15, 60);
+        self.fps = f;
+        self.staging_tex = None;
+        self.fallback_tracker.reset_counters();
+
+        let in_place_ok = unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            Self::set_h264_input_type(&self.mft, w, h, f).is_ok()
+                && self.configure_nv12_output().is_ok()
+        };
+        if in_place_ok {
+            unsafe {
+                let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+                let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+            }
+            return Ok(());
+        }
+
+        self.rebuild_mft(w, h, f, self.fallback_tracker.is_hw_decode())
+    }
+
+    fn rebuild_mft(&mut self, width: u16, height: u16, fps: u16, allow_hw: bool) -> Result<(), String> {
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        }
+        self.staging_tex = None;
+        self._dxgi_mgr = None;
+        self.d3d_ctx = None;
+        self.d3d_device = None;
+
+        let (mft, d3d_device, d3d_ctx, dxgi_mgr, hw_decode) =
+            Self::create_configured_mft(width, height, fps, allow_hw)?;
+        self.mft = mft;
+        self.d3d_device = d3d_device;
+        self.d3d_ctx = d3d_ctx;
+        self._dxgi_mgr = dxgi_mgr;
+        self.out_w = width as usize;
+        self.out_h = height as usize;
+        self.crop_w = width as usize;
+        self.crop_h = height as usize;
+        self.out_stride = width as usize;
+        self.fps = fps;
+        if hw_decode {
+            self.fallback_tracker.reset_counters();
+        } else {
+            self.fallback_tracker.mark_software_fallback();
+        }
+
+        self.configure_nv12_output()?;
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        }
+        Ok(())
+    }
+
+    fn switch_to_software_mft(&mut self) -> Result<(), String> {
+        let w = (self.crop_w.clamp(320, 1920) & !1) as u16;
+        let h = (self.crop_h.clamp(240, 1080) & !1) as u16;
+        let f = self.fps.clamp(15, 60);
+        self.rebuild_mft(w, h, f, false)?;
+        if let Some(cfg_nal) = self.cached_config_nal.clone() {
+            if let Ok(sample) = create_input_sample(&cfg_nal, 0) {
+                unsafe {
+                    let _ = self.mft.ProcessInput(0, &sample, 0);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn configure_nv12_output(&mut self) -> Result<(), String> {
@@ -730,10 +846,59 @@ impl WinWebcamSink {
         }
     }
 
-    pub fn push_h264(&mut self, annex_b: &[u8], pts_us: u64, rotation: u16) -> Result<u32, String> {
+    pub fn push_h264(
+        &mut self,
+        annex_b: &[u8],
+        pts_us: u64,
+        rotation: u16,
+        is_front: bool,
+        is_config: bool,
+    ) -> Result<u32, String> {
         if annex_b.is_empty() {
             return Ok(0);
         }
+
+        if is_config {
+            let changed = self
+                .cached_config_nal
+                .as_deref()
+                .map(|prev| prev != annex_b)
+                .unwrap_or(false);
+            self.cached_config_nal = Some(annex_b.to_vec());
+            if changed {
+                unsafe {
+                    let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+                }
+                self.fallback_tracker.reset_counters();
+            }
+        } else {
+            self.fallback_tracker.record_input();
+        }
+
+        let mut produced = self.feed_and_drain(annex_b, pts_us, rotation, is_front)?;
+        if produced > 0 {
+            self.fallback_tracker.record_output_success();
+            return Ok(produced);
+        }
+
+        if self.fallback_tracker.should_fallback_to_software() {
+            if self.switch_to_software_mft().is_ok() && !is_config {
+                produced += self.feed_and_drain(annex_b, pts_us, rotation, is_front)?;
+                if produced > 0 {
+                    self.fallback_tracker.record_output_success();
+                }
+            }
+        }
+        Ok(produced)
+    }
+
+    fn feed_and_drain(
+        &mut self,
+        annex_b: &[u8],
+        pts_us: u64,
+        rotation: u16,
+        is_front: bool,
+    ) -> Result<u32, String> {
         let sample = create_input_sample(annex_b, pts_us)?;
         let mut produced = 0u32;
 
@@ -741,18 +906,18 @@ impl WinWebcamSink {
             let mut hr = self.mft.ProcessInput(0, &sample, 0);
             if let Err(ref e) = hr {
                 if e.code().0 == MF_E_NOTACCEPTING {
-                    produced += self.drain_outputs(pts_us, rotation)?;
+                    produced += self.drain_outputs(pts_us, rotation, is_front)?;
                     hr = self.mft.ProcessInput(0, &sample, 0);
                 }
             }
             if hr.is_ok() {
-                produced += self.drain_outputs(pts_us, rotation)?;
+                produced += self.drain_outputs(pts_us, rotation, is_front)?;
             }
         }
         Ok(produced)
     }
 
-    fn drain_outputs(&mut self, pts_us: u64, rotation: u16) -> Result<u32, String> {
+    fn drain_outputs(&mut self, pts_us: u64, rotation: u16, is_front: bool) -> Result<u32, String> {
         let mut count = 0u32;
         for _ in 0..8 {
             unsafe {
@@ -783,8 +948,10 @@ impl WinWebcamSink {
                 match res {
                     Ok(()) => {
                         if let Some(sample) = out_sample {
-                            if self.extract_and_publish(&sample, pts_us, rotation) {
+                            if self.extract_and_publish(&sample, pts_us, rotation, is_front) {
                                 count += 1;
+                            } else {
+                                self.fallback_tracker.record_extract_failure();
                             }
                         }
                     }
@@ -803,7 +970,13 @@ impl WinWebcamSink {
         Ok(count)
     }
 
-    fn extract_and_publish(&mut self, sample: &IMFSample, pts_us: u64, rotation: u16) -> bool {
+    fn extract_and_publish(
+        &mut self,
+        sample: &IMFSample,
+        pts_us: u64,
+        rotation: u16,
+        is_front: bool,
+    ) -> bool {
         let Ok(buf) = (unsafe { sample.ConvertToContiguousBuffer() }) else {
             return false;
         };
@@ -823,13 +996,32 @@ impl WinWebcamSink {
             return false;
         }
 
-        if rotation % 360 == 0 {
-            self.shm.write_nv12(&self.scratch_nv12, w, h, self.fps, pts_us);
+        let (oriented_w, oriented_h, use_rotated) = if rotation % 360 == 0 {
+            (w, h, false)
         } else {
             let (rw, rh) = rotate_nv12(&self.scratch_nv12, w, h, rotation, &mut self.rotated_nv12);
-            if rw >= 16 && rh >= 16 {
-                self.shm.write_nv12(&self.rotated_nv12, rw, rh, self.fps, pts_us);
+            if rw < 16 || rh < 16 {
+                return false;
             }
+            (rw, rh, true)
+        };
+
+        if is_front {
+            let src_slice = if use_rotated {
+                self.rotated_nv12.as_slice()
+            } else {
+                self.scratch_nv12.as_slice()
+            };
+            if mirror_nv12_horizontal(src_slice, oriented_w, oriented_h, &mut self.mirrored_nv12) {
+                self.shm
+                    .write_nv12(&self.mirrored_nv12, oriented_w, oriented_h, self.fps, pts_us);
+            }
+        } else if use_rotated {
+            self.shm
+                .write_nv12(&self.rotated_nv12, oriented_w, oriented_h, self.fps, pts_us);
+        } else {
+            self.shm
+                .write_nv12(&self.scratch_nv12, oriented_w, oriented_h, self.fps, pts_us);
         }
         true
     }
