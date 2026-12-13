@@ -29,6 +29,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocket
 
 data class WebcamStreamConfig(
@@ -36,10 +38,10 @@ data class WebcamStreamConfig(
     val streamPort: Int,
     val sessionToken: String,
     val certFingerprint: String,
-    val width: Int = 1920,
-    val height: Int = 1080,
-    val fps: Int = 60,
-    val bitrateKbps: Int = 8000,
+    val width: Int = 1280,
+    val height: Int = 720,
+    val fps: Int = 30,
+    val bitrateKbps: Int = 4000,
     val initialFacing: String = "back",
 )
 
@@ -50,6 +52,10 @@ data class WebcamStreamStats(
     val fps: Int,
     val facing: String,
     val rotationDeg: Int,
+    val previewWidth: Int = width,
+    val previewHeight: Int = height,
+    val sensorOrientation: Int = 90,
+    val statusHint: String? = null,
 )
 
 /**
@@ -68,10 +74,32 @@ class ContinuityWebcamStreamer(
     private val running = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
     private val switching = AtomicBoolean(false)
+    private val encoderOnlyFallback = AtomicBoolean(false)
+    private val resendConfigOnNextFrame = AtomicBoolean(false)
+    private val sessionOpenMs = AtomicLong(0L)
+    private val framesSinceOpen = AtomicInteger(0)
+    private val fallbackStage = AtomicInteger(0)
+
+    private data class ReconfigureRequest(
+        val facing: String,
+        val width: Int,
+        val height: Int,
+        val fps: Int,
+        val allowPreview: Boolean,
+        val enableStab: Boolean,
+        val usePreviewTemplate: Boolean,
+        val reason: String?,
+    )
+
+    private val pendingReconfigure = AtomicReference<ReconfigureRequest?>(null)
 
     @Volatile private var currentFacing: String = if (cfg.initialFacing == "front") "front" else "back"
+    @Volatile private var targetWidth: Int = cfg.width.coerceIn(640, 1920)
+    @Volatile private var targetHeight: Int = cfg.height.coerceIn(360, 1080)
+    @Volatile private var targetFps: Int = cfg.fps.coerceIn(15, 30)
     @Volatile private var sensorOrientation: Int = 90
     @Volatile private var activeProfile: CameraProfile? = null
+    @Volatile private var statusHint: String? = null
     private val manualRotation = AtomicInteger(0)
 
     @Volatile private var previewTexture: SurfaceTexture? = null
@@ -90,7 +118,7 @@ class ContinuityWebcamStreamer(
     @Volatile private var encoderSurface: Surface? = null
     @Volatile private var actualWidth: Int = cfg.width.coerceIn(640, 1920)
     @Volatile private var actualHeight: Int = cfg.height.coerceIn(360, 1080)
-    @Volatile private var actualFps: Int = cfg.fps.coerceIn(15, 60)
+    @Volatile private var actualFps: Int = cfg.fps.coerceIn(15, 30)
     @Volatile private var cachedConfigNal: ByteArray? = null
 
     private var workerThread: Thread? = null
@@ -103,18 +131,30 @@ class ContinuityWebcamStreamer(
     fun attachPreviewTexture(texture: SurfaceTexture?) {
         previewTexture = texture
         val camH = cameraHandler
-        if (camH != null && running.get() && !stopping.get()) {
+        if (camH != null && running.get() && !stopping.get() && !switching.get()) {
+            if (texture != null && encoderOnlyFallback.get()) {
+                return
+            }
             camH.post {
+                if (stopping.get() || switching.get()) return@post
                 runCatching {
                     rebuildPreviewSurfaceLocked(texture)
                     if (cameraDevice != null && encoderSurface != null && !stopping.get()) {
-                        createCaptureSessionLocked(allowPreview = true)
+                        createCaptureSessionLocked(
+                            allowPreview = texture != null && !encoderOnlyFallback.get(),
+                            enableStab = false,
+                            usePreviewTemplate = false,
+                        )
                     }
                 }.onFailure { err ->
                     Log.w(TAG, "Preview attach error (falling back to encoder-only): ${err.message}")
                     runCatching {
                         if (cameraDevice != null && encoderSurface != null && !stopping.get()) {
-                            createCaptureSessionLocked(allowPreview = false)
+                            createCaptureSessionLocked(
+                                allowPreview = false,
+                                enableStab = false,
+                                usePreviewTemplate = true,
+                            )
                         }
                     }
                 }
@@ -137,23 +177,46 @@ class ContinuityWebcamStreamer(
 
     fun switchCamera() {
         if (!running.get() || stopping.get()) return
-        if (!switching.compareAndSet(false, true)) return
-        currentFacing = if (currentFacing == "front") "back" else "front"
-        cameraHandler?.post {
-            try {
-                closeCameraOnly()
-                if (running.get() && !stopping.get()) {
-                    openCameraSync(currentFacing)
-                    requestSyncFrame()
-                    sendMetadataPacket()
-                    notifyStats(actualFps)
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "Switch camera failed: ${e.message}")
-            } finally {
-                switching.set(false)
-            }
-        }
+        val nextFacing = if (currentFacing == "front") "back" else "front"
+        statusHint = "Switching to ${if (nextFacing == "front") "Front" else "Back"}..."
+        notifyStats(0)
+        pendingReconfigure.set(
+            ReconfigureRequest(
+                facing = nextFacing,
+                width = targetWidth,
+                height = targetHeight,
+                fps = targetFps,
+                allowPreview = true,
+                enableStab = false,
+                usePreviewTemplate = false,
+                reason = null,
+            ),
+        )
+    }
+
+    fun setQuality(width: Int, height: Int, fps: Int = 30) {
+        if (!running.get() || stopping.get()) return
+        val w = width.coerceIn(640, 1920)
+        val h = height.coerceIn(360, 1080)
+        val f = fps.coerceIn(15, 30)
+        if (w == actualWidth && h == actualHeight && f == actualFps) return
+        targetWidth = w
+        targetHeight = h
+        targetFps = f
+        statusHint = "Switching to ${h}p${f}..."
+        notifyStats(0)
+        pendingReconfigure.set(
+            ReconfigureRequest(
+                facing = currentFacing,
+                width = w,
+                height = h,
+                fps = f,
+                allowPreview = true,
+                enableStab = false,
+                usePreviewTemplate = false,
+                reason = null,
+            ),
+        )
     }
 
     fun rotate90() {
@@ -166,6 +229,20 @@ class ContinuityWebcamStreamer(
     }
 
     fun requestSyncFrame() {
+        resendConfigOnNextFrame.set(true)
+        cachedConfigNal?.let { cfgNal ->
+            if (cfgNal.isNotEmpty() && running.get() && !stopping.get()) {
+                runCatching {
+                    writePacket(
+                        packetType = PKT_H264,
+                        flags = buildFrameFlags(isKey = false, isConfig = true),
+                        ptsUs = 0L,
+                        data = cfgNal,
+                        len = cfgNal.size,
+                    )
+                }
+            }
+        }
         val enc = encoder ?: return
         runCatching {
             val params = Bundle().apply {
@@ -216,15 +293,17 @@ class ContinuityWebcamStreamer(
     private fun runPipeline() {
         var fatalError: String? = null
         try {
-            val selected = selectCameraProfile(currentFacing)
+            val selected = selectCameraProfile(currentFacing, targetWidth, targetHeight, targetFps)
             activeProfile = selected
             actualWidth = selected.encodeSize.width
             actualHeight = selected.encodeSize.height
-            actualFps = selected.fpsRange.upper.coerceIn(15, 60)
+            actualFps = selected.fpsRange.upper.coerceIn(15, 30)
             sensorOrientation = selected.sensorOrientation
+            encoderOnlyFallback.set(false)
+            fallbackStage.set(0)
 
             connectPinnedTlsSocket()
-            setupEncoderWithFallback(actualWidth, actualHeight, actualFps, cfg.bitrateKbps)
+            setupEncoderWithFallback(actualWidth, actualHeight, actualFps, computeBitrateKbps(actualWidth, actualFps))
 
             val ht = HandlerThread("VelaWebcamCam").apply {
                 uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, e ->
@@ -237,7 +316,9 @@ class ContinuityWebcamStreamer(
             cameraHandler = Handler(ht.looper)
 
             startReverseCommandReader()
-            openCameraSync(currentFacing)
+            framesSinceOpen.set(0)
+            sessionOpenMs.set(System.currentTimeMillis())
+            openCameraSync(currentFacing, allowPreview = true, enableStab = false, usePreviewTemplate = false)
             notifyStats(actualFps)
 
             drainEncoderLoop()
@@ -248,6 +329,73 @@ class ContinuityWebcamStreamer(
             }
         } finally {
             stop(fatalError)
+        }
+    }
+
+    private fun performReconfigureOnWorker(req: ReconfigureRequest) {
+        if (!running.get() || stopping.get()) return
+        switching.set(true)
+        try {
+            val camH = cameraHandler
+            if (camH != null) {
+                val latch = CountDownLatch(1)
+                if (camH.post {
+                        closeCameraOnly()
+                        releasePreviewSurfaceLocked()
+                        latch.countDown()
+                    }
+                ) {
+                    runCatching { latch.await(1500, TimeUnit.MILLISECONDS) }
+                }
+            } else {
+                closeCameraOnly()
+                releasePreviewSurfaceLocked()
+            }
+
+            releaseEncoder()
+            cachedConfigNal = null
+            resendConfigOnNextFrame.set(true)
+
+            val selected = selectCameraProfile(req.facing, req.width, req.height, req.fps)
+            currentFacing = req.facing
+            activeProfile = selected
+            actualWidth = selected.encodeSize.width
+            actualHeight = selected.encodeSize.height
+            actualFps = selected.fpsRange.upper.coerceIn(15, 30)
+            sensorOrientation = selected.sensorOrientation
+            encoderOnlyFallback.set(!req.allowPreview)
+            statusHint = req.reason
+
+            setupEncoderWithFallback(actualWidth, actualHeight, actualFps, computeBitrateKbps(actualWidth, actualFps))
+            // Inform PC of new format/facing before new SPS/PPS + IDR arrive so MFT flushes cleanly
+            sendMetadataPacket()
+            framesSinceOpen.set(0)
+            sessionOpenMs.set(System.currentTimeMillis())
+            if (req.allowPreview) {
+                fallbackStage.set(0)
+            }
+            openCameraSync(
+                facing = currentFacing,
+                allowPreview = req.allowPreview,
+                enableStab = req.enableStab,
+                usePreviewTemplate = req.usePreviewTemplate,
+            )
+            notifyStats(actualFps)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Camera reconfigure failed: ${e.message}", e)
+            statusHint = "Camera switch failed: ${e.message ?: "error"}"
+            notifyStats(0)
+        } finally {
+            switching.set(false)
+        }
+    }
+
+    private fun computeBitrateKbps(w: Int, f: Int): Int {
+        val base = cfg.bitrateKbps.coerceIn(2000, 12_000)
+        return when {
+            w >= 1920 && f >= 50 -> base.coerceAtLeast(7000)
+            w >= 1920 -> base.coerceIn(4500, 6000)
+            else -> base.coerceIn(2500, 4000)
         }
     }
 
@@ -417,12 +565,18 @@ class ContinuityWebcamStreamer(
         val encodeSize: Size,
         val previewSize: Size,
         val fpsRange: Range<Int>,
+        val safe30FpsRange: Range<Int>,
         val sensorOrientation: Int,
         val supportsContinuousVideoAf: Boolean,
         val supportsVideoStab: Boolean,
     )
 
-    private fun selectCameraProfile(facing: String): CameraProfile {
+    private fun selectCameraProfile(
+        facing: String,
+        reqW: Int = targetWidth,
+        reqH: Int = targetHeight,
+        reqFps: Int = targetFps,
+    ): CameraProfile {
         val wantedLens = if (facing == "front") {
             CameraCharacteristics.LENS_FACING_FRONT
         } else {
@@ -431,24 +585,21 @@ class ContinuityWebcamStreamer(
         val ids = cameraManager.cameraIdList
         if (ids.isEmpty()) throw IllegalStateException("No camera hardware available")
 
-        val chosenId = ids.firstOrNull { id ->
-            cameraManager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.LENS_FACING) == wantedLens
-        } ?: ids.first()
-
+        val chosenId = chooseMainCameraId(ids, wantedLens)
         val chars = cameraManager.getCameraCharacteristics(chosenId)
-        val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: if (facing == "front") 270 else 90
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val recSizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
         val prevSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
         val common = recSizes.filter { r -> prevSizes.any { p -> p.width == r.width && p.height == r.height } }
-        val encodeSize = chooseBestSize(common.ifEmpty { recSizes.ifEmpty { prevSizes } }, cfg.width, cfg.height)
-        val previewSize = chooseBestSize(prevSizes.ifEmpty { listOf(encodeSize) }, 1280, 720)
+        val encodeSize = chooseBestSize(common.ifEmpty { recSizes.ifEmpty { prevSizes } }, reqW, reqH)
+        val previewSize = chooseBestSize(prevSizes.ifEmpty { listOf(encodeSize) }, encodeSize.width.coerceAtMost(1280), encodeSize.height.coerceAtMost(720))
 
         val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?.toList()
             .orEmpty()
-        val chosenFps = chooseBestFpsRange(ranges, cfg.fps)
+        val chosenFps = chooseBestFpsRange(ranges, reqFps)
+        val safe30Fps = chooseBestFpsRange(ranges, 30)
 
         val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
         val supportsAf = afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
@@ -460,10 +611,47 @@ class ContinuityWebcamStreamer(
             encodeSize = encodeSize,
             previewSize = previewSize,
             fpsRange = chosenFps,
+            safe30FpsRange = safe30Fps,
             sensorOrientation = sensor,
             supportsContinuousVideoAf = supportsAf,
             supportsVideoStab = supportsStab,
         )
+    }
+
+    private fun chooseMainCameraId(ids: Array<String>, wantedLens: Int): String {
+        val preferredDefaultId = if (wantedLens == CameraCharacteristics.LENS_FACING_FRONT) "1" else "0"
+        data class Candidate(val id: String, val maxArea: Long, val hasVideoSizes: Boolean)
+
+        val matching = ids.mapNotNull { id ->
+            runCatching {
+                val c = cameraManager.getCameraCharacteristics(id)
+                if (c.get(CameraCharacteristics.LENS_FACING) != wantedLens) return@runCatching null
+                val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+                if (!caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)) {
+                    return@runCatching null
+                }
+                val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return@runCatching null
+                val recSizes = map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+                val prevSizes = map.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+                val hasValid = recSizes.any { it.width >= 640 && it.height >= 360 } &&
+                    prevSizes.any { it.width >= 640 && it.height >= 360 }
+                val activeRect = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                val maxRecArea = recSizes.maxOfOrNull { it.width.toLong() * it.height.toLong() } ?: 0L
+                val sensorArea = if (activeRect != null) activeRect.width().toLong() * activeRect.height().toLong() else maxRecArea
+                Candidate(id = id, maxArea = maxOf(maxRecArea, sensorArea), hasVideoSizes = hasValid)
+            }.getOrNull()
+        }
+
+        val valid = matching.filter { it.hasVideoSizes }.ifEmpty { matching }
+        if (valid.isEmpty()) {
+            return ids.firstOrNull { id ->
+                runCatching {
+                    cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == wantedLens
+                }.getOrDefault(false)
+            } ?: ids.first()
+        }
+        valid.firstOrNull { it.id == preferredDefaultId }?.let { return it.id }
+        return valid.maxByOrNull { it.maxArea }?.id ?: valid.first().id
     }
 
     private fun rebuildPreviewSurfaceLocked(texture: SurfaceTexture?) {
@@ -485,8 +673,13 @@ class ContinuityWebcamStreamer(
     }
 
     @SuppressLint("MissingPermission")
-    private fun openCameraSync(facing: String) {
-        val profile = selectCameraProfile(facing)
+    private fun openCameraSync(
+        facing: String,
+        allowPreview: Boolean = true,
+        enableStab: Boolean = false,
+        usePreviewTemplate: Boolean = false,
+    ) {
+        val profile = activeProfile ?: selectCameraProfile(facing)
         activeProfile = profile
         sensorOrientation = profile.sensorOrientation
         val handler = cameraHandler ?: throw IllegalStateException("Camera thread missing")
@@ -503,10 +696,14 @@ class ContinuityWebcamStreamer(
                             return
                         }
                         cameraDevice = camera
-                        if (previewSurface == null && previewTexture != null) {
+                        if (allowPreview && previewSurface == null && previewTexture != null) {
                             rebuildPreviewSurfaceLocked(previewTexture)
                         }
-                        createCaptureSessionLocked(allowPreview = true)
+                        createCaptureSessionLocked(
+                            allowPreview = allowPreview,
+                            enableStab = enableStab,
+                            usePreviewTemplate = usePreviewTemplate,
+                        )
                     } catch (e: Throwable) {
                         Log.w(TAG, "onOpened session setup failed: ${e.message}", e)
                         openErr = e.message ?: "Camera session failed"
@@ -540,7 +737,11 @@ class ContinuityWebcamStreamer(
     }
 
     @Suppress("DEPRECATION")
-    private fun createCaptureSessionLocked(allowPreview: Boolean, fallback30Fps: Boolean = false) {
+    private fun createCaptureSessionLocked(
+        allowPreview: Boolean,
+        enableStab: Boolean = false,
+        usePreviewTemplate: Boolean = false,
+    ) {
         val cam = cameraDevice ?: return
         val encSurf = encoderSurface?.takeIf { it.isValid } ?: return
         val handler = cameraHandler ?: return
@@ -555,10 +756,10 @@ class ContinuityWebcamStreamer(
         runCatching { captureSession?.close() }
         captureSession = null
 
-        val chosenFps = if (fallback30Fps) {
-            Range(30, 30)
+        val chosenFps = if (usePreviewTemplate) {
+            profile?.safe30FpsRange ?: Range(15, 30)
         } else {
-            profile?.fpsRange ?: Range(actualFps.coerceAtMost(30), actualFps)
+            profile?.fpsRange ?: Range(15, actualFps.coerceIn(15, 30))
         }
 
         try {
@@ -572,34 +773,60 @@ class ContinuityWebcamStreamer(
                         }
                         captureSession = session
                         runCatching {
-                            val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                            val template = if (usePreviewTemplate) {
+                                CameraDevice.TEMPLATE_PREVIEW
+                            } else {
+                                CameraDevice.TEMPLATE_RECORD
+                            }
+                            val req = cam.createCaptureRequest(template).apply {
                                 targets.forEach { addTarget(it) }
                                 if (profile?.supportsContinuousVideoAf == true) {
                                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                                 }
                                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosenFps)
-                                if (profile?.supportsVideoStab == true) {
+                                if (enableStab && profile?.supportsVideoStab == true) {
                                     set(
                                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON,
                                     )
+                                } else {
+                                    set(
+                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                                    )
                                 }
                             }
                             session.setRepeatingRequest(req.build(), null, handler)
+                            sessionOpenMs.set(System.currentTimeMillis())
                         }.onFailure { err ->
                             Log.w(TAG, "setRepeatingRequest failed: ${err.message}")
-                            if (!fallback30Fps) {
-                                createCaptureSessionLocked(allowPreview = false, fallback30Fps = true)
+                            if (allowPreview || enableStab || !usePreviewTemplate) {
+                                createCaptureSessionLocked(
+                                    allowPreview = false,
+                                    enableStab = false,
+                                    usePreviewTemplate = true,
+                                )
                             }
                         }
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        Log.w(TAG, "CameraCaptureSession configure failed (allowPreview=$allowPreview, fb30=$fallback30Fps)")
+                        Log.w(TAG, "CameraCaptureSession configure failed (allowPreview=$allowPreview, stab=$enableStab, previewTpl=$usePreviewTemplate)")
                         if (allowPreview) {
-                            createCaptureSessionLocked(allowPreview = false, fallback30Fps = fallback30Fps)
-                        } else if (!fallback30Fps) {
-                            createCaptureSessionLocked(allowPreview = false, fallback30Fps = true)
+                            encoderOnlyFallback.set(true)
+                            statusHint = "Fallback: encoder-only stream"
+                            notifyStats(0)
+                            createCaptureSessionLocked(
+                                allowPreview = false,
+                                enableStab = false,
+                                usePreviewTemplate = true,
+                            )
+                        } else if (enableStab || !usePreviewTemplate) {
+                            createCaptureSessionLocked(
+                                allowPreview = false,
+                                enableStab = false,
+                                usePreviewTemplate = true,
+                            )
                         }
                     }
                 },
@@ -608,9 +835,20 @@ class ContinuityWebcamStreamer(
         } catch (e: Throwable) {
             Log.w(TAG, "createCaptureSession threw: ${e.message}")
             if (allowPreview) {
-                createCaptureSessionLocked(allowPreview = false, fallback30Fps = fallback30Fps)
-            } else if (!fallback30Fps) {
-                createCaptureSessionLocked(allowPreview = false, fallback30Fps = true)
+                encoderOnlyFallback.set(true)
+                statusHint = "Fallback: encoder-only stream"
+                notifyStats(0)
+                createCaptureSessionLocked(
+                    allowPreview = false,
+                    enableStab = false,
+                    usePreviewTemplate = true,
+                )
+            } else if (enableStab || !usePreviewTemplate) {
+                createCaptureSessionLocked(
+                    allowPreview = false,
+                    enableStab = false,
+                    usePreviewTemplate = true,
+                )
             } else {
                 stop("Camera2 session unsupported: ${e.message}")
             }
@@ -632,8 +870,55 @@ class ContinuityWebcamStreamer(
         var scratch = ByteArray(128 * 1024)
 
         while (running.get() && !stopping.get()) {
-            val codec = encoder ?: break
-            val idx = codec.dequeueOutputBuffer(info, 20_000L)
+            // Handle camera switch, quality change, or fallback cleanly on the encoder owner thread
+            val pending = pendingReconfigure.getAndSet(null)
+            if (pending != null) {
+                performReconfigureOnWorker(pending)
+                frameCount = 0
+                lastStatsMs = System.currentTimeMillis()
+                continue
+            }
+
+            // 2-second frame-liveness watchdog: if 0 frames exit MediaCodec after session open,
+            // fall back cleanly to 1280x720 @ 30fps encoder-only without stabilization.
+            val openMs = sessionOpenMs.get()
+            val nowLoop = System.currentTimeMillis()
+            if (!switching.get() && openMs > 0L && framesSinceOpen.get() == 0) {
+                val stalledMs = nowLoop - openMs
+                if (stalledMs >= 2000L && fallbackStage.compareAndSet(0, 1)) {
+                    Log.w(TAG, "Frame-liveness watchdog triggered after ${stalledMs}ms (0 frames); falling back to 720p30 encoder-only")
+                    performReconfigureOnWorker(
+                        ReconfigureRequest(
+                            facing = currentFacing,
+                            width = 1280,
+                            height = 720,
+                            fps = 30,
+                            allowPreview = false,
+                            enableStab = false,
+                            usePreviewTemplate = true,
+                            reason = "Fallback 720p30 (encoder-only)",
+                        ),
+                    )
+                    frameCount = 0
+                    lastStatsMs = System.currentTimeMillis()
+                    continue
+                } else if (stalledMs >= 4500L && fallbackStage.get() == 1) {
+                    throw IllegalStateException("Camera produced 0 frames after 720p30 fallback")
+                }
+            }
+
+            val codec = encoder
+            if (codec == null) {
+                runCatching { Thread.sleep(15) }
+                continue
+            }
+            val idx = try {
+                codec.dequeueOutputBuffer(info, 20_000L)
+            } catch (e: Throwable) {
+                if (stopping.get() || !running.get()) break
+                if (pendingReconfigure.get() != null) continue
+                throw e
+            }
             if (idx == MediaCodec.INFO_TRY_AGAIN_LATER || idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 continue
             }
@@ -659,7 +944,8 @@ class ContinuityWebcamStreamer(
                             len = cfgBytes.size,
                         )
                     } else {
-                        val spsPps = if (isKey) cachedConfigNal else null
+                        val attachConfig = isKey || resendConfigOnNextFrame.getAndSet(false)
+                        val spsPps = if (attachConfig) cachedConfigNal else null
                         val totalLen = info.size + (spsPps?.size ?: 0)
                         if (scratch.size < totalLen) {
                             scratch = ByteArray(totalLen + 16 * 1024)
@@ -678,6 +964,10 @@ class ContinuityWebcamStreamer(
                             len = totalLen,
                         )
                         frameCount++
+                        if (framesSinceOpen.incrementAndGet() == 1 && !encoderOnlyFallback.get() && statusHint != null) {
+                            statusHint = null
+                            notifyStats(actualFps)
+                        }
                     }
                 }
             } finally {
@@ -758,6 +1048,7 @@ class ContinuityWebcamStreamer(
     }
 
     private fun notifyStats(measuredFps: Int) {
+        val pSize = activeProfile?.previewSize
         onStats(
             WebcamStreamStats(
                 streaming = running.get() && !stopping.get(),
@@ -766,6 +1057,10 @@ class ContinuityWebcamStreamer(
                 fps = measuredFps,
                 facing = currentFacing,
                 rotationDeg = computeEffectiveRotation(),
+                previewWidth = pSize?.width ?: actualWidth,
+                previewHeight = pSize?.height ?: actualHeight,
+                sensorOrientation = sensorOrientation,
+                statusHint = statusHint,
             ),
         )
     }
@@ -805,13 +1100,22 @@ class ContinuityWebcamStreamer(
         }
 
         fun chooseBestFpsRange(ranges: List<Range<Int>>, targetFps: Int): Range<Int> {
-            val exact = ranges.firstOrNull { it.lower == targetFps && it.upper == targetFps }
+            // Standard CameraCaptureSession (non-HighSpeed) is only guaranteed stable up to 30fps across HALs.
+            val safeTarget = targetFps.coerceIn(15, 30)
+            val exact = ranges.firstOrNull { it.lower == safeTarget && it.upper == safeTarget }
             if (exact != null) return exact
-            val variable = ranges.firstOrNull { it.upper == targetFps && it.lower >= 15 }
+            val variable = ranges
+                .filter { it.upper == safeTarget && it.lower >= 15 }
+                .maxByOrNull { it.lower }
             if (variable != null) return variable
-            val capped = ranges.filter { it.upper <= targetFps }
+            val anyTargetUpper = ranges
+                .filter { it.upper == safeTarget }
+                .maxByOrNull { it.lower }
+            if (anyTargetUpper != null) return anyTargetUpper
+            val capped = ranges.filter { it.upper <= safeTarget }
             return capped.maxWithOrNull(compareBy<Range<Int>> { it.upper }.thenBy { it.lower })
-                ?: Range(30, 30)
+                ?: ranges.filter { it.lower <= safeTarget }.minByOrNull { it.upper }
+                ?: Range(15, 30)
         }
     }
 }

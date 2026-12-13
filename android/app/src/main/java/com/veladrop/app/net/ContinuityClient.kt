@@ -127,9 +127,9 @@ class ContinuityClient(
     suspend fun startWebcamSession(
         target: DeviceRecord,
         facing: String = "back",
-        width: Int = 1920,
-        height: Int = 1080,
-        fps: Int = 60,
+        width: Int = 1280,
+        height: Int = 720,
+        fps: Int = 30,
     ): Result<WebcamControlResponse> {
         val body = json.encodeToString(
             WebcamControlPayload(

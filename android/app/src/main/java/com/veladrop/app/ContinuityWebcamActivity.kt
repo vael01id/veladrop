@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Bundle
@@ -80,14 +82,17 @@ class ContinuityWebcamActivity : ComponentActivity() {
     private var sessionId: String = ""
     private var streamPort: Int = 0
     private var sessionToken: String = ""
-    private var reqWidth: Int = 1920
-    private var reqHeight: Int = 1080
-    private var reqFps: Int = 60
-    private var reqBitrateKbps: Int = 8000
+    private var reqWidth: Int = 1280
+    private var reqHeight: Int = 720
+    private var reqFps: Int = 30
+    private var reqBitrateKbps: Int = 4000
     private var reqFacing: String = "back"
 
     private var streamer: ContinuityWebcamStreamer? = null
     @Volatile private var activeTexture: SurfaceTexture? = null
+    @Volatile private var previewTextureView: TextureView? = null
+    private val previewViewWidth = AtomicInteger(0)
+    private val previewViewHeight = AtomicInteger(0)
     private val cachedDisplayRotation = AtomicInteger(Surface.ROTATION_0)
 
     private var statusText by mutableStateOf("Connecting...")
@@ -128,13 +133,21 @@ class ContinuityWebcamActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             TextureView(ctx).apply {
+                                previewTextureView = this
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                         activeTexture = st
+                                        previewViewWidth.set(w)
+                                        previewViewHeight.set(h)
+                                        applyPreviewTransform()
                                         streamer?.attachPreviewTexture(st)
                                     }
 
-                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                                        previewViewWidth.set(w)
+                                        previewViewHeight.set(h)
+                                        applyPreviewTransform()
+                                    }
 
                                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                         activeTexture = null
@@ -180,7 +193,12 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 val sub = liveStats?.let { s ->
-                                    "${s.width}x${s.height} · ${s.fps} fps · ${if (s.facing == "front") "Front" else "Back"}"
+                                    val hint = s.statusHint?.takeIf { it.isNotBlank() }
+                                    if (hint != null) {
+                                        "$hint · ${s.width}x${s.height}"
+                                    } else {
+                                        "${s.width}x${s.height} · ${s.fps} fps · ${if (s.facing == "front") "Front" else "Back"}"
+                                    }
                                 } ?: statusText
                                 Text(
                                     text = sub,
@@ -189,20 +207,51 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                 )
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x22FFFFFF))
-                                .clickable { stopAndFinish() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close",
-                                tint = Color(0xFFF1F5F9),
-                                modifier = Modifier.size(18.dp),
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val is1080 = (liveStats?.height ?: reqHeight) >= 1080
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0x1AE2E8F0))
+                                    .clickable {
+                                        if (is1080) {
+                                            reqWidth = 1280
+                                            reqHeight = 720
+                                            reqFps = 30
+                                            streamer?.setQuality(1280, 720, 30)
+                                        } else {
+                                            reqWidth = 1920
+                                            reqHeight = 1080
+                                            reqFps = 30
+                                            streamer?.setQuality(1920, 1080, 30)
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (is1080) "1080p" else "720p",
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x22FFFFFF))
+                                    .clickable { stopAndFinish() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close",
+                                    tint = Color(0xFFF1F5F9),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
 
@@ -338,6 +387,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         refreshCachedDisplayRotation()
+        previewTextureView?.post { applyPreviewTransform() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -356,11 +406,53 @@ class ContinuityWebcamActivity : ComponentActivity() {
         sessionId = src.getStringExtra(EXTRA_SESSION_ID).orEmpty()
         streamPort = src.getIntExtra(EXTRA_STREAM_PORT, 0)
         sessionToken = src.getStringExtra(EXTRA_SESSION_TOKEN).orEmpty()
-        reqWidth = src.getIntExtra(EXTRA_WIDTH, 1920).coerceIn(640, 1920)
-        reqHeight = src.getIntExtra(EXTRA_HEIGHT, 1080).coerceIn(360, 1080)
-        reqFps = src.getIntExtra(EXTRA_FPS, 60).coerceIn(15, 60)
-        reqBitrateKbps = src.getIntExtra(EXTRA_BITRATE_KBPS, 8000).coerceIn(1500, 14_000)
+        reqWidth = src.getIntExtra(EXTRA_WIDTH, 1280).coerceIn(640, 1920)
+        reqHeight = src.getIntExtra(EXTRA_HEIGHT, 720).coerceIn(360, 1080)
+        reqFps = src.getIntExtra(EXTRA_FPS, 30).coerceIn(15, 30)
+        reqBitrateKbps = src.getIntExtra(EXTRA_BITRATE_KBPS, 4000).coerceIn(1500, 14_000)
         reqFacing = src.getStringExtra(EXTRA_FACING).orEmpty().ifBlank { "back" }
+    }
+
+    private fun applyPreviewTransform() {
+        val tv = previewTextureView ?: return
+        val vw = previewViewWidth.get().takeIf { it > 0 } ?: tv.width
+        val vh = previewViewHeight.get().takeIf { it > 0 } ?: tv.height
+        if (vw <= 0 || vh <= 0) return
+
+        val stats = liveStats
+        val pw = stats?.previewWidth?.takeIf { it > 0 } ?: reqWidth.coerceAtMost(1280)
+        val ph = stats?.previewHeight?.takeIf { it > 0 } ?: reqHeight.coerceAtMost(720)
+        val facing = stats?.facing ?: reqFacing
+        val isFront = facing == "front"
+        val sensorOri = stats?.sensorOrientation ?: if (isFront) 270 else 90
+        val displayRot = cachedDisplayRotation.get()
+
+        val params = computePreviewTransformParams(
+            viewWidth = vw,
+            viewHeight = vh,
+            previewWidth = pw,
+            previewHeight = ph,
+            sensorOrientation = sensorOri,
+            displayRotation = displayRot,
+            isFront = isFront,
+        ) ?: return
+
+        val viewRect = RectF(0f, 0f, vw.toFloat(), vh.toFloat())
+        val cx = viewRect.centerX()
+        val cy = viewRect.centerY()
+        val bufferRect = RectF(0f, 0f, params.naturalWidth, params.naturalHeight)
+        bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY())
+
+        val matrix = Matrix()
+        matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
+        if (params.rotationDegrees != 0f) {
+            matrix.postRotate(params.rotationDegrees, cx, cy)
+        }
+        matrix.postScale(params.uniformScale, params.uniformScale, cx, cy)
+        if (params.mirrorHorizontal) {
+            matrix.postScale(-1f, 1f, cx, cy)
+        }
+        tv.setTransform(matrix)
     }
 
     @Suppress("DEPRECATION")
@@ -476,7 +568,18 @@ class ContinuityWebcamActivity : ComponentActivity() {
                     displayRotationProvider = { cachedDisplayRotation.get() },
                     onStats = { stats ->
                         runOnUiThread {
-                            if (!isFinishing && !isDestroyed) liveStats = stats
+                            if (!isFinishing && !isDestroyed) {
+                                val prev = liveStats
+                                liveStats = stats
+                                if (prev == null ||
+                                    prev.facing != stats.facing ||
+                                    prev.previewWidth != stats.previewWidth ||
+                                    prev.previewHeight != stats.previewHeight ||
+                                    prev.sensorOrientation != stats.sensorOrientation
+                                ) {
+                                    applyPreviewTransform()
+                                }
+                            }
                         }
                     },
                     onStopped = { err ->
@@ -570,6 +673,50 @@ class ContinuityWebcamActivity : ComponentActivity() {
 
         fun active(): ContinuityWebcamActivity? = activeInstance.get()
 
+        data class PreviewTransformParams(
+            val naturalWidth: Float,
+            val naturalHeight: Float,
+            val rotationDegrees: Float,
+            val uniformScale: Float,
+            val mirrorHorizontal: Boolean,
+        )
+
+        fun computePreviewTransformParams(
+            viewWidth: Int,
+            viewHeight: Int,
+            previewWidth: Int,
+            previewHeight: Int,
+            sensorOrientation: Int,
+            displayRotation: Int,
+            isFront: Boolean,
+        ): PreviewTransformParams? {
+            if (viewWidth <= 0 || viewHeight <= 0 || previewWidth <= 0 || previewHeight <= 0) {
+                return null
+            }
+            val sensorSwapsAxes = ((sensorOrientation % 180) + 180) % 180 == 90
+            val naturalW = if (sensorSwapsAxes) previewHeight.toFloat() else previewWidth.toFloat()
+            val naturalH = if (sensorSwapsAxes) previewWidth.toFloat() else previewHeight.toFloat()
+
+            val rotationDeg = when (displayRotation) {
+                Surface.ROTATION_90 -> -90f
+                Surface.ROTATION_180 -> 180f
+                Surface.ROTATION_270 -> 90f
+                else -> 0f
+            }
+            val isLandscape = displayRotation == Surface.ROTATION_90 || displayRotation == Surface.ROTATION_270
+            val rotatedW = if (isLandscape) naturalH else naturalW
+            val rotatedH = if (isLandscape) naturalW else naturalH
+            val uniformScale = maxOf(viewWidth.toFloat() / rotatedW, viewHeight.toFloat() / rotatedH)
+
+            return PreviewTransformParams(
+                naturalWidth = naturalW,
+                naturalHeight = naturalH,
+                rotationDegrees = rotationDeg,
+                uniformScale = uniformScale,
+                mirrorHorizontal = isFront,
+            )
+        }
+
         fun createIntent(
             context: Context,
             targetId: String,
@@ -578,10 +725,10 @@ class ContinuityWebcamActivity : ComponentActivity() {
             action: String = "start",
             streamPort: Int = 0,
             sessionToken: String = "",
-            width: Int = 1920,
-            height: Int = 1080,
-            fps: Int = 60,
-            bitrateKbps: Int = 8000,
+            width: Int = 1280,
+            height: Int = 720,
+            fps: Int = 30,
+            bitrateKbps: Int = 4000,
             facing: String = "back",
         ): Intent = Intent(context, ContinuityWebcamActivity::class.java).apply {
             val flags = if (context is android.app.Activity) {
