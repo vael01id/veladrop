@@ -61,6 +61,8 @@
 -keep class com.veladrop.app.service.VelaClipboardTileService { *; }
 -keep class com.veladrop.app.service.VelaNfcHceService { *; }
 -keep class com.veladrop.app.service.BootReceiver { *; }
+-keep class com.veladrop.app.mirror.VelaAdbAgent { *; }
+-keep class com.veladrop.app.mirror.VelaAdbAgent$** { *; }
 
 # Android Direct Share Shortcuts (ShortcutManagerCompat / Person)
 -keep class com.veladrop.app.data.DirectShareShortcutManager { *; }
