@@ -74,6 +74,7 @@ pub struct AppRuntimeState {
     pub webcam: crate::webcam::WebcamSnapshot,
     pub phone_mirror: crate::phone_mirror::PhoneMirrorSnapshot,
     pub universal_control: crate::universal_control::UniversalControlSnapshot,
+    pub remote_desktop: crate::remote_desktop::RemoteDesktopSnapshot,
 }
 
 impl AppRuntimeState {
@@ -142,6 +143,7 @@ impl AppRuntimeState {
             webcam: self.webcam.clone(),
             phone_mirror: self.phone_mirror.clone(),
             universal_control: self.universal_control.clone(),
+            remote_desktop: self.remote_desktop.clone(),
         }
     }
 
@@ -160,6 +162,7 @@ impl AppRuntimeState {
                 .unwrap_or(false)
             || self.pending_guest.is_some()
             || !self.mirrored_notifications.is_empty()
+            || self.remote_desktop.active
     }
 
     pub fn needs_interactive_hit_test(&self) -> bool {
@@ -177,6 +180,7 @@ impl AppRuntimeState {
                 .unwrap_or(false)
             || self.pending_guest.is_some()
             || !self.mirrored_notifications.is_empty()
+            || self.remote_desktop.active
     }
 
     pub fn guest_status(&self) -> (bool, u64) {

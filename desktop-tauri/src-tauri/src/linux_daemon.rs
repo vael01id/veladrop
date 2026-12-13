@@ -1399,6 +1399,17 @@ async fn dispatch_rpc(
         "vela_universal_control_release" => {
             Ok(serde_json::to_value(core.universal_control_release()).unwrap())
         }
+        "vela_remote_desktop_stop" => {
+            Ok(serde_json::to_value(core.remote_desktop_stop()).unwrap())
+        }
+        "vela_remote_desktop_set_privacy" => {
+            #[derive(Deserialize)]
+            struct A {
+                enable: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.remote_desktop_set_privacy(a.enable)).unwrap())
+        }
         "vela_set_auto_check_updates" => {
             #[derive(Deserialize)]
             struct A {

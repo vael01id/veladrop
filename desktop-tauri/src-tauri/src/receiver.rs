@@ -167,6 +167,9 @@ pub enum ReceiverEvent {
     WebcamUpdated {
         snapshot: crate::webcam::WebcamSnapshot,
     },
+    RemoteDesktopUpdated {
+        snapshot: crate::remote_desktop::RemoteDesktopSnapshot,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -207,6 +210,7 @@ pub struct ReceiverShared {
     pub web_drop: Arc<WebDropManager>,
     pub tab_handoff: Arc<crate::tab_handoff::TabHandoffManager>,
     pub webcam: Arc<crate::webcam::WebcamManager>,
+    pub remote_desktop: Arc<crate::remote_desktop::RemoteDesktopManager>,
     pub event_tx: mpsc::UnboundedSender<ReceiverEvent>,
     resolve_peer_by_id: Arc<dyn Fn(&str) -> Option<PairedDeviceRecord> + Send + Sync>,
     resolve_peer_by_token: Arc<dyn Fn(&str) -> Option<PairedDeviceRecord> + Send + Sync>,
@@ -242,6 +246,7 @@ impl ReceiverShared {
             config.tab_handoff_token.clone(),
         ));
         let webcam = Arc::new(crate::webcam::WebcamManager::new());
+        let remote_desktop = Arc::new(crate::remote_desktop::RemoteDesktopManager::new());
         let s = Arc::new(Self {
             config,
             drop_dir,
@@ -249,6 +254,7 @@ impl ReceiverShared {
             web_drop,
             tab_handoff,
             webcam,
+            remote_desktop,
             event_tx,
             resolve_peer_by_id: Arc::new(resolve_peer_by_id),
             resolve_peer_by_token: Arc::new(resolve_peer_by_token),
@@ -713,6 +719,18 @@ pub fn build_router(state: Arc<ReceiverShared>) -> Router {
         .route(
             paths::CONTINUITY_WEBCAM_CONTROL,
             post(handle_continuity_webcam_control),
+        )
+        .route(
+            paths::CONTINUITY_REMOTE_START,
+            post(handle_continuity_remote_start),
+        )
+        .route(
+            paths::CONTINUITY_REMOTE_STOP,
+            post(handle_continuity_remote_stop),
+        )
+        .route(
+            paths::CONTINUITY_REMOTE_STATUS,
+            get(handle_continuity_remote_status),
         )
         .route(
             paths::LOCAL_TAB_HANDOFF,
@@ -3242,4 +3260,165 @@ async fn handle_continuity_webcam_control(
             serde_json::json!({ "ok": false, "error": "Unsupported webcam action" }),
         ),
     }
+}
+
+async fn handle_continuity_remote_start(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    Extension(PeerAddr(addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (auth_ok, sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    if body.len() > 8 * 1024 {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "ok": false, "error": "Payload too large" }),
+        );
+    }
+    let req: crate::remote_desktop::RemoteDesktopStartRequest = if body.is_empty() {
+        Default::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(p) => p,
+            Err(_) => {
+                return json_resp(
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({ "ok": false, "error": "Invalid remote desktop start payload" }),
+                );
+            }
+        }
+    };
+
+    let from_id = if sender_id.is_empty() {
+        peer.as_ref()
+            .map(|p| p.device_id.clone())
+            .unwrap_or_else(|| "peer".to_string())
+    } else {
+        sender_id
+    };
+    let from_name = peer
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Phone".to_string());
+
+    let peer_ip = addr.ip().to_string();
+    let route = if is_tailscale_ip(&peer_ip) {
+        "tailscale".to_string()
+    } else {
+        "lan".to_string()
+    };
+
+    let tls_cfg = match build_server_tls_config(&st.tls_identity) {
+        Ok(c) => c,
+        Err(e) => {
+            return json_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "ok": false, "error": e }),
+            );
+        }
+    };
+
+    let tx = st.event_tx.clone();
+    let on_update: Arc<dyn Fn(crate::remote_desktop::RemoteDesktopSnapshot) + Send + Sync> =
+        Arc::new(move |snapshot| {
+            let _ = tx.send(ReceiverEvent::RemoteDesktopUpdated { snapshot });
+        });
+
+    match st
+        .remote_desktop
+        .start_session(tls_cfg, from_id, from_name, route, req, on_update)
+        .await
+    {
+        Ok(info) => json_resp(
+            StatusCode::OK,
+            serde_json::json!({
+                "ok": true,
+                "sessionId": info.session_id,
+                "streamPort": info.stream_port,
+                "sessionToken": info.session_token,
+                "route": info.route,
+                "quality": info.quality,
+                "monitorIndex": info.monitor_index,
+                "monitors": info.monitors,
+                "width": info.width,
+                "height": info.height,
+                "fps": info.fps,
+                "bitrateKbps": info.bitrate_kbps,
+            }),
+        ),
+        Err(err) => json_resp(
+            StatusCode::CONFLICT,
+            serde_json::json!({ "ok": false, "error": err }),
+        ),
+    }
+}
+
+async fn handle_continuity_remote_stop(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (auth_ok, _sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    let req: crate::remote_desktop::RemoteDesktopStopRequest = if body.is_empty() {
+        Default::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    let snap = st
+        .remote_desktop
+        .stop_session(req.session_id.as_deref(), None);
+    let _ = st
+        .event_tx
+        .send(ReceiverEvent::RemoteDesktopUpdated { snapshot: snap.clone() });
+    json_resp(
+        StatusCode::OK,
+        serde_json::json!({ "ok": true, "status": snap }),
+    )
+}
+
+async fn handle_continuity_remote_status(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    headers: HeaderMap,
+) -> Response {
+    let (auth_ok, _sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    let snap = st.remote_desktop.snapshot();
+    let monitors = crate::remote_desktop::list_monitors();
+    json_resp(
+        StatusCode::OK,
+        serde_json::json!({
+            "ok": true,
+            "status": snap,
+            "monitors": monitors,
+        }),
+    )
 }

@@ -458,6 +458,17 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     flashNotice('Phone mirroring stopped');
   }, [flashNotice]);
 
+  const handleRemoteDesktopTogglePrivacy = useCallback(async () => {
+    const next = !state.remoteDesktop?.privacyOn;
+    await window.vela.remoteDesktopSetPrivacy(next);
+    flashNotice(next ? 'PC monitor privacy enabled' : 'PC monitor restored');
+  }, [flashNotice, state.remoteDesktop?.privacyOn]);
+
+  const handleRemoteDesktopStop = useCallback(async () => {
+    await window.vela.remoteDesktopStop();
+    flashNotice('Remote Desktop disconnected');
+  }, [flashNotice]);
+
   const handleToggleUniversalControlQuick = useCallback(async () => {
     const uc = state.universalControl;
     if (uc?.active) {
@@ -1200,6 +1211,8 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onMirrorToggleScreenOff={() => void handleMirrorToggleScreenOff()}
           onMirrorStop={() => void handleMirrorStop()}
           onToggleUniversalControlQuick={() => void handleToggleUniversalControlQuick()}
+          onRemoteDesktopTogglePrivacy={() => void handleRemoteDesktopTogglePrivacy()}
+          onRemoteDesktopStop={() => void handleRemoteDesktopStop()}
           onOpenContextMenu={(deviceId, idx) => {
             if (idx >= 0) setSelectedIdx(idx);
             setActionTargetId(deviceId);

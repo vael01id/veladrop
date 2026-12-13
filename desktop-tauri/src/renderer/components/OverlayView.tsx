@@ -30,6 +30,7 @@ import { OutgoingIsland } from './overlay/OutgoingIsland';
 import { CelestialPerimeterPill } from './overlay/OverlayPrimitives';
 import { PairApprovalCards } from './overlay/PairApprovalCards';
 import { PortalDropZone } from './overlay/PortalDropZone';
+import { RemoteDesktopBanner } from './overlay/RemoteDesktopBanner';
 import {
   type IslandCanvasSpec,
   buildIncomingIslandCanvas,
@@ -176,6 +177,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
   const outgoingBatchRef = useRef<HTMLDivElement | null>(null);
   const pairCardRef = useRef<HTMLDivElement | null>(null);
   const notifStackRef = useRef<HTMLDivElement | null>(null);
+  const remoteBannerRef = useRef<HTMLDivElement | null>(null);
   const pairRespondedRef = useRef<string | null>(null);
   const guestRespondedRef = useRef<string | null>(null);
   const lastBtnActionRef = useRef<{ key: string; at: number } | null>(null);
@@ -365,7 +367,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
       return;
     }
 
-    for (const ref of [capsuleRef, batchDeckRef, outgoingRef, outgoingBatchRef, pairCardRef, notifStackRef]) {
+    for (const ref of [capsuleRef, batchDeckRef, outgoingRef, outgoingBatchRef, pairCardRef, notifStackRef, remoteBannerRef]) {
       const el = ref.current;
       if (!el) continue;
       if (
@@ -408,6 +410,7 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
     if (outgoingBatchRef.current) ro.observe(outgoingBatchRef.current);
     if (pairCardRef.current) ro.observe(pairCardRef.current);
     if (notifStackRef.current) ro.observe(notifStackRef.current);
+    if (remoteBannerRef.current) ro.observe(remoteBannerRef.current);
     if (perimeterPillRef.current) ro.observe(perimeterPillRef.current);
 
     return () => {
@@ -2080,6 +2083,12 @@ export function OverlayView({ state }: { state: DesktopStateSnapshot }) {
           onReportInteractiveRects={reportInteractiveRects}
         />
       )}
+
+      <RemoteDesktopBanner
+        remoteDesktop={state.remoteDesktop}
+        bannerRef={remoteBannerRef}
+        onReportInteractiveRects={reportInteractiveRects}
+      />
 
       {/* v12 CELESTIAL PERIMETER PILL (LEFT-OF-CENTER 26px MINIMIZED RECEIVING PILL, PORTAL CLOSED) */}
       {isMinimized &&

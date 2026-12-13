@@ -294,6 +294,28 @@ export interface UniversalControlSnapshot {
   lastError?: string;
 }
 
+export interface RemoteDesktopSnapshot {
+  active: boolean;
+  status: 'idle' | 'starting' | 'streaming' | 'error' | string;
+  backend: string;
+  supported: boolean;
+  peerId?: string;
+  peerName?: string;
+  sessionId?: string;
+  route: 'lan' | 'tailscale' | string;
+  quality: 'auto' | 'high' | 'saver' | string;
+  monitorIndex: number;
+  monitorCount: number;
+  width: number;
+  height: number;
+  fps: number;
+  encodedFps: number;
+  bitrateKbps: number;
+  hwEncode: boolean;
+  privacyOn: boolean;
+  error?: string;
+}
+
 export interface PassiveNotice {
   id: string;
   text: string;
@@ -421,6 +443,7 @@ export interface DesktopStateSnapshot {
   webcam?: WebcamSnapshot;
   phoneMirror?: PhoneMirrorSnapshot;
   universalControl?: UniversalControlSnapshot;
+  remoteDesktop?: RemoteDesktopSnapshot;
 }
 
 export interface VelaApi {
@@ -546,6 +569,8 @@ export interface VelaApi {
   setUniversalControlSensitivity: (sensitivity: number) => Promise<UniversalControlSnapshot>;
   universalControlEngage: () => Promise<UniversalControlSnapshot>;
   universalControlRelease: () => Promise<UniversalControlSnapshot>;
+  remoteDesktopStop: () => Promise<RemoteDesktopSnapshot>;
+  remoteDesktopSetPrivacy: (enable: boolean) => Promise<RemoteDesktopSnapshot>;
 }
 
 export type { PairedDeviceRecord, PendingPairRequest };

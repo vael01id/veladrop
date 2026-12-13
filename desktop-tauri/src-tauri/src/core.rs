@@ -216,6 +216,7 @@ pub struct VelaCore {
     pub webcam: Arc<crate::webcam::WebcamManager>,
     pub phone_mirror: Arc<crate::phone_mirror::PhoneMirrorManager>,
     pub universal_control: Arc<crate::universal_control::UniversalControlManager>,
+    pub remote_desktop: Arc<crate::remote_desktop::RemoteDesktopManager>,
     discovery: RwLock<Option<LanDiscoveryHandle>>,
     ble_service: RwLock<Option<BleService>>,
     drag_watcher: RwLock<Option<DragWatcherHandle>>,
@@ -363,6 +364,7 @@ impl VelaCore {
                 &config.universal_control_edge,
                 config.universal_control_sensitivity,
             ),
+            remote_desktop: crate::remote_desktop::RemoteDesktopSnapshot::default(),
         }));
 
         #[cfg(feature = "tauri-ui")]
@@ -578,6 +580,7 @@ impl VelaCore {
         );
 
         let webcam = receiver.webcam.clone();
+        let remote_desktop = receiver.remote_desktop.clone();
         let core = Arc::new(Self {
             config,
             drop_dir,
@@ -591,6 +594,7 @@ impl VelaCore {
             webcam,
             phone_mirror,
             universal_control,
+            remote_desktop,
             discovery: RwLock::new(None),
             ble_service: RwLock::new(None),
             drag_watcher: RwLock::new(None),
@@ -1119,6 +1123,7 @@ impl VelaCore {
         }
         let _ = self.phone_mirror.stop_session();
         self.universal_control.teardown_runtime();
+        let _ = self.remote_desktop.stop_session(None, None);
         #[cfg(feature = "tauri-ui")]
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             if let Some(ov) = app.get_webview_window("overlay") {
@@ -5106,6 +5111,12 @@ impl VelaCore {
                 self.state.write().unwrap().webcam = snapshot;
                 self.broadcast_state();
             }
+            ReceiverEvent::RemoteDesktopUpdated { snapshot } => {
+                self.state.write().unwrap().remote_desktop = snapshot;
+                self.broadcast_state();
+                self.overlay_sync_wake.notify_one();
+                self.hit_test_wake.notify_one();
+            }
         }
     }
 
@@ -6021,6 +6032,27 @@ impl VelaCore {
 
     pub fn mirror_input(&self, event: crate::phone_mirror::MirrorInputEvent) -> bool {
         self.phone_mirror.handle_input(event)
+    }
+
+    // ==================== 11. PC -> HP REMOTE DESKTOP ====================
+
+    pub fn remote_desktop_stop(&self) -> crate::remote_desktop::RemoteDesktopSnapshot {
+        let snap = self.remote_desktop.stop_session(None, None);
+        self.state.write().unwrap().remote_desktop = snap.clone();
+        self.broadcast_state();
+        self.overlay_sync_wake.notify_one();
+        self.hit_test_wake.notify_one();
+        snap
+    }
+
+    pub fn remote_desktop_set_privacy(
+        &self,
+        enable: bool,
+    ) -> crate::remote_desktop::RemoteDesktopSnapshot {
+        let snap = self.remote_desktop.set_privacy(enable, None);
+        self.state.write().unwrap().remote_desktop = snap.clone();
+        self.broadcast_state();
+        snap
     }
 
     // ==================== 10.6a PC -> HP UNIVERSAL CONTROL ====================

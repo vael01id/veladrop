@@ -8,6 +8,7 @@ import {
   Folder,
   Globe,
   Laptop,
+  Monitor,
   MonitorSmartphone,
   Moon,
   MousePointer2,
@@ -77,6 +78,8 @@ export interface TrayMainViewProps {
   onMirrorToggleScreenOff: () => void;
   onMirrorStop: () => void;
   onToggleUniversalControlQuick: () => void;
+  onRemoteDesktopTogglePrivacy: () => void;
+  onRemoteDesktopStop: () => void;
   onOpenContextMenu: (deviceId: string, navIdx: number) => void;
   notice: string | null;
   actionsOpen: boolean;
@@ -132,6 +135,8 @@ export function TrayMainView({
   onMirrorToggleScreenOff,
   onMirrorStop,
   onToggleUniversalControlQuick,
+  onRemoteDesktopTogglePrivacy,
+  onRemoteDesktopStop,
   onOpenContextMenu,
   notice,
   actionsOpen,
@@ -722,6 +727,44 @@ export function TrayMainView({
                       className="tray-icon-btn tray-webcam-stop"
                       title="Stop Virtual Webcam"
                       onClick={onWebcamStop}
+                    >
+                      <Square size={12} />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {state.remoteDesktop?.active && (
+                <div className="tray-webcam-live-bar">
+                  <div className="tray-webcam-live-meta">
+                    <span className="tray-webcam-dot" />
+                    <div className="tray-webcam-live-text">
+                      <div className="tray-webcam-live-title">
+                        Remote Desktop · {state.remoteDesktop.peerName || 'Phone'}
+                      </div>
+                      <div className="tray-webcam-live-sub">
+                        {state.remoteDesktop.width > 0
+                          ? `${state.remoteDesktop.width}x${state.remoteDesktop.height} · ${state.remoteDesktop.encodedFps || state.remoteDesktop.fps}fps`
+                          : 'Connecting'}
+                        {' · '}
+                        {state.remoteDesktop.route === 'tailscale' ? 'Tailscale' : 'LAN'}
+                        {state.remoteDesktop.hwEncode ? ' · GPU' : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="tray-webcam-actions">
+                    <button
+                      type="button"
+                      className={`tray-icon-btn ${state.remoteDesktop.privacyOn ? 'is-active' : ''}`}
+                      title={state.remoteDesktop.privacyOn ? 'Wake PC Display' : 'Screen Privacy (Monitor Off)'}
+                      onClick={onRemoteDesktopTogglePrivacy}
+                    >
+                      <Monitor size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-webcam-stop"
+                      title="Disconnect Remote Desktop"
+                      onClick={onRemoteDesktopStop}
                     >
                       <Square size={12} />
                     </button>

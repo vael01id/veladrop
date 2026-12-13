@@ -8,6 +8,7 @@ import type {
   NativeDragPreview,
   PhoneMirrorSnapshot,
   PhoneMirrorStartOptions,
+  RemoteDesktopSnapshot,
   UniversalControlSnapshot,
   UpdateStateSnapshot,
   VelaApi,
@@ -767,6 +768,14 @@ const api: VelaApi = {
 
   universalControlRelease: async () => {
     return invoke<UniversalControlSnapshot>('vela_universal_control_release');
+  },
+
+  remoteDesktopStop: async () => {
+    return invoke<RemoteDesktopSnapshot>('vela_remote_desktop_stop');
+  },
+
+  remoteDesktopSetPrivacy: async (enable: boolean) => {
+    return invoke<RemoteDesktopSnapshot>('vela_remote_desktop_set_privacy', { enable });
   },
 
   onNativeDragPreview: (cb: (preview: NativeDragPreview) => void) => {

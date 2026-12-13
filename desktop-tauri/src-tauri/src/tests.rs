@@ -2927,3 +2927,148 @@ async fn universal_control_engine_edge_dwell_hysteresis_and_zero_idle() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn remote_desktop_vlr1_framing_profile_and_h264_cache() {
+    use crate::remote_desktop::*;
+
+    // 1. Video packet header round-trip & bounds validation
+    let hdr = VideoPacketHeader {
+        kind: PKT_H264,
+        flags: FLAG_KEYFRAME,
+        monitor_idx: 1,
+        payload_len: 12_345,
+        pts_us: 987_654_321,
+    };
+    let encoded = hdr.encode();
+    let decoded = VideoPacketHeader::decode(&encoded).expect("valid video header");
+    assert_eq!(decoded, hdr);
+
+    let mut bad_kind = encoded;
+    bad_kind[0] = 99;
+    assert!(VideoPacketHeader::decode(&bad_kind).is_err());
+
+    let mut oversized = encoded;
+    oversized[4..8].copy_from_slice(&((MAX_VIDEO_PACKET_BYTES as u32) + 1).to_be_bytes());
+    assert!(VideoPacketHeader::decode(&oversized).is_err());
+
+    // 2. MetaPayload round-trip
+    let meta = MetaPayload {
+        width: 1920,
+        height: 1080,
+        monitor_idx: 0,
+        monitor_count: 2,
+        fps: 60,
+        flags: META_FLAG_HW_ENCODE | META_FLAG_PRIVACY_ON,
+        bitrate_kbps: 7000,
+    };
+    assert_eq!(MetaPayload::decode(&meta.encode()), meta);
+
+    // 3. Adaptive LAN vs Tailscale profiles preserve aspect ratio & even dims
+    let lan_auto = resolve_stream_profile("lan", "auto", 2560, 1440, None, None, None);
+    assert_eq!((lan_auto.width, lan_auto.height, lan_auto.fps), (1920, 1080, 60));
+    assert!(lan_auto.bitrate_kbps >= 6000 && lan_auto.bitrate_kbps <= 8000);
+
+    let ts_auto = resolve_stream_profile("tailscale", "auto", 1920, 1080, None, None, None);
+    assert_eq!((ts_auto.width, ts_auto.height, ts_auto.fps), (1280, 720, 30));
+    assert!(ts_auto.bitrate_kbps >= 2000 && ts_auto.bitrate_kbps <= 3500);
+
+    let ts_saver = resolve_stream_profile("tailscale", "saver", 1920, 1080, None, None, None);
+    assert_eq!(ts_saver.width % 2, 0);
+    assert_eq!(ts_saver.height % 2, 0);
+    assert!(ts_saver.bitrate_kbps <= 2000);
+
+    // 4. H264ParameterCache prepends cached SPS+PPS onto bare IDR keyframes
+    let mut cache = H264ParameterCache::new();
+    let cfg_sample = [
+        0u8, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, // SPS (type 7)
+        0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80, // PPS (type 8)
+    ];
+    let (_out_cfg, is_idr_cfg, is_cfg_only) = cache.process_annexb(&cfg_sample);
+    assert!(!is_idr_cfg);
+    assert!(is_cfg_only);
+    assert!(cache.sps.is_some());
+    assert!(cache.pps.is_some());
+
+    let bare_idr = [0u8, 0, 0, 1, 0x65, 0x88, 0x84, 0x21]; // IDR (type 5)
+    let (out_idr, is_idr, is_cfg) = cache.process_annexb(&bare_idr);
+    assert!(is_idr);
+    assert!(!is_cfg);
+    let nals = split_annexb_nals(&out_idr);
+    assert_eq!(nals.len(), 3);
+    assert_eq!(nals[0][0] & 0x1F, 7);
+    assert_eq!(nals[1][0] & 0x1F, 8);
+    assert_eq!(nals[2][0] & 0x1F, 5);
+}
+
+#[tokio::test]
+async fn remote_desktop_input_sanitizer_and_session_lifecycle() {
+    use crate::remote_desktop::*;
+
+    // 1. Input packet encode/decode + clamping + key sanitization
+    let rel_bytes = encode_input_packet(&RemoteInputCommand::MoveRel {
+        dx: 9999,
+        dy: -9999,
+    });
+    let rel_hdr = InputPacketHeader::decode(&rel_bytes[..4].try_into().unwrap()).unwrap();
+    let rel_cmd = parse_input_packet(rel_hdr.kind, &rel_bytes[4..]).unwrap();
+    assert_eq!(
+        rel_cmd,
+        RemoteInputCommand::MoveRel {
+            dx: MAX_INPUT_DELTA,
+            dy: -MAX_INPUT_DELTA,
+        }
+    );
+
+    let key_bytes = encode_input_packet(&RemoteInputCommand::Key {
+        action: KEY_ACT_TAP,
+        mods: MOD_ALT,
+        key: "tab".to_string(),
+    });
+    let key_hdr = InputPacketHeader::decode(&key_bytes[..4].try_into().unwrap()).unwrap();
+    assert_eq!(
+        parse_input_packet(key_hdr.kind, &key_bytes[4..]).unwrap(),
+        RemoteInputCommand::Key {
+            action: KEY_ACT_TAP,
+            mods: MOD_ALT,
+            key: "tab".to_string(),
+        }
+    );
+
+    // Unsupported key rejected
+    assert!(parse_input_packet(INP_KEY, &[KEY_ACT_TAP, 0, b'!', b'?']).is_err());
+
+    // Control characters stripped from INP_TEXT while preserving newline/tab
+    let txt_cmd = parse_input_packet(INP_TEXT, b"hello\x00\x07\nworld\t!").unwrap();
+    assert_eq!(
+        txt_cmd,
+        RemoteInputCommand::Text {
+            text: "hello\nworld\t!".to_string()
+        }
+    );
+
+    // Control packets round-trip
+    let kf_bytes = encode_input_packet(&RemoteInputCommand::CtrlKeyframe);
+    let kf_hdr = InputPacketHeader::decode(&kf_bytes[..4].try_into().unwrap()).unwrap();
+    assert_eq!(
+        parse_input_packet(kf_hdr.kind, &kf_bytes[4..]).unwrap(),
+        RemoteInputCommand::CtrlKeyframe
+    );
+
+    // 2. VelaCore starts Remote Desktop completely idle (0 MB idle, no overlay)
+    let dir = temp_test_dir("rd-core");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = crate::core::VelaCore::initialize_from_config(cfg);
+    let snap = core.get_snapshot();
+    assert!(!snap.remote_desktop.active);
+    assert_eq!(snap.remote_desktop.status, "idle");
+    assert!(!snap.remote_desktop.privacy_on);
+    assert!(!core.state.read().unwrap().has_visible_overlay_content());
+
+    // Stopping while idle is safe and idempotent
+    let stopped = core.remote_desktop_stop();
+    assert!(!stopped.active);
+    assert_eq!(stopped.status, "idle");
+
+    let _ = fs::remove_dir_all(&dir);
+}

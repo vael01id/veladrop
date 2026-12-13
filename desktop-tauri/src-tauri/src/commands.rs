@@ -896,3 +896,18 @@ pub fn vela_universal_control_release(
 ) -> crate::universal_control::UniversalControlSnapshot {
     core.universal_control_release()
 }
+
+#[tauri::command]
+pub fn vela_remote_desktop_stop(
+    core: State<'_, Arc<VelaCore>>,
+) -> crate::remote_desktop::RemoteDesktopSnapshot {
+    core.remote_desktop_stop()
+}
+
+#[tauri::command]
+pub fn vela_remote_desktop_set_privacy(
+    core: State<'_, Arc<VelaCore>>,
+    enable: bool,
+) -> crate::remote_desktop::RemoteDesktopSnapshot {
+    core.remote_desktop_set_privacy(enable)
+}

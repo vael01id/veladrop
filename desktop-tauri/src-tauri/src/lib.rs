@@ -16,6 +16,11 @@ pub mod phone_mirror;
 pub mod prober;
 pub mod protocol;
 pub mod receiver;
+pub mod remote_desktop;
+#[cfg(target_os = "linux")]
+pub mod remote_desktop_linux;
+#[cfg(target_os = "windows")]
+pub mod remote_desktop_win;
 pub mod sender;
 pub mod state;
 pub mod tab_handoff;
@@ -178,6 +183,8 @@ pub fn run() {
             vela_set_universal_control_sensitivity,
             vela_universal_control_engage,
             vela_universal_control_release,
+            vela_remote_desktop_stop,
+            vela_remote_desktop_set_privacy,
         ])
         .setup(move |app| {
             let core_state = app.state::<Arc<VelaCore>>();

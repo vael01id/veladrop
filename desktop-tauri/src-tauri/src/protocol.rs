@@ -56,6 +56,9 @@ pub mod paths {
     pub const CONTINUITY_ADB_HINT: &str = "/continuity/adb-hint";
     pub const CONTINUITY_WEBCAM_REQUEST: &str = "/continuity/webcam/request";
     pub const CONTINUITY_WEBCAM_CONTROL: &str = "/continuity/webcam/control";
+    pub const CONTINUITY_REMOTE_START: &str = "/continuity/remote/start";
+    pub const CONTINUITY_REMOTE_STOP: &str = "/continuity/remote/stop";
+    pub const CONTINUITY_REMOTE_STATUS: &str = "/continuity/remote/status";
     pub const LOCAL_TAB_HANDOFF: &str = "/local/tab-handoff";
 }
 
@@ -862,6 +865,8 @@ pub struct DesktopStateSnapshot {
     pub phone_mirror: crate::phone_mirror::PhoneMirrorSnapshot,
     #[serde(default)]
     pub universal_control: crate::universal_control::UniversalControlSnapshot,
+    #[serde(default)]
+    pub remote_desktop: crate::remote_desktop::RemoteDesktopSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
