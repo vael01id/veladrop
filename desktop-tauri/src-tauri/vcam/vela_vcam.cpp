@@ -657,15 +657,24 @@ public:
         DllRelease();
     }
 
-    HRESULT Initialize() {
+    HRESULT Initialize(IMFAttributes* activateAttrs = nullptr) {
         HRESULT hr = MFCreateEventQueue(&m_eventQueue);
         if (FAILED(hr)) return hr;
 
-        hr = MFCreateAttributes(&m_sourceAttributes, 4);
+        hr = MFCreateAttributes(&m_sourceAttributes, 8);
         if (FAILED(hr)) return hr;
+        if (activateAttrs) {
+            activateAttrs->CopyAllItems(m_sourceAttributes);
+        }
         m_sourceAttributes->SetGUID(
             MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
             MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
+        m_sourceAttributes->SetGUID(
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_CATEGORY,
+            KSCATEGORY_VIDEO_CAMERA);
+        m_sourceAttributes->SetString(
+            MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+            kCameraFriendlyName);
 
         IMFMediaType* types[kVideoModeCount] = {};
         for (uint32_t i = 0; i < kVideoModeCount; ++i) {
@@ -942,6 +951,142 @@ STDMETHODIMP VelaMediaStream::GetMediaSource(IMFMediaSource** ppMediaSource) {
     LeaveCriticalSection(&m_cs);
     return S_OK;
 }
+
+class VelaVirtualCameraActivate final : public IMFActivate {
+public:
+    VelaVirtualCameraActivate() {
+        DllAddRef();
+        InitializeCriticalSection(&m_cs);
+    }
+
+    ~VelaVirtualCameraActivate() {
+        if (m_source) m_source->Release();
+        if (m_attrs) m_attrs->Release();
+        DeleteCriticalSection(&m_cs);
+        DllRelease();
+    }
+
+    HRESULT Initialize() {
+        HRESULT hr = MFCreateAttributes(&m_attrs, 8);
+        if (FAILED(hr)) return hr;
+        m_attrs->SetGUID(
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
+        m_attrs->SetGUID(
+            MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_CATEGORY,
+            KSCATEGORY_VIDEO_CAMERA);
+        m_attrs->SetString(
+            MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+            kCameraFriendlyName);
+        return S_OK;
+    }
+
+    // IUnknown
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == IID_IMFAttributes || riid == IID_IMFActivate) {
+            *ppv = static_cast<IMFActivate*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() override {
+        return static_cast<ULONG>(m_ref.fetch_add(1, std::memory_order_relaxed) + 1);
+    }
+
+    STDMETHODIMP_(ULONG) Release() override {
+        long r = m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (r == 0) delete this;
+        return static_cast<ULONG>(r);
+    }
+
+    // IMFActivate
+    STDMETHODIMP ActivateObject(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+
+        EnterCriticalSection(&m_cs);
+        if (!m_source) {
+            auto* src = new VelaMediaSource();
+            HRESULT hr = src->Initialize(m_attrs);
+            if (FAILED(hr)) {
+                src->Release();
+                LeaveCriticalSection(&m_cs);
+                return hr;
+            }
+            m_source = src;
+        }
+        VelaMediaSource* src = m_source;
+        src->AddRef();
+        LeaveCriticalSection(&m_cs);
+
+        HRESULT hr = src->QueryInterface(riid, ppv);
+        src->Release();
+        return hr;
+    }
+
+    STDMETHODIMP ShutdownObject() override {
+        EnterCriticalSection(&m_cs);
+        VelaMediaSource* src = m_source;
+        m_source = nullptr;
+        LeaveCriticalSection(&m_cs);
+        if (src) {
+            src->Shutdown();
+            src->Release();
+        }
+        return S_OK;
+    }
+
+    STDMETHODIMP DetachObject() override {
+        EnterCriticalSection(&m_cs);
+        VelaMediaSource* src = m_source;
+        m_source = nullptr;
+        LeaveCriticalSection(&m_cs);
+        if (src) src->Release();
+        return S_OK;
+    }
+
+    // IMFAttributes delegation
+    STDMETHODIMP GetItem(REFGUID k, PROPVARIANT* v) override { return m_attrs ? m_attrs->GetItem(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP GetItemType(REFGUID k, MF_ATTRIBUTE_TYPE* t) override { return m_attrs ? m_attrs->GetItemType(k, t) : E_UNEXPECTED; }
+    STDMETHODIMP CompareItem(REFGUID k, REFPROPVARIANT v, BOOL* r) override { return m_attrs ? m_attrs->CompareItem(k, v, r) : E_UNEXPECTED; }
+    STDMETHODIMP Compare(IMFAttributes* o, MF_ATTRIBUTES_MATCH_TYPE t, BOOL* r) override { return m_attrs ? m_attrs->Compare(o, t, r) : E_UNEXPECTED; }
+    STDMETHODIMP GetUINT32(REFGUID k, UINT32* v) override { return m_attrs ? m_attrs->GetUINT32(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP GetUINT64(REFGUID k, UINT64* v) override { return m_attrs ? m_attrs->GetUINT64(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP GetDouble(REFGUID k, double* v) override { return m_attrs ? m_attrs->GetDouble(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP GetGUID(REFGUID k, GUID* v) override { return m_attrs ? m_attrs->GetGUID(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP GetStringLength(REFGUID k, UINT32* l) override { return m_attrs ? m_attrs->GetStringLength(k, l) : E_UNEXPECTED; }
+    STDMETHODIMP GetString(REFGUID k, LPWSTR s, UINT32 c, UINT32* l) override { return m_attrs ? m_attrs->GetString(k, s, c, l) : E_UNEXPECTED; }
+    STDMETHODIMP GetAllocatedString(REFGUID k, LPWSTR* s, UINT32* l) override { return m_attrs ? m_attrs->GetAllocatedString(k, s, l) : E_UNEXPECTED; }
+    STDMETHODIMP GetBlobSize(REFGUID k, UINT32* s) override { return m_attrs ? m_attrs->GetBlobSize(k, s) : E_UNEXPECTED; }
+    STDMETHODIMP GetBlob(REFGUID k, UINT8* b, UINT32 s, UINT32* r) override { return m_attrs ? m_attrs->GetBlob(k, b, s, r) : E_UNEXPECTED; }
+    STDMETHODIMP GetAllocatedBlob(REFGUID k, UINT8** b, UINT32* s) override { return m_attrs ? m_attrs->GetAllocatedBlob(k, b, s) : E_UNEXPECTED; }
+    STDMETHODIMP GetUnknown(REFGUID k, REFIID r, LPVOID* p) override { return m_attrs ? m_attrs->GetUnknown(k, r, p) : E_UNEXPECTED; }
+    STDMETHODIMP SetItem(REFGUID k, REFPROPVARIANT v) override { return m_attrs ? m_attrs->SetItem(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP DeleteItem(REFGUID k) override { return m_attrs ? m_attrs->DeleteItem(k) : E_UNEXPECTED; }
+    STDMETHODIMP DeleteAllItems() override { return m_attrs ? m_attrs->DeleteAllItems() : E_UNEXPECTED; }
+    STDMETHODIMP SetUINT32(REFGUID k, UINT32 v) override { return m_attrs ? m_attrs->SetUINT32(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP SetUINT64(REFGUID k, UINT64 v) override { return m_attrs ? m_attrs->SetUINT64(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP SetDouble(REFGUID k, double v) override { return m_attrs ? m_attrs->SetDouble(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP SetGUID(REFGUID k, REFGUID v) override { return m_attrs ? m_attrs->SetGUID(k, v) : E_UNEXPECTED; }
+    STDMETHODIMP SetString(REFGUID k, LPCWSTR s) override { return m_attrs ? m_attrs->SetString(k, s) : E_UNEXPECTED; }
+    STDMETHODIMP SetBlob(REFGUID k, const UINT8* b, UINT32 s) override { return m_attrs ? m_attrs->SetBlob(k, b, s) : E_UNEXPECTED; }
+    STDMETHODIMP SetUnknown(REFGUID k, IUnknown* u) override { return m_attrs ? m_attrs->SetUnknown(k, u) : E_UNEXPECTED; }
+    STDMETHODIMP LockStore() override { return m_attrs ? m_attrs->LockStore() : E_UNEXPECTED; }
+    STDMETHODIMP UnlockStore() override { return m_attrs ? m_attrs->UnlockStore() : E_UNEXPECTED; }
+    STDMETHODIMP GetCount(UINT32* c) override { return m_attrs ? m_attrs->GetCount(c) : E_UNEXPECTED; }
+    STDMETHODIMP GetItemByIndex(UINT32 i, GUID* k, PROPVARIANT* v) override { return m_attrs ? m_attrs->GetItemByIndex(i, k, v) : E_UNEXPECTED; }
+    STDMETHODIMP CopyAllItems(IMFAttributes* d) override { return m_attrs ? m_attrs->CopyAllItems(d) : E_UNEXPECTED; }
+
+private:
+    std::atomic<long> m_ref{1};
+    CRITICAL_SECTION m_cs{};
+    IMFAttributes* m_attrs = nullptr;
+    VelaMediaSource* m_source = nullptr;
+};
 
 // ============================================================================
 // PART 2: Windows 10 DirectShow User-Mode Virtual Camera Source Filter
@@ -1747,12 +1892,21 @@ public:
             filter->Release();
             return hr;
         }
-        auto* source = new VelaMediaSource();
-        HRESULT hr = source->Initialize();
-        if (SUCCEEDED(hr)) {
-            hr = source->QueryInterface(riid, ppv);
+        if (riid == IID_IMFMediaSource || riid == IID_IMFMediaSourceEx) {
+            auto* source = new VelaMediaSource();
+            HRESULT hr = source->Initialize();
+            if (SUCCEEDED(hr)) {
+                hr = source->QueryInterface(riid, ppv);
+            }
+            source->Release();
+            return hr;
         }
-        source->Release();
+        auto* activate = new VelaVirtualCameraActivate();
+        HRESULT hr = activate->Initialize();
+        if (SUCCEEDED(hr)) {
+            hr = activate->QueryInterface(riid, ppv);
+        }
+        activate->Release();
         return hr;
     }
 
