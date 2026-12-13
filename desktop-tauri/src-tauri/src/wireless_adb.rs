@@ -105,6 +105,10 @@ pub struct WirelessAdbHintPayload {
     pub port: u16,
     #[serde(default)]
     pub from_id: String,
+    #[serde(default)]
+    pub service_kind: String,
+    #[serde(default)]
+    pub instance_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -827,22 +831,28 @@ impl WirelessAdbManager {
         }
         if let Ok(ip) = hint.ip.trim().parse::<Ipv4Addr>() {
             if !ip.is_unspecified() && !ip.is_multicast() && hint.port > 0 {
-                let ep = WirelessAdbEndpoint {
-                    instance_name: if hint.from_id.trim().is_empty() {
-                        format!("vela-{}", ip)
-                    } else {
-                        hint.from_id.trim().to_string()
-                    },
-                    service_kind: "connect".to_string(),
-                    ip: ip.to_string(),
-                    port: hint.port,
-                    last_seen: now_ms(),
+                let kind: &'static str = if hint.service_kind.eq_ignore_ascii_case("pairing") {
+                    "pairing"
+                } else {
+                    "connect"
                 };
-                {
-                    let mut g = self.inner.write().unwrap();
-                    g.discovered_connect.insert(ep.address(), ep);
-                }
-                self.emit_change();
+                let inst = if !hint.instance_name.trim().is_empty() {
+                    hint.instance_name.trim().to_string()
+                } else if !hint.from_id.trim().is_empty() {
+                    hint.from_id.trim().to_string()
+                } else {
+                    format!("vela-{ip}")
+                };
+                let mgr = self.clone();
+                crate::core::spawn_bg(async move {
+                    mgr.handle_discovered_services(vec![ParsedAdbService {
+                        instance_name: inst,
+                        service_kind: kind,
+                        ip,
+                        port: hint.port,
+                    }])
+                    .await;
+                });
             }
         }
         self.wake_notify.notify_one();

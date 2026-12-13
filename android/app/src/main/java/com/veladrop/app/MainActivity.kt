@@ -467,16 +467,40 @@ class MainActivity : ComponentActivity() {
                         if (targetPc == null) {
                             app.showToast("No paired PC online")
                         } else {
-                            app.appScope.launch {
-                                val lanIp = com.veladrop.app.net.NetworkUtils.detectLanIp()
-                                app.continuityClient.sendWirelessAdbHint(
-                                    target = targetPc,
-                                    ip = lanIp,
-                                    fromId = app.config.deviceId,
-                                ).onSuccess {
-                                    app.showToast("Notified ${targetPc.name} to scan Wireless ADB")
-                                }.onFailure { err ->
-                                    app.showToast(err.message ?: "Could not reach ${targetPc.name}")
+                            app.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val services = com.veladrop.app.net.WirelessAdbHelper
+                                    .discoverLocalAdbEndpoints(this@MainActivity)
+                                if (services.isNotEmpty()) {
+                                    var sent = 0
+                                    for (svc in services) {
+                                        if (app.continuityClient.sendWirelessAdbHint(
+                                                target = targetPc,
+                                                ip = svc.ip,
+                                                port = svc.port,
+                                                fromId = app.config.deviceId,
+                                                serviceKind = svc.serviceKind,
+                                                instanceName = svc.instanceName,
+                                            ).isSuccess
+                                        ) {
+                                            sent++
+                                        }
+                                    }
+                                    if (sent > 0) {
+                                        app.showToast("Sent Wireless ADB port to ${targetPc.name}")
+                                    } else {
+                                        app.showToast("Could not reach ${targetPc.name}")
+                                    }
+                                } else {
+                                    val lanIp = com.veladrop.app.net.NetworkUtils.detectLanIp()
+                                    app.continuityClient.sendWirelessAdbHint(
+                                        target = targetPc,
+                                        ip = lanIp,
+                                        fromId = app.config.deviceId,
+                                    ).onSuccess {
+                                        app.showToast("Notified ${targetPc.name} (turn on Wireless debugging first)")
+                                    }.onFailure { err ->
+                                        app.showToast(err.message ?: "Could not reach ${targetPc.name}")
+                                    }
                                 }
                             }
                         }

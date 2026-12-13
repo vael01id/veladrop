@@ -2568,6 +2568,8 @@ async fn wireless_adb_is_hidden_disabled_by_default_and_accepts_tls_hint() {
             ip: "192.168.1.88".to_string(),
             port: 43210,
             from_id: "phone-1".to_string(),
+            service_kind: "connect".to_string(),
+            instance_name: "adb-test".to_string(),
         },
     })
     .await;

@@ -200,6 +200,9 @@ export function WirelessAdbSettingsSection({ wirelessAdb }: WirelessAdbSettingsS
                     <div className="tray-group-sub">
                       Android Developer Options -&gt; Wireless debugging -&gt; Pair with QR code
                     </div>
+                    <div className="tray-group-sub">
+                      If QR keeps spinning on Public Wi-Fi, set Windows Wi-Fi to Private or use 6-Digit Code.
+                    </div>
                     <div className="tray-adb-qr-meta tray-mono">
                       <span>{qrSession.serviceName}</span>
                       <span>PIN {qrSession.password}</span>

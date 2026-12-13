@@ -3105,6 +3105,8 @@ async fn handle_continuity_adb_hint(
             ip: String::new(),
             port: 0,
             from_id: String::new(),
+            service_kind: String::new(),
+            instance_name: String::new(),
         });
     if payload.ip.trim().is_empty() {
         payload.ip = clean_remote_ip(addr);

@@ -103,9 +103,17 @@ class ContinuityClient(
         ip: String = "",
         port: Int = 0,
         fromId: String = "",
+        serviceKind: String = "connect",
+        instanceName: String = "",
     ): Result<Unit> {
         val body = json.encodeToString(
-            WirelessAdbHintPayload(ip = ip, port = port, fromId = fromId),
+            WirelessAdbHintPayload(
+                ip = ip,
+                port = port,
+                fromId = fromId,
+                serviceKind = serviceKind,
+                instanceName = instanceName,
+            ),
         )
         return transferEngine.postAuthenticatedJson(
             target,
