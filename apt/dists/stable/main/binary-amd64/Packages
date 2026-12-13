@@ -2,13 +2,13 @@ Package: veladrop
 Version: 3.0.0
 Architecture: amd64
 Maintainer: Vela Contributors <vael01id@users.noreply.github.com>
-Installed-Size: 11308
+Installed-Size: 11316
 Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libgtk-layer-shell0, libc6
 Filename: pool/main/v/veladrop/veladrop_3.0.0_amd64.deb
-Size: 3963370
-MD5sum: bb0a3144e8e8ae8534a71f3020d688b4
-SHA1: 287ff10fe88affc9a858ad01d649d7c752842ad4
-SHA256: 0c66a49dc36e2f835ed3d37ad607941352d24030965726cfad5f4d730d732302
+Size: 3964958
+MD5sum: 8c1a14b793297a7c1f796dde22a575c4
+SHA1: bbdcca17dbb2b6b88916449a9382db0ea8d61081
+SHA256: 2f098bb5b76fc94109a33c10542073b0fafdc263c97ce1eb4adc0fc56c05af50
 Section: net
 Priority: optional
 Homepage: https://github.com/vael01id/veladrop
