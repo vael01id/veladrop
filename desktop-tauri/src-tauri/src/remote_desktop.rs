@@ -22,6 +22,7 @@ pub const PKT_H264: u8 = 1;
 pub const PKT_META: u8 = 2;
 pub const PKT_PING: u8 = 3;
 pub const PKT_EOS: u8 = 4;
+pub const PKT_CURSOR: u8 = 5;
 
 pub const FLAG_KEYFRAME: u8 = 0x01;
 pub const FLAG_CONFIG: u8 = 0x02;
@@ -288,7 +289,7 @@ impl VideoPacketHeader {
 
     pub fn decode(raw: &[u8; Self::WIRE_SIZE]) -> Result<Self, String> {
         let kind = raw[0];
-        if !(PKT_H264..=PKT_EOS).contains(&kind) {
+        if !(PKT_H264..=PKT_CURSOR).contains(&kind) {
             return Err(format!("Unknown VLR1 video packet kind: {kind}"));
         }
         let flags = raw[1];
@@ -784,6 +785,11 @@ pub enum OutboundVideoFrame {
         pts_us: u64,
     },
     Meta(MetaPayload),
+    Cursor {
+        norm_x: u16,
+        norm_y: u16,
+        visible: bool,
+    },
     Ping,
 }
 
@@ -1468,6 +1474,25 @@ async fn run_remote_desktop_session(
                             g.snapshot.clone()
                         };
                         on_update(snap);
+                    }
+                    OutboundVideoFrame::Cursor { norm_x, norm_y, visible } => {
+                        let mut body = [0u8; 5];
+                        body[0..2].copy_from_slice(&norm_x.to_be_bytes());
+                        body[2..4].copy_from_slice(&norm_y.to_be_bytes());
+                        body[4] = if visible { 1 } else { 0 };
+                        let hdr = VideoPacketHeader {
+                            kind: PKT_CURSOR,
+                            flags: 0,
+                            monitor_idx: control.target_monitor.load(Ordering::Relaxed) as u16,
+                            payload_len: body.len() as u32,
+                            pts_us: 0,
+                        };
+                        if writer.write_all(&hdr.encode()).await.is_err()
+                            || writer.write_all(&body).await.is_err()
+                            || writer.flush().await.is_err()
+                        {
+                            break;
+                        }
                     }
                     OutboundVideoFrame::Ping => {
                         let hdr = VideoPacketHeader {

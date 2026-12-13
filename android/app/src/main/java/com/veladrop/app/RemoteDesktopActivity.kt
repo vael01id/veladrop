@@ -18,6 +18,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,7 +81,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -115,6 +120,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 private enum class RemoteControlMode {
     TRACKPAD,
@@ -163,12 +169,16 @@ class RemoteDesktopActivity : ComponentActivity() {
     private var errorText by mutableStateOf<String?>(null)
     private var stats by mutableStateOf<RemoteDesktopStats?>(null)
 
-    private var controlMode by mutableStateOf(RemoteControlMode.TRACKPAD)
+    private var controlMode by mutableStateOf(RemoteControlMode.DIRECT_TOUCH)
     private var displayMode by mutableStateOf(RemoteDisplayMode.FIT)
     private var dockExpanded by mutableStateOf(true)
     private var keyboardOpen by mutableStateOf(false)
     private var liveInputValue by mutableStateOf(TextFieldValue(LIVE_SENTINEL, TextRange(1)))
     private var stickyMods by mutableStateOf(0)
+
+    private var cursorNormX by mutableFloatStateOf(0.5f)
+    private var cursorNormY by mutableFloatStateOf(0.5f)
+    private var cursorVisible by mutableStateOf(false)
 
     private var zoomScale by mutableFloatStateOf(1f)
     private var panX by mutableFloatStateOf(0f)
@@ -432,6 +442,13 @@ class RemoteDesktopActivity : ComponentActivity() {
                         }
                     }
                 },
+                onCursor = { nx, ny, vis ->
+                    runOnUiThread {
+                        cursorNormX = nx
+                        cursorNormY = ny
+                        cursorVisible = vis
+                    }
+                },
                 onStopped = { err ->
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
@@ -484,8 +501,11 @@ class RemoteDesktopActivity : ComponentActivity() {
         vidBoxW: Float,
         vidBoxH: Float,
     ): Pair<Float, Float> {
-        val maxX = ((vidBoxW * scale - containerW) * 0.5f).coerceAtLeast(0f)
-        val maxY = ((vidBoxH * scale - containerH) * 0.5f).coerceAtLeast(0f)
+        val allowFreePan = scale > 1.05f || displayMode == RemoteDisplayMode.FILL || keyboardOpen
+        if (!allowFreePan) return 0f to 0f
+        // Allow pulling any corner (including bottom taskbar) cleanly to the center/upper viewport.
+        val maxX = max((vidBoxW * scale - containerW) * 0.5f, 0f) + containerW * 0.42f
+        val maxY = max((vidBoxH * scale - containerH) * 0.5f, 0f) + containerH * 0.45f
         return newPanX.coerceIn(-maxX, maxX) to newPanY.coerceIn(-maxY, maxY)
     }
 
@@ -687,7 +707,17 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     val (nx, ny) = mapOuterTouchToNormalized(
                                                         p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
                                                     )
+                                                    cursorNormX = nx / 65535f
+                                                    cursorNormY = ny / 65535f
+                                                    cursorVisible = true
                                                     remoteClient?.sendMoveAbs(nx, ny)
+                                                    if (now - lastTapTimeMs < 280L) {
+                                                        isDraggingButton = true
+                                                        remoteClient?.sendButton(
+                                                            RemoteDesktopClient.BTN_LEFT,
+                                                            RemoteDesktopClient.BTN_ACT_DOWN,
+                                                        )
+                                                    }
                                                 }
                                             } else if (count >= 2) {
                                                 maxPointers = maxOf(maxPointers, count)
@@ -746,7 +776,9 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     }
                                                 } else {
                                                     val elapsed = System.currentTimeMillis() - dragStartTimeMs
-                                                    if (!isDraggingButton && !longPressTriggered && totalTravel < 16f && elapsed >= 450L) {
+                                                    val canOneFingerPan =
+                                                        zoomScale > 1.05f || displayMode == RemoteDisplayMode.FILL || keyboardOpen
+                                                    if (!isDraggingButton && !longPressTriggered && totalTravel < 16f && elapsed >= 420L) {
                                                         longPressTriggered = true
                                                         val (nx, ny) = mapOuterTouchToNormalized(
                                                             p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
@@ -757,17 +789,34 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                             RemoteDesktopClient.BTN_ACT_TAP,
                                                         )
                                                     } else if (!longPressTriggered) {
-                                                        if (!isDraggingButton && totalTravel > 16f) {
+                                                        if (isDraggingButton) {
+                                                            val (nx, ny) = mapOuterTouchToNormalized(
+                                                                p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
+                                                            )
+                                                            cursorNormX = nx / 65535f
+                                                            cursorNormY = ny / 65535f
+                                                            remoteClient?.sendMoveAbs(nx, ny)
+                                                        } else if (canOneFingerPan && totalTravel > 12f) {
+                                                            // Chrome Remote Desktop style: 1-finger drag pans smoothly when zoomed!
+                                                            val (clampedX, clampedY) = clampPan(
+                                                                panX + dx, panY + dy, zoomScale,
+                                                                containerW, containerH, vidBoxW, vidBoxH,
+                                                            )
+                                                            panX = clampedX
+                                                            panY = clampedY
+                                                        } else if (!canOneFingerPan && totalTravel > 16f) {
                                                             isDraggingButton = true
                                                             remoteClient?.sendButton(
                                                                 RemoteDesktopClient.BTN_LEFT,
                                                                 RemoteDesktopClient.BTN_ACT_DOWN,
                                                             )
+                                                            val (nx, ny) = mapOuterTouchToNormalized(
+                                                                p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
+                                                            )
+                                                            cursorNormX = nx / 65535f
+                                                            cursorNormY = ny / 65535f
+                                                            remoteClient?.sendMoveAbs(nx, ny)
                                                         }
-                                                        val (nx, ny) = mapOuterTouchToNormalized(
-                                                            p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
-                                                        )
-                                                        remoteClient?.sendMoveAbs(nx, ny)
                                                     }
                                                 }
                                             } else if (count >= 2) {
@@ -794,7 +843,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     TwoFingerGesture.PINCH_PAN -> {
                                                         val oldScale = zoomScale
                                                         val ratio = (span / lastSpan.coerceAtLeast(1f)).coerceIn(0.85f, 1.18f)
-                                                        val nextScale = (oldScale * ratio).coerceIn(1f, 4f)
+                                                        val nextScale = (oldScale * ratio).coerceIn(1f, 8f)
                                                         val actualRatio = nextScale / oldScale
                                                         // Focal-point zoom around pinch centroid + smooth pan
                                                         val focusX = cx - containerW * 0.5f
@@ -911,6 +960,36 @@ class RemoteDesktopActivity : ComponentActivity() {
                                 }
                             },
                         )
+
+                        // Live monochrome Windows-style pointer cursor overlay (DXGI hides HW cursor).
+                        if (cursorVisible && stats?.connected == true) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val cx = cursorNormX.coerceIn(0f, 1f) * size.width
+                                val cy = cursorNormY.coerceIn(0f, 1f) * size.height
+                                // Keep cursor sharp and comfortable at 1x..8x zoom.
+                                val s = (16f / sqrt(zoomScale.coerceAtLeast(1f))).coerceIn(5.5f, 18f)
+                                val arrow = Path().apply {
+                                    moveTo(cx, cy)
+                                    lineTo(cx, cy + s * 1.35f)
+                                    lineTo(cx + s * 0.34f, cy + s * 1.02f)
+                                    lineTo(cx + s * 0.62f, cy + s * 1.54f)
+                                    lineTo(cx + s * 0.84f, cy + s * 1.43f)
+                                    lineTo(cx + s * 0.56f, cy + s * 0.92f)
+                                    lineTo(cx + s * 1.00f, cy + s * 0.92f)
+                                    close()
+                                }
+                                drawPath(
+                                    path = arrow,
+                                    color = Color(0xFF0B0D11),
+                                    style = Stroke(
+                                        width = (s * 0.19f).coerceAtLeast(1.2f),
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                    ),
+                                )
+                                drawPath(path = arrow, color = Color(0xFFFFFFFF))
+                            }
+                        }
                     }
                 }
             }

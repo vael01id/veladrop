@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use windows::core::{Interface, GUID, VARIANT};
-use windows::Win32::Foundation::{BOOL, E_ACCESSDENIED, HMODULE, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, E_ACCESSDENIED, HMODULE, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
@@ -81,8 +81,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SendMessageTimeoutW, HWND_BROADCAST, SC_MONITORPOWER, SMTO_ABORTIFHUNG,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_SYSCOMMAND,
+    GetCursorPos, GetSystemMetrics, SendMessageTimeoutW, HWND_BROADCAST, SC_MONITORPOWER,
+    SMTO_ABORTIFHUNG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    WM_SYSCOMMAND,
 };
 
 // Software Microsoft H.264 Video Encoder MFT
@@ -564,53 +565,70 @@ impl DxgiCapture {
                 .DuplicateOutput(&device)
                 .map_err(|e| format!("DXGI DuplicateOutput failed: {e}"))?;
 
-            let gpu_conv = GpuColorConverter::new(
-                &device,
-                &ctx,
-                src_w,
-                src_h,
-                dst_w as u32,
-                dst_h as u32,
-            )
-            .ok();
-
-            let staging_bgra = if gpu_conv.is_none() {
-                let st_desc = D3D11_TEXTURE2D_DESC {
-                    Width: src_w,
-                    Height: src_h,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC {
-                        Count: 1,
-                        Quality: 0,
-                    },
-                    Usage: D3D11_USAGE_STAGING,
-                    BindFlags: 0,
-                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                    MiscFlags: 0,
-                };
-                let mut tex: Option<ID3D11Texture2D> = None;
-                device
-                    .CreateTexture2D(&st_desc, None, Some(&mut tex))
-                    .map_err(|e| format!("CreateTexture2D staging BGRA failed: {e}"))?;
-                tex
+            // Use exact physical desktop texture size from DXGI_OUTDUPL_DESC (immune to DPI virtualization).
+            let dupl_desc = dupl.GetDesc();
+            let phys_w = if dupl_desc.ModeDesc.Width > 0 {
+                dupl_desc.ModeDesc.Width
             } else {
-                None
+                src_w
             };
+            let phys_h = if dupl_desc.ModeDesc.Height > 0 {
+                dupl_desc.ModeDesc.Height
+            } else {
+                src_h
+            };
+
+            let (gpu_conv, staging_bgra) =
+                Self::build_converters(&device, &ctx, phys_w, phys_h, dst_w as u32, dst_h as u32)?;
 
             Ok(Self {
                 device,
                 ctx,
                 dupl,
-                src_w,
-                src_h,
+                src_w: phys_w,
+                src_h: phys_h,
                 gpu_conv,
                 staging_bgra,
                 dst_w: dst_w as u32,
                 dst_h: dst_h as u32,
             })
         }
+    }
+
+    unsafe fn build_converters(
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> Result<(Option<GpuColorConverter>, Option<ID3D11Texture2D>), String> {
+        let gpu_conv = GpuColorConverter::new(device, ctx, src_w, src_h, dst_w, dst_h).ok();
+        let staging_bgra = if gpu_conv.is_none() {
+            let st_desc = D3D11_TEXTURE2D_DESC {
+                Width: src_w,
+                Height: src_h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut tex: Option<ID3D11Texture2D> = None;
+            device
+                .CreateTexture2D(&st_desc, None, Some(&mut tex))
+                .map_err(|e| format!("CreateTexture2D staging BGRA failed: {e}"))?;
+            tex
+        } else {
+            None
+        };
+        Ok((gpu_conv, staging_bgra))
     }
 
     fn acquire_nv12(
@@ -646,7 +664,18 @@ impl DxgiCapture {
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
                 tex.GetDesc(&mut desc);
                 if desc.Width != self.src_w || desc.Height != self.src_h {
-                    return Err("reinit_res_changed".to_string());
+                    let (gc, st) = Self::build_converters(
+                        &self.device,
+                        &self.ctx,
+                        desc.Width,
+                        desc.Height,
+                        self.dst_w,
+                        self.dst_h,
+                    )?;
+                    self.src_w = desc.Width;
+                    self.src_h = desc.Height;
+                    self.gpu_conv = gc;
+                    self.staging_bgra = st;
                 }
 
                 if let Some(ref conv) = self.gpu_conv {
@@ -745,6 +774,7 @@ struct MfH264Encoder {
     hw_encode: bool,
     uses_dxgi_surface: bool,
     is_async: bool,
+    pending_inputs: u32,
     provides_samples: bool,
     out_buf_min_size: u32,
     width: u16,
@@ -986,6 +1016,7 @@ impl MfH264Encoder {
                 hw_encode,
                 uses_dxgi_surface,
                 is_async,
+                pending_inputs: 0,
                 provides_samples,
                 out_buf_min_size,
                 width: profile.width,
@@ -1099,6 +1130,15 @@ impl MfH264Encoder {
         let deadline = Instant::now() + Duration::from_millis(200);
         let mut fed = false;
 
+        // If a previous call already received METransformNeedInput, use that credit immediately!
+        if self.pending_inputs > 0 {
+            self.pending_inputs -= 1;
+            self.mft
+                .ProcessInput(0, sample, 0)
+                .map_err(|e| format!("Async MFT ProcessInput failed: {e}"))?;
+            fed = true;
+        }
+
         while Instant::now() < deadline {
             let ev_res = ev_gen.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(
                 MF_EVENT_FLAG_NO_WAIT,
@@ -1106,26 +1146,32 @@ impl MfH264Encoder {
             match ev_res {
                 Ok(ev) => {
                     let etype = ev.GetType().unwrap_or(0);
-                    if etype == METransformNeedInput.0 as u32 && !fed {
-                        self.mft
-                            .ProcessInput(0, sample, 0)
-                            .map_err(|e| format!("Async MFT ProcessInput failed: {e}"))?;
-                        fed = true;
+                    if etype == METransformNeedInput.0 as u32 {
+                        if !fed {
+                            self.mft
+                                .ProcessInput(0, sample, 0)
+                                .map_err(|e| format!("Async MFT ProcessInput failed: {e}"))?;
+                            fed = true;
+                        } else {
+                            // Preserve extra NeedInput credit for the next frame instead of dropping it!
+                            self.pending_inputs = self.pending_inputs.saturating_add(1);
+                        }
                     } else if etype == METransformHaveOutput.0 as u32 {
                         if let Some(item) = self.pull_one_output()? {
                             outputs.push(item);
                         }
                         if fed {
-                            // Drain any immediately queued extra outputs then return.
+                            // Drain any other queued events cleanly without losing NeedInput credits.
                             while let Ok(next_ev) = ev_gen.GetEvent(
                                 MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(MF_EVENT_FLAG_NO_WAIT),
                             ) {
-                                if next_ev.GetType().unwrap_or(0) == METransformHaveOutput.0 as u32 {
+                                let nt = next_ev.GetType().unwrap_or(0);
+                                if nt == METransformHaveOutput.0 as u32 {
                                     if let Some(item) = self.pull_one_output()? {
                                         outputs.push(item);
                                     }
-                                } else {
-                                    break;
+                                } else if nt == METransformNeedInput.0 as u32 {
+                                    self.pending_inputs = self.pending_inputs.saturating_add(1);
                                 }
                             }
                             return Ok(());
@@ -1134,6 +1180,11 @@ impl MfH264Encoder {
                 }
                 Err(e) if e.code().0 == MF_E_NO_EVENTS_AVAILABLE => {
                     if fed && !outputs.is_empty() {
+                        return Ok(());
+                    }
+                    // On initial warmup frames where MFT buffers 1-2 inputs before first output,
+                    // return immediately once fed AND we already have another NeedInput credit!
+                    if fed && self.pending_inputs > 0 {
                         return Ok(());
                     }
                     std::thread::sleep(Duration::from_millis(1));
@@ -1260,8 +1311,45 @@ pub fn run_capture_loop(
     let mut fps_window_start = Instant::now();
     let mut fps_frames = 0u32;
     let mut last_send_at = Instant::now();
+    let mut last_cursor_state: Option<(u16, u16, bool)> = None;
 
     while !control.stop.load(Ordering::Relaxed) {
+        // Sample real Windows cursor position and push lightweight 5-byte PKT_CURSOR updates.
+        if let Some(mon) = monitors
+            .get(active_monitor as usize)
+            .or_else(|| monitors.first())
+        {
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                let in_mon = pt.x >= mon.left
+                    && pt.x < mon.left + mon.width as i32
+                    && pt.y >= mon.top
+                    && pt.y < mon.top + mon.height as i32;
+                let nx = if mon.width > 1 {
+                    (((pt.x - mon.left) as f64 / (mon.width as f64 - 1.0)).clamp(0.0, 1.0)
+                        * 65535.0)
+                        .round() as u16
+                } else {
+                    0
+                };
+                let ny = if mon.height > 1 {
+                    (((pt.y - mon.top) as f64 / (mon.height as f64 - 1.0)).clamp(0.0, 1.0)
+                        * 65535.0)
+                        .round() as u16
+                } else {
+                    0
+                };
+                let cur_state = (nx, ny, in_mon);
+                if last_cursor_state != Some(cur_state) {
+                    last_cursor_state = Some(cur_state);
+                    let _ = frame_tx.try_send(OutboundVideoFrame::Cursor {
+                        norm_x: nx,
+                        norm_y: ny,
+                        visible: in_mon,
+                    });
+                }
+            }
+        }
         let want_monitor = control.target_monitor.load(Ordering::Relaxed);
         let want_quality = control.target_quality.load(Ordering::Relaxed);
 

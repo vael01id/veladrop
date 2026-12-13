@@ -52,6 +52,7 @@ data class RemoteDesktopStats(
 class RemoteDesktopClient(
     private val cfg: RemoteDesktopStreamConfig,
     private val onStats: (RemoteDesktopStats) -> Unit,
+    private val onCursor: (normX: Float, normY: Float, visible: Boolean) -> Unit = { _, _, _ -> },
     private val onStopped: (error: String?) -> Unit,
 ) {
     private val running = AtomicBoolean(false)
@@ -304,6 +305,17 @@ class RemoteDesktopClient(
                         if (payloadLen > 0) inp.skipBytes(payloadLen)
                         break
                     }
+                    PKT_CURSOR -> {
+                        val payload = ByteArray(payloadLen)
+                        if (payloadLen > 0) inp.readFully(payload)
+                        if (payload.size >= 5) {
+                            val bb = ByteBuffer.wrap(payload)
+                            val nx = (bb.short.toInt() and 0xFFFF) / 65535f
+                            val ny = (bb.short.toInt() and 0xFFFF) / 65535f
+                            val vis = bb.get().toInt() != 0
+                            onCursor(nx, ny, vis)
+                        }
+                    }
                     else -> {
                         if (payloadLen > 0) inp.skipBytes(payloadLen)
                     }
@@ -534,6 +546,7 @@ class RemoteDesktopClient(
         const val PKT_META = 2
         const val PKT_PING = 3
         const val PKT_EOS = 4
+        const val PKT_CURSOR = 5
 
         const val FLAG_KEYFRAME = 0x01
         const val FLAG_CONFIG = 0x02
