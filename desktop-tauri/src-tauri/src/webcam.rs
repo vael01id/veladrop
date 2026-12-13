@@ -84,7 +84,7 @@ impl Default for WebcamSnapshot {
             session_id: None,
             facing: "back".to_string(),
             rotation: 0,
-            mirror_h: false,
+            mirror_h: true,
             width: DEFAULT_WEBCAM_WIDTH,
             height: DEFAULT_WEBCAM_HEIGHT,
             fps: DEFAULT_WEBCAM_FPS,
@@ -794,7 +794,7 @@ impl WebcamManager {
                 session_id: Some(session_id.clone()),
                 facing: facing.clone(),
                 rotation: 0,
-                mirror_h: false,
+                mirror_h: facing != "front",
                 width,
                 height,
                 fps,
@@ -1022,6 +1022,7 @@ async fn run_webcam_stream_session(
             guard.snapshot.height = sink_h;
             guard.snapshot.fps = sink_fps;
             guard.snapshot.facing = if init_front { "front" } else { "back" }.to_string();
+            guard.snapshot.mirror_h = !init_front;
             guard.snapshot.error = None;
             on_update(guard.snapshot.clone());
         }

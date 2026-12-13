@@ -80,7 +80,7 @@ class ContinuityWebcamStreamer(
     private val encoderOnlyFallback = AtomicBoolean(false)
     private val resendConfigOnNextFrame = AtomicBoolean(false)
     private val torchEnabled = AtomicBoolean(false)
-    private val mirrorHorizontal = AtomicBoolean(false)
+    private val mirrorHorizontal = AtomicBoolean(cfg.initialFacing != "front")
     private val sessionOpenMs = AtomicLong(0L)
     private val framesSinceOpen = AtomicInteger(0)
     private val fallbackStage = AtomicInteger(0)
@@ -398,7 +398,11 @@ class ContinuityWebcamStreamer(
             resendConfigOnNextFrame.set(true)
 
             val selected = selectCameraProfile(req.facing, req.width, req.height, req.fps)
+            val facingChanged = currentFacing != req.facing
             currentFacing = req.facing
+            if (facingChanged) {
+                mirrorHorizontal.set(currentFacing != "front")
+            }
             if (currentFacing == "front" || !selected.hasFlash) {
                 torchEnabled.set(false)
             }
