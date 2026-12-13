@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.channels.Channel
@@ -18,6 +20,7 @@ import kotlinx.serialization.Serializable
 import java.net.Inet4Address
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 
 /**
@@ -104,9 +107,9 @@ object WirelessAdbHelper {
 
     /**
      * Bounded streaming local NsdManager watcher for `_adb-tls-pairing._tcp.` and/or `_adb-tls-connect._tcp.`.
-     * Serializes `resolveService` calls to avoid Android's `FAILURE_ALREADY_ACTIVE` drops and invokes
-     * `onDiscovered` immediately as each endpoint resolves (even while Android Settings is in foreground).
-     * Always stops all NsdManager listeners in `finally` (0 MB idle).
+     * Acquires a temporary WifiManager.MulticastLock (critical on Xiaomi HyperOS), uses Android 14+
+     * `registerServiceInfoCallback` (`hostAddresses`) with serialized `resolveService` fallback for
+     * API 26-33, and always releases all listeners & locks in `finally` (0 MB idle).
      */
     @Suppress("DEPRECATION")
     suspend fun watchLocalAdbEndpoints(
@@ -117,16 +120,78 @@ object WirelessAdbHelper {
         stopEarlyOnConnect: Boolean = false,
         onDiscovered: (LocalAdbService) -> Unit,
     ) = coroutineScope {
-        val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+        val appCtx = context.applicationContext
+        val nsd = appCtx.getSystemService(Context.NSD_SERVICE) as? NsdManager
             ?: return@coroutineScope
+        val multicastLock = runCatching {
+            val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wm?.createMulticastLock("vela-adb-nsd")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
         val fallbackLan = NetworkUtils.detectLanIp()
         val seenKeys = ConcurrentHashMap.newKeySet<String>()
         val resolveQueue = Channel<Pair<String, NsdServiceInfo>>(Channel.UNLIMITED)
         val listeners = mutableListOf<NsdManager.DiscoveryListener>()
+        val infoCallbacksApi34 = CopyOnWriteArrayList<Any>()
+        val callbackExecutor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Executors.newSingleThreadExecutor()
+        } else {
+            null
+        }
         val hasConnect = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun emitResolved(kind: String, resolved: NsdServiceInfo) {
+            val port = resolved.port
+            if (port <= 0) return
+            val hostIp = run {
+                val fromList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    resolved.hostAddresses
+                        .filterIsInstance<Inet4Address>()
+                        .mapNotNull { it.hostAddress }
+                        .firstOrNull { it.isNotBlank() && it != "127.0.0.1" }
+                } else {
+                    null
+                }
+                fromList
+                    ?: (resolved.host as? Inet4Address)?.hostAddress
+                        ?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+                    ?: fallbackLan
+            }
+            if (hostIp.isBlank()) return
+            val name = resolved.serviceName.orEmpty()
+            val key = "$kind|$name|$hostIp|$port"
+            if (seenKeys.add(key)) {
+                if (kind == "connect") hasConnect.set(true)
+                onDiscovered(
+                    LocalAdbService(
+                        instanceName = name,
+                        serviceKind = kind,
+                        ip = hostIp,
+                        port = port,
+                    ),
+                )
+            }
+        }
 
         val resolverJob = launch {
             for ((kind, info) in resolveQueue) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && callbackExecutor != null) {
+                    runCatching {
+                        val cb = object : NsdManager.ServiceInfoCallback {
+                            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
+                            override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
+                                emitResolved(kind, serviceInfo)
+                            }
+                            override fun onServiceLost() {}
+                            override fun onServiceInfoCallbackUnregistered() {}
+                        }
+                        infoCallbacksApi34.add(cb)
+                        nsd.registerServiceInfoCallback(info, callbackExecutor, cb)
+                    }
+                    continue
+                }
                 val resolved = withTimeoutOrNull(2500L) {
                     suspendCancellableCoroutine<NsdServiceInfo?> { cont ->
                         runCatching {
@@ -147,25 +212,7 @@ object WirelessAdbHelper {
                         }
                     }
                 } ?: continue
-                val port = resolved.port
-                if (port <= 0) continue
-                val hostIp = (resolved.host as? Inet4Address)?.hostAddress
-                    ?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
-                    ?: fallbackLan
-                if (hostIp.isBlank()) continue
-                val name = resolved.serviceName.orEmpty()
-                val key = "$kind|$name|$hostIp|$port"
-                if (seenKeys.add(key)) {
-                    if (kind == "connect") hasConnect.set(true)
-                    onDiscovered(
-                        LocalAdbService(
-                            instanceName = name,
-                            serviceKind = kind,
-                            ip = hostIp,
-                            port = port,
-                        ),
-                    )
-                }
+                emitResolved(kind, resolved)
             }
         }
 
@@ -209,8 +256,19 @@ object WirelessAdbHelper {
             for (l in listeners) {
                 runCatching { nsd.stopServiceDiscovery(l) }
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                for (cb in infoCallbacksApi34) {
+                    runCatching {
+                        nsd.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback)
+                    }
+                }
+            }
+            callbackExecutor?.shutdownNow()
             resolveQueue.close()
             resolverJob.cancel()
+            runCatching {
+                if (multicastLock?.isHeld == true) multicastLock.release()
+            }
         }
     }
 }

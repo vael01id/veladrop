@@ -664,6 +664,8 @@ struct WirelessAdbInner {
     last_error: Option<String>,
     last_connect_attempt: HashMap<String, u64>,
     qr_pair_in_flight: bool,
+    known_phone_ips: Vec<String>,
+    hardened_serials: HashMap<String, u64>,
 }
 
 pub struct WirelessAdbManager {
@@ -693,6 +695,8 @@ impl WirelessAdbManager {
                 last_error: None,
                 last_connect_attempt: HashMap::new(),
                 qr_pair_in_flight: false,
+                known_phone_ips: Vec::new(),
+                hardened_serials: HashMap::new(),
             }),
             running: AtomicBool::new(false),
             run_gen: AtomicU64::new(0),
@@ -823,6 +827,24 @@ impl WirelessAdbManager {
             return;
         }
         self.wake_notify.notify_one();
+    }
+
+    pub fn set_known_phone_ips(&self, ips: Vec<String>) {
+        let mut clean = Vec::new();
+        for raw in ips {
+            let trimmed = raw.trim();
+            if trimmed.parse::<Ipv4Addr>().is_ok() && !clean.iter().any(|x| x == trimmed) {
+                clean.push(trimmed.to_string());
+            }
+        }
+        let mut g = self.inner.write().unwrap();
+        if g.known_phone_ips != clean {
+            g.known_phone_ips = clean;
+            drop(g);
+            if self.is_enabled() {
+                self.wake_notify.notify_one();
+            }
+        }
     }
 
     pub fn handle_android_hint(self: &Arc<Self>, hint: WirelessAdbHintPayload) {
@@ -1036,6 +1058,33 @@ impl WirelessAdbManager {
             if let Some(ep) = snap.discovered_connect.first() {
                 ep.address()
             } else {
+                let pinned_ips = self.inner.read().unwrap().known_phone_ips.clone();
+                let mut found_pinned: Option<String> = None;
+                for ip in pinned_ips {
+                    let addr = format!("{ip}:5555");
+                    if let Ok(out) = run_adb_command(&adb, &["connect", &addr], 2_500).await {
+                        if out.to_ascii_lowercase().contains("connected to") {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            self.refresh_connected_devices(&adb).await;
+                            if !self.inner.read().unwrap().connected_devices.is_empty() {
+                                found_pinned = Some(addr);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(connected_addr) = found_pinned {
+                    self.emit_change();
+                    let mgr = self.clone();
+                    let adb_c = adb.clone();
+                    crate::core::spawn_bg(async move {
+                        mgr.post_connect_harden(&adb_c, &connected_addr).await;
+                    });
+                    return OkResult {
+                        ok: true,
+                        error: None,
+                    };
+                }
                 self.wake_notify.notify_one();
                 return OkResult {
                     ok: false,
@@ -1076,6 +1125,19 @@ impl WirelessAdbManager {
                 };
                 self.emit_change();
                 if actually_online {
+                    let connected_serial = self
+                        .inner
+                        .read()
+                        .unwrap()
+                        .connected_devices
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| target.clone());
+                    let mgr = self.clone();
+                    let adb_c = adb.clone();
+                    crate::core::spawn_bg(async move {
+                        mgr.post_connect_harden(&adb_c, &connected_serial).await;
+                    });
                     OkResult {
                         ok: true,
                         error: None,
@@ -1494,8 +1556,68 @@ impl WirelessAdbManager {
         }
     }
 
+    /// After any successful Wireless ADB connection:
+    /// 1. Silently grants `WRITE_SECURE_SETTINGS` to Vela Android so it can auto-re-enable
+    ///    Wireless Debugging automatically after a phone reboot (no root required).
+    /// 2. Pins `adbd` to fixed port `5555` (`adb tcpip 5555`) so Wi-Fi drops, PC sleep, and
+    ///    Vela restarts reconnect instantly without needing mDNS or re-typing random ports.
+    async fn post_connect_harden(self: &Arc<Self>, adb: &str, serial: &str) {
+        let now = now_ms();
+        {
+            let mut g = self.inner.write().unwrap();
+            if let Some(prev_ts) = g.hardened_serials.get(serial).copied() {
+                if now.saturating_sub(prev_ts) < 120_000 {
+                    return;
+                }
+            }
+            g.hardened_serials.insert(serial.to_string(), now);
+        }
+
+        // Best-effort grant WRITE_SECURE_SETTINGS (enables post-reboot Wireless Debugging recovery)
+        let _ = run_adb_command(
+            adb,
+            &[
+                "-s",
+                serial,
+                "shell",
+                "pm",
+                "grant",
+                "com.veladrop.app",
+                "android.permission.WRITE_SECURE_SETTINGS",
+            ],
+            5_000,
+        )
+        .await;
+
+        // If connected on an ephemeral Wireless Debugging port, pin to fixed port 5555
+        if let Some((ip, port)) = validate_adb_address(serial) {
+            if port != 5555 {
+                if let Ok(out) = run_adb_command(adb, &["-s", serial, "tcpip", "5555"], 5_000).await
+                {
+                    if out.to_ascii_lowercase().contains("5555") {
+                        tokio::time::sleep(Duration::from_millis(650)).await;
+                        let fixed = format!("{ip}:5555");
+                        if let Ok(conn_out) =
+                            run_adb_command(adb, &["connect", &fixed], 4_000).await
+                        {
+                            if conn_out.to_ascii_lowercase().contains("connected to") {
+                                let _ = run_adb_command(adb, &["disconnect", serial], 2_000).await;
+                                {
+                                    let mut g = self.inner.write().unwrap();
+                                    g.hardened_serials.insert(fixed.clone(), now_ms());
+                                }
+                                self.refresh_connected_devices(adb).await;
+                                self.emit_change();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     async fn attempt_auto_connect_if_needed(self: &Arc<Self>) {
-        let candidate: Option<(String, String)> = {
+        let candidate: Option<(String, String, u64)> = {
             let mut g = self.inner.write().unwrap();
             if !g.enabled || !g.auto_connect {
                 return;
@@ -1504,7 +1626,7 @@ impl WirelessAdbManager {
                 return;
             };
             let now = now_ms();
-            let mut chosen = None;
+            let mut chosen: Option<(String, u64)> = None;
             for (addr, ep) in &g.discovered_connect {
                 if now.saturating_sub(ep.last_seen) >= ENDPOINT_STALE_MS {
                     continue;
@@ -1516,23 +1638,48 @@ impl WirelessAdbManager {
                 if now.saturating_sub(last_try) < AUTO_CONNECT_COOLDOWN_MS {
                     continue;
                 }
-                chosen = Some(addr.clone());
+                chosen = Some((addr.clone(), 6_000));
                 break;
             }
-            if let Some(ref addr) = chosen {
+            // Fallback: try pinned port 5555 on paired phone IPs (works with zero mDNS)
+            if chosen.is_none() && g.connected_devices.is_empty() {
+                for ip in &g.known_phone_ips {
+                    let addr = format!("{ip}:5555");
+                    let last_try = g.last_connect_attempt.get(&addr).copied().unwrap_or(0);
+                    if now.saturating_sub(last_try) < AUTO_CONNECT_COOLDOWN_MS {
+                        continue;
+                    }
+                    chosen = Some((addr, 2_500));
+                    break;
+                }
+            }
+            if let Some((ref addr, _)) = chosen {
                 g.last_connect_attempt.insert(addr.clone(), now);
             }
-            chosen.map(|addr| (adb, addr))
+            chosen.map(|(addr, timeout)| (adb, addr, timeout))
         };
 
-        let Some((adb, addr)) = candidate else {
+        let Some((adb, addr, timeout_ms)) = candidate else {
             return;
         };
 
-        if let Ok(out) = run_adb_command(&adb, &["connect", &addr], 6_000).await {
+        if let Ok(out) = run_adb_command(&adb, &["connect", &addr], timeout_ms).await {
             if out.to_ascii_lowercase().contains("connected to") {
                 self.refresh_connected_devices(&adb).await;
                 self.emit_change();
+                let connected_serial = self
+                    .inner
+                    .read()
+                    .unwrap()
+                    .connected_devices
+                    .first()
+                    .cloned();
+                if let Some(ser) = connected_serial {
+                    let mgr = self.clone();
+                    crate::core::spawn_bg(async move {
+                        mgr.post_connect_harden(&adb, &ser).await;
+                    });
+                }
             }
         }
     }

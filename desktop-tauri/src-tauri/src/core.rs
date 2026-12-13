@@ -1509,8 +1509,47 @@ impl VelaCore {
                     .map(|d| d.device.device_id.clone());
             }
         }
+        self.sync_wireless_adb_phone_ips();
         self.update_tray();
         self.broadcast_state();
+    }
+
+    fn sync_wireless_adb_phone_ips(&self) {
+        let (phone_ips, any_online_phone) = {
+            let g = self.state.read().unwrap();
+            let mut ips = Vec::new();
+            let mut online_phone = false;
+            for d in &g.enriched_devices {
+                if d.device.paired.unwrap_or(false) && d.device.kind == DeviceKind::Phone {
+                    if d.device.online {
+                        online_phone = true;
+                    }
+                    if !d.device.lan_ip.trim().is_empty() {
+                        ips.push(d.device.lan_ip.trim().to_string());
+                    }
+                    if !d.device.tailscale_ip.trim().is_empty() {
+                        ips.push(d.device.tailscale_ip.trim().to_string());
+                    }
+                }
+            }
+            (ips, online_phone)
+        };
+        self.wireless_adb.set_known_phone_ips(phone_ips);
+        if any_online_phone && self.wireless_adb.is_enabled() {
+            let adb_snap = self.wireless_adb.snapshot();
+            if adb_snap.auto_connect && adb_snap.connected_devices.is_empty() {
+                static LAST_ANDROID_ADB_NUDGE_MS: AtomicU64 = AtomicU64::new(0);
+                let now = now_ms();
+                let prev = LAST_ANDROID_ADB_NUDGE_MS.load(Ordering::Relaxed);
+                if now.saturating_sub(prev) >= 25_000
+                    && LAST_ANDROID_ADB_NUDGE_MS
+                        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+                        .is_ok()
+                {
+                    self.request_android_wireless_adb_discovery("connect", 8_000);
+                }
+            }
+        }
     }
 
     pub async fn refresh_probes(&self) {

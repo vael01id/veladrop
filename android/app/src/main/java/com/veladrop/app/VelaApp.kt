@@ -263,6 +263,35 @@ class VelaApp : Application() {
                 directShareShortcuts.syncDevices(devices, config.deviceId, activeId)
             }
         }
+        appScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(4_500L)
+            if (com.veladrop.app.net.WirelessAdbHelper.hasWriteSecureSettings(this@VelaApp)) {
+                val enabled = com.veladrop.app.net.WirelessAdbHelper.tryEnableWirelessDebugging(this@VelaApp)
+                if (enabled) {
+                    kotlinx.coroutines.delay(1_200L)
+                }
+                val pcs = repository.devices.value.filter {
+                    it.paired && it.kind.equals("pc", ignoreCase = true)
+                }
+                if (pcs.isNotEmpty()) {
+                    val found = com.veladrop.app.net.WirelessAdbHelper
+                        .discoverLocalAdbEndpoints(this@VelaApp, timeoutMs = 4_500L)
+                        .filter { it.serviceKind == "connect" }
+                    for (svc in found) {
+                        for (pc in pcs) {
+                            continuityClient.sendWirelessAdbHint(
+                                target = pc,
+                                ip = svc.ip,
+                                port = svc.port,
+                                fromId = config.deviceId,
+                                serviceKind = svc.serviceKind,
+                                instanceName = svc.instanceName,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         observeTransferAudioEvents()
     }
 
@@ -345,6 +374,14 @@ class VelaApp : Application() {
         val includePairing = mode == "pairing" || mode == "both"
         val includeConnect = true
         wirelessAdbWatchJob = appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            if (includeConnect &&
+                !com.veladrop.app.net.WirelessAdbHelper.isWirelessDebuggingEnabled(this@VelaApp) &&
+                com.veladrop.app.net.WirelessAdbHelper.hasWriteSecureSettings(this@VelaApp)
+            ) {
+                if (com.veladrop.app.net.WirelessAdbHelper.tryEnableWirelessDebugging(this@VelaApp)) {
+                    kotlinx.coroutines.delay(1_200L)
+                }
+            }
             com.veladrop.app.net.WirelessAdbHelper.watchLocalAdbEndpoints(
                 context = this@VelaApp,
                 durationMs = durationMs.coerceIn(4_000L, 95_000L),
