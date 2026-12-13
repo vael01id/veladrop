@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -191,6 +192,7 @@ fun VelaHomeScreen(
     onSkipOutgoingBatchItem: () -> Unit = {},
     onCancelOutgoingBatch: () -> Unit = {},
     onDismissOutgoingBatch: () -> Unit = {},
+    onOpenTrackpadRemote: (DeviceRecord) -> Unit = {},
     onSimulateIncomingPreview: () -> Unit,
 ) {
     val palette = HmosTheme.colors
@@ -705,6 +707,44 @@ fun VelaHomeScreen(
                                             },
                                         )
                                         Spacer(Modifier.height(15.dp))
+                                    }
+                                }
+                            }
+
+                            // Continuity Quick Controls (only when a paired PC is available)
+                            val continuityPc = pairedPeers.firstOrNull {
+                                it.kind.equals("pc", ignoreCase = true) && it.online
+                            } ?: pairedPeers.firstOrNull {
+                                it.kind.equals("pc", ignoreCase = true)
+                            }
+                            if (continuityPc != null) {
+                                item {
+                                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                        SectionHeader("Continuity", continuityPc.name)
+                                        Spacer(Modifier.height(8.dp))
+                                        CelestialGlassCard(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            cornerRadius = 18.dp,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                QuietGlassButton(
+                                                    text = "Trackpad",
+                                                    icon = Icons.Rounded.TouchApp,
+                                                    height = 34.dp,
+                                                    horizontalPadding = 12.dp,
+                                                    onClick = {
+                                                        haptics.hoverTick()
+                                                        onOpenTrackpadRemote(continuityPc)
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

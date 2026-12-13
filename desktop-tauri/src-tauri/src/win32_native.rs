@@ -116,6 +116,7 @@ mod imp {
         CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
     };
     use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Shutdown::LockWorkStation;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
@@ -126,7 +127,17 @@ mod imp {
         PROCESS_SET_QUOTA,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL,
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+        MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+        MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+        VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9,
+        VK_HOME, VK_LBUTTON, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+        VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+    };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
         DefSubclassProc, DragQueryFileW, ILClone, ILCreateFromPathW, ILFindLastID, ILFree,
@@ -1969,6 +1980,217 @@ mod imp {
             status == ERROR_SUCCESS && size > 2
         }
     }
+
+    fn make_mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) -> INPUT {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: mouse_data,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn make_vk_input(vk: VIRTUAL_KEY, key_up: bool, extended: bool) -> INPUT {
+        let mut flags = windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0);
+        if key_up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn map_named_vk(name: &str) -> Option<(VIRTUAL_KEY, bool)> {
+        match name {
+            "enter" | "return" => Some((VK_RETURN, false)),
+            "backspace" | "bksp" => Some((VK_BACK, false)),
+            "tab" => Some((VK_TAB, false)),
+            "escape" | "esc" => Some((VK_ESCAPE, false)),
+            "space" => Some((VK_SPACE, false)),
+            "delete" | "del" => Some((VK_DELETE, true)),
+            "home" => Some((VK_HOME, true)),
+            "end" => Some((VK_END, true)),
+            "pageup" | "pgup" => Some((VK_PRIOR, true)),
+            "pagedown" | "pgdn" => Some((VK_NEXT, true)),
+            "up" => Some((VK_UP, true)),
+            "down" => Some((VK_DOWN, true)),
+            "left" => Some((VK_LEFT, true)),
+            "right" => Some((VK_RIGHT, true)),
+            "f1" => Some((VK_F1, false)),
+            "f2" => Some((VK_F2, false)),
+            "f3" => Some((VK_F3, false)),
+            "f4" => Some((VK_F4, false)),
+            "f5" => Some((VK_F5, false)),
+            "f6" => Some((VK_F6, false)),
+            "f7" => Some((VK_F7, false)),
+            "f8" => Some((VK_F8, false)),
+            "f9" => Some((VK_F9, false)),
+            "f10" => Some((VK_F10, false)),
+            "f11" => Some((VK_F11, false)),
+            "f12" => Some((VK_F12, false)),
+            other if other.len() == 1 => {
+                let b = other.as_bytes()[0];
+                if b.is_ascii_lowercase() {
+                    Some((VIRTUAL_KEY((b - b'a' + 0x41) as u16), false))
+                } else if b.is_ascii_digit() {
+                    Some((VIRTUAL_KEY(b as u16), false))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn inject_continuity_input(events: &[crate::continuity::ContinuityInputEvent]) -> bool {
+        let mut batch: Vec<INPUT> = Vec::with_capacity(events.len() * 4);
+        let mut want_lock = false;
+
+        for ev in events {
+            match ev.kind.as_str() {
+                "move" => {
+                    if ev.dx != 0 || ev.dy != 0 {
+                        batch.push(make_mouse_input(ev.dx, ev.dy, 0, MOUSEEVENTF_MOVE));
+                    }
+                }
+                "click" => {
+                    let (down_flag, up_flag) = match ev.button.as_deref().unwrap_or("left") {
+                        "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                        "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+                        _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+                    };
+                    match ev.action.as_deref().unwrap_or("tap") {
+                        "down" => batch.push(make_mouse_input(0, 0, 0, down_flag)),
+                        "up" => batch.push(make_mouse_input(0, 0, 0, up_flag)),
+                        "double" => {
+                            batch.push(make_mouse_input(0, 0, 0, down_flag));
+                            batch.push(make_mouse_input(0, 0, 0, up_flag));
+                            batch.push(make_mouse_input(0, 0, 0, down_flag));
+                            batch.push(make_mouse_input(0, 0, 0, up_flag));
+                        }
+                        _ => {
+                            batch.push(make_mouse_input(0, 0, 0, down_flag));
+                            batch.push(make_mouse_input(0, 0, 0, up_flag));
+                        }
+                    }
+                }
+                "scroll" => {
+                    if ev.dy != 0 {
+                        batch.push(make_mouse_input(0, 0, ev.dy as u32, MOUSEEVENTF_WHEEL));
+                    }
+                    if ev.dx != 0 {
+                        batch.push(make_mouse_input(0, 0, ev.dx as u32, MOUSEEVENTF_HWHEEL));
+                    }
+                }
+                "text" => {
+                    if let Some(ref txt) = ev.text {
+                        for ch in txt.encode_utf16() {
+                            if ch == '\n' as u16 || ch == '\r' as u16 {
+                                batch.push(make_vk_input(VK_RETURN, false, false));
+                                batch.push(make_vk_input(VK_RETURN, true, false));
+                            } else {
+                                batch.push(INPUT {
+                                    r#type: INPUT_KEYBOARD,
+                                    Anonymous: INPUT_0 {
+                                        ki: KEYBDINPUT {
+                                            wVk: VIRTUAL_KEY(0),
+                                            wScan: ch,
+                                            dwFlags: KEYEVENTF_UNICODE,
+                                            time: 0,
+                                            dwExtraInfo: 0,
+                                        },
+                                    },
+                                });
+                                batch.push(INPUT {
+                                    r#type: INPUT_KEYBOARD,
+                                    Anonymous: INPUT_0 {
+                                        ki: KEYBDINPUT {
+                                            wVk: VIRTUAL_KEY(0),
+                                            wScan: ch,
+                                            dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                            time: 0,
+                                            dwExtraInfo: 0,
+                                        },
+                                    },
+                                });
+                            }
+                        }
+                    }
+                }
+                "key" => {
+                    if let Some((vk, ext)) = ev.key.as_deref().and_then(map_named_vk) {
+                        let mod_vks: Vec<VIRTUAL_KEY> = ev
+                            .mods
+                            .iter()
+                            .filter_map(|m| match m.as_str() {
+                                "ctrl" => Some(VK_CONTROL),
+                                "alt" => Some(VK_MENU),
+                                "shift" => Some(VK_SHIFT),
+                                "meta" => Some(VK_LWIN),
+                                _ => None,
+                            })
+                            .collect();
+                        for &mvk in &mod_vks {
+                            batch.push(make_vk_input(mvk, false, mvk == VK_LWIN));
+                        }
+                        batch.push(make_vk_input(vk, false, ext));
+                        batch.push(make_vk_input(vk, true, ext));
+                        for &mvk in mod_vks.iter().rev() {
+                            batch.push(make_vk_input(mvk, true, mvk == VK_LWIN));
+                        }
+                    }
+                }
+                "media" => {
+                    let vk = match ev.media.as_deref().unwrap_or("") {
+                        "play_pause" => Some(VK_MEDIA_PLAY_PAUSE),
+                        "next" => Some(VK_MEDIA_NEXT_TRACK),
+                        "prev" => Some(VK_MEDIA_PREV_TRACK),
+                        "vol_up" => Some(VK_VOLUME_UP),
+                        "vol_down" => Some(VK_VOLUME_DOWN),
+                        "mute" => Some(VK_VOLUME_MUTE),
+                        _ => None,
+                    };
+                    if let Some(vk) = vk {
+                        batch.push(make_vk_input(vk, false, true));
+                        batch.push(make_vk_input(vk, true, true));
+                    }
+                }
+                "lock" => {
+                    want_lock = true;
+                }
+                _ => {}
+            }
+        }
+
+        let mut ok = true;
+        if !batch.is_empty() {
+            let sent = unsafe { SendInput(&batch, size_of::<INPUT>() as i32) };
+            ok = sent > 0;
+        }
+        if want_lock {
+            let _ = unsafe { LockWorkStation() };
+        }
+        ok
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2140,11 +2362,15 @@ mod imp {
     pub fn is_start_on_login_enabled() -> bool {
         false
     }
+
+    pub fn inject_continuity_input(_events: &[crate::continuity::ContinuityInputEvent]) -> bool {
+        false
+    }
 }
 
 pub use imp::{
     configure_overlay_window_styles, extract_shell_thumbnail_jpeg, get_cursor_pos,
-    hide_overlay_click_through,
+    hide_overlay_click_through, inject_continuity_input,
     install_overlay_noactivate_subclass, is_overlay_click_through, is_start_on_login_enabled,
     is_system_dark_mode, launch_installer_exe, open_external_url, open_path, primary_monitor_bounds, primary_work_area,
     read_clipboard_image_png, read_clipboard_text, refresh_explorer,

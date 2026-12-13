@@ -656,6 +656,7 @@ pub fn build_router(state: Arc<ReceiverShared>) -> Router {
         .route(paths::CLIPBOARD_SYNC, post(handle_clipboard))
         .route(paths::PEER_CLIPBOARD_IMAGE, post(handle_clipboard_image))
         .route(paths::CLIPBOARD_IMAGE, post(handle_clipboard_image))
+        .route(paths::CONTINUITY_INPUT, post(handle_continuity_input))
         .fallback(|| async {
             json_resp(
                 StatusCode::NOT_FOUND,
@@ -2526,5 +2527,57 @@ async fn handle_clipboard_image(
     json_resp(
         StatusCode::OK,
         serde_json::json!({ "ok": true, "hash": hash }),
+    )
+}
+
+async fn handle_continuity_input(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if body.len() > 16 * 1024 {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "ok": false, "error": "Input payload exceeds 16 KB" }),
+        );
+    }
+    let (auth_ok, _sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    let payload: crate::continuity::ContinuityInputPayload = match serde_json::from_slice(&body) {
+        Ok(p) => p,
+        Err(_) => {
+            return json_resp(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "ok": false, "error": "Invalid input payload" }),
+            );
+        }
+    };
+    let events = match payload.into_sanitized_events() {
+        Ok(evs) => evs,
+        Err(msg) => {
+            return json_resp(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "ok": false, "error": msg }),
+            );
+        }
+    };
+    let count = events.len();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::win32_native::inject_continuity_input(&events);
+    })
+    .await;
+
+    json_resp(
+        StatusCode::OK,
+        serde_json::json!({ "ok": true, "applied": count }),
     )
 }

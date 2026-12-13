@@ -33,6 +33,7 @@ import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.service.VelaNfcHceService
 import com.veladrop.app.service.VelaService
 import com.veladrop.app.ui.components.ThumbMemoryCache
+import com.veladrop.app.ui.screens.TrackpadRemoteScreen
 import com.veladrop.app.ui.screens.VelaHomeScreen
 import com.veladrop.app.ui.screens.PermissionStatusItem
 import com.veladrop.app.ui.theme.VelaTheme
@@ -58,6 +59,7 @@ class MainActivity : ComponentActivity() {
     private var nfcWriteStatus by mutableStateOf<String?>(null)
     private var nfcWriteSuccess by mutableStateOf(false)
     private var showPermissionDialog by mutableStateOf(false)
+    private var trackpadTarget by mutableStateOf<DeviceRecord?>(null)
     private var runtimePromptAttempts = 0
 
     private val runtimePermissionLauncher = registerForActivityResult(
@@ -394,10 +396,21 @@ class MainActivity : ComponentActivity() {
                     onDismissOutgoingBatch = {
                         app.repository.setOutgoingBatch(null)
                     },
+                    onOpenTrackpadRemote = { target ->
+                        trackpadTarget = target
+                    },
                     onSimulateIncomingPreview = {
                         VelaService.start(this, VelaService.ACTION_SIMULATE_INCOMING)
                     },
                 )
+                trackpadTarget?.let { target ->
+                    TrackpadRemoteScreen(
+                        target = target,
+                        continuityClient = app.continuityClient,
+                        haptics = app.haptics,
+                        onClose = { trackpadTarget = null },
+                    )
+                }
             }
         }
     }

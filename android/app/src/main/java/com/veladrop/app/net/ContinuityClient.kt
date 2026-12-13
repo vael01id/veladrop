@@ -1,0 +1,109 @@
+package com.veladrop.app.net
+
+import com.veladrop.app.protocol.ContinuityInputEvent
+import com.veladrop.app.protocol.ContinuityInputPayload
+import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.ProtocolConstants
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Lightweight Continuity transport client built on top of Vela's existing pinned TLS peer pool.
+ * Allocates zero background work when idle.
+ */
+class ContinuityClient(
+    private val transferEngine: BeamTransferEngine,
+) {
+    private val json = ProtocolConstants.json
+
+    suspend fun sendInputEvent(target: DeviceRecord, event: ContinuityInputEvent): Result<Unit> {
+        val body = json.encodeToString(ContinuityInputPayload(batch = listOf(event)))
+        return transferEngine.postAuthenticatedJson(target, ProtocolConstants.PATH_CONTINUITY_INPUT, body)
+            .map { Unit }
+    }
+
+    suspend fun sendInputBatch(target: DeviceRecord, events: List<ContinuityInputEvent>): Result<Unit> {
+        if (events.isEmpty()) return Result.success(Unit)
+        val body = json.encodeToString(ContinuityInputPayload(batch = events.take(32)))
+        return transferEngine.postAuthenticatedJson(target, ProtocolConstants.PATH_CONTINUITY_INPUT, body)
+            .map { Unit }
+    }
+
+    fun openTrackpadSession(
+        target: DeviceRecord,
+        onError: (String) -> Unit = {},
+    ): TrackpadSession = TrackpadSession(this, target, onError)
+
+    /**
+     * Active trackpad coalescer: accumulates fractional move/scroll deltas and flushes over TLS
+     * keep-alive every ~18ms only when non-zero deltas exist. Destroyed immediately on screen close.
+     */
+    class TrackpadSession(
+        private val client: ContinuityClient,
+        private val target: DeviceRecord,
+        private val onError: (String) -> Unit,
+    ) {
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val pendingMoveX = AtomicInteger(0)
+        private val pendingMoveY = AtomicInteger(0)
+        private val pendingScrollX = AtomicInteger(0)
+        private val pendingScrollY = AtomicInteger(0)
+        private var flushJob: Job? = null
+
+        init {
+            flushJob = scope.launch {
+                while (isActive) {
+                    val mx = pendingMoveX.getAndSet(0)
+                    val my = pendingMoveY.getAndSet(0)
+                    val sx = pendingScrollX.getAndSet(0)
+                    val sy = pendingScrollY.getAndSet(0)
+                    if (mx != 0 || my != 0 || sx != 0 || sy != 0) {
+                        val batch = ArrayList<ContinuityInputEvent>(2)
+                        if (mx != 0 || my != 0) {
+                            batch += ContinuityInputEvent(kind = "move", dx = mx, dy = my)
+                        }
+                        if (sx != 0 || sy != 0) {
+                            batch += ContinuityInputEvent(kind = "scroll", dx = sx, dy = sy)
+                        }
+                        client.sendInputBatch(target, batch).onFailure { err ->
+                            onError(err.message ?: "Connection failed")
+                        }
+                    }
+                    delay(18L)
+                }
+            }
+        }
+
+        fun enqueueMove(dx: Int, dy: Int) {
+            if (dx != 0) pendingMoveX.addAndGet(dx)
+            if (dy != 0) pendingMoveY.addAndGet(dy)
+        }
+
+        fun enqueueScroll(dx: Int, dy: Int) {
+            if (dx != 0) pendingScrollX.addAndGet(dx)
+            if (dy != 0) pendingScrollY.addAndGet(dy)
+        }
+
+        fun sendImmediate(event: ContinuityInputEvent) {
+            scope.launch {
+                client.sendInputEvent(target, event).onFailure { err ->
+                    onError(err.message ?: "Input failed")
+                }
+            }
+        }
+
+        fun close() {
+            flushJob?.cancel()
+            flushJob = null
+            scope.cancel()
+        }
+    }
+}

@@ -2061,3 +2061,113 @@ async fn incoming_batch_retry_clears_error_and_final_error_completes_batch() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn continuity_input_endpoint_enforces_auth_tls_and_validation() {
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("continuity-input");
+    let cfg = make_test_config(&dir);
+    let tls_id = ensure_tls_identity(&cfg.tls_cert_path, &cfg.tls_key_path, &cfg.device_id);
+    let fp = tls_id.cert_fingerprint.clone();
+    let secret = "paired-secret-106b".to_string();
+    let peer_rec = PairedDeviceRecord {
+        device_id: "phone-106b".to_string(),
+        name: "Pixel".to_string(),
+        kind: DeviceKind::Phone,
+        shared_secret: secret.clone(),
+        lan_ip: "127.0.0.1".to_string(),
+        tailscale_ip: String::new(),
+        http_port: 3103,
+        https_port: Some(3113),
+        cert_fingerprint: Some(fp.clone()),
+        accent_color: "#0A59F7".to_string(),
+        paired_at: now_ms(),
+    };
+    let peer_for_id = peer_rec.clone();
+    let peer_for_tok = peer_rec.clone();
+    let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+    let shared = ReceiverShared::new(
+        cfg.clone(),
+        Arc::new(RwLock::new(cfg.drop_dir.clone())),
+        tls_id,
+        Arc::new(WebDropManager::new(|| {})),
+        ev_tx,
+        move |id| (id == peer_for_id.device_id).then(|| peer_for_id.clone()),
+        move |tok| (tok == peer_for_tok.shared_secret).then(|| peer_for_tok.clone()),
+        || false,
+        || (false, 0),
+    );
+    let (http_port, https_port) = start_dual_servers(shared).await.unwrap();
+
+    let json_hdrs = vec![("content-type".to_string(), "application/json".to_string())];
+    let auth_hdrs = vec![
+        ("content-type".to_string(), "application/json".to_string()),
+        (headers::TOKEN.to_string(), secret.clone()),
+        (headers::SENDER_ID.to_string(), "phone-106b".to_string()),
+    ];
+
+    // 1. Unauthenticated request rejected (401)
+    let unauth = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::CONTINUITY_INPUT,
+        &json_hdrs,
+        Bytes::from_static(br#"{"kind":"move","dx":0,"dy":0}"#),
+        None,
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(unauth.status, 401);
+
+    // 2. Plain HTTP rejected for TLS-pinned peer (426)
+    let plain = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::CONTINUITY_INPUT,
+        &auth_hdrs,
+        Bytes::from_static(br#"{"kind":"move","dx":0,"dy":0}"#),
+        None,
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(plain.status, 426);
+
+    // 3. Authenticated pinned TLS request with zero-delta move succeeds cleanly
+    let ok = send_http_request(
+        "127.0.0.1",
+        https_port,
+        Method::POST,
+        paths::CONTINUITY_INPUT,
+        &auth_hdrs,
+        Bytes::from_static(br#"{"batch":[{"kind":"move","dx":0,"dy":0}]}"#),
+        Some(fp.as_str()),
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.status, 200);
+    let parsed: serde_json::Value = serde_json::from_slice(&ok.body).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["applied"], 1);
+
+    // 4. Invalid kind rejected (400)
+    let bad = send_http_request(
+        "127.0.0.1",
+        https_port,
+        Method::POST,
+        paths::CONTINUITY_INPUT,
+        &auth_hdrs,
+        Bytes::from_static(br#"{"kind":"shell_exec"}"#),
+        Some(fp.as_str()),
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad.status, 400);
+
+    let _ = fs::remove_dir_all(&dir);
+}

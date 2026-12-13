@@ -1340,6 +1340,151 @@ pub fn extract_shell_thumbnail_jpeg(_abs_path: &str, _max_px: i32) -> Option<Str
     None
 }
 
+pub fn inject_continuity_input(events: &[crate::continuity::ContinuityInputEvent]) -> bool {
+    let mut handled = false;
+    for ev in events {
+        match ev.kind.as_str() {
+            "move" => {
+                if ev.dx != 0 || ev.dy != 0 {
+                    let ok = std::process::Command::new("xdotool")
+                        .args(["mousemove_relative", "--", &ev.dx.to_string(), &ev.dy.to_string()])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                        || std::process::Command::new("ydotool")
+                            .args(["mousemove", "-x", &ev.dx.to_string(), "-y", &ev.dy.to_string()])
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false);
+                    handled |= ok;
+                }
+            }
+            "click" => {
+                let xbtn = match ev.button.as_deref().unwrap_or("left") {
+                    "right" => "3",
+                    "middle" => "2",
+                    _ => "1",
+                };
+                let act = ev.action.as_deref().unwrap_or("tap");
+                let mut cmd = std::process::Command::new("xdotool");
+                match act {
+                    "down" => {
+                        cmd.args(["mousedown", xbtn]);
+                    }
+                    "up" => {
+                        cmd.args(["mouseup", xbtn]);
+                    }
+                    "double" => {
+                        cmd.args(["click", "--repeat", "2", xbtn]);
+                    }
+                    _ => {
+                        cmd.args(["click", xbtn]);
+                    }
+                }
+                if cmd.status().map(|s| s.success()).unwrap_or(false) {
+                    handled = true;
+                }
+            }
+            "scroll" => {
+                if ev.dy != 0 {
+                    let btn = if ev.dy > 0 { "4" } else { "5" };
+                    let steps = (ev.dy.abs() / 60).clamp(1, 8).to_string();
+                    if std::process::Command::new("xdotool")
+                        .args(["click", "--repeat", &steps, btn])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                    {
+                        handled = true;
+                    }
+                }
+            }
+            "text" => {
+                if let Some(ref txt) = ev.text {
+                    if std::process::Command::new("xdotool")
+                        .args(["type", "--clearmodifiers", "--", txt])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                    {
+                        handled = true;
+                    }
+                }
+            }
+            "key" => {
+                if let Some(ref k) = ev.key {
+                    let mut combo = String::new();
+                    for m in &ev.mods {
+                        let xm = match m.as_str() {
+                            "ctrl" => "ctrl+",
+                            "alt" => "alt+",
+                            "shift" => "shift+",
+                            "meta" => "super+",
+                            _ => "",
+                        };
+                        combo.push_str(xm);
+                    }
+                    let xk = match k.as_str() {
+                        "enter" | "return" => "Return",
+                        "backspace" | "bksp" => "BackSpace",
+                        "tab" => "Tab",
+                        "escape" | "esc" => "Escape",
+                        "space" => "space",
+                        "delete" | "del" => "Delete",
+                        "up" => "Up",
+                        "down" => "Down",
+                        "left" => "Left",
+                        "right" => "Right",
+                        other => other,
+                    };
+                    combo.push_str(xk);
+                    if std::process::Command::new("xdotool")
+                        .args(["key", &combo])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                    {
+                        handled = true;
+                    }
+                }
+            }
+            "media" => {
+                let sym = match ev.media.as_deref().unwrap_or("") {
+                    "play_pause" => Some("XF86AudioPlay"),
+                    "next" => Some("XF86AudioNext"),
+                    "prev" => Some("XF86AudioPrev"),
+                    "vol_up" => Some("XF86AudioRaiseVolume"),
+                    "vol_down" => Some("XF86AudioLowerVolume"),
+                    "mute" => Some("XF86AudioMute"),
+                    _ => None,
+                };
+                if let Some(sym) = sym {
+                    if std::process::Command::new("xdotool")
+                        .args(["key", sym])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                    {
+                        handled = true;
+                    }
+                }
+            }
+            "lock" => {
+                if std::process::Command::new("loginctl")
+                    .args(["lock-session"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+                {
+                    handled = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    handled
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

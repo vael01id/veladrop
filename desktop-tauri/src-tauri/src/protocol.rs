@@ -47,6 +47,7 @@ pub mod paths {
     pub const WEB_DROP_UPLOAD: &str = "/drop/upload";
     pub const WEB_DROP_CLIPBOARD: &str = "/drop/clipboard";
     pub const GUEST_REQUEST: &str = "/guest/request";
+    pub const CONTINUITY_INPUT: &str = "/continuity/input";
 }
 
 pub mod headers {

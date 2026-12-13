@@ -29,6 +29,7 @@ import com.veladrop.app.data.ProximityNearbyBanner
 import com.veladrop.app.data.QuickBeamItem
 import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.BleProximityManager
+import com.veladrop.app.net.ContinuityClient
 import com.veladrop.app.net.VelaWsClient
 import com.veladrop.app.net.LanDiscoveryManager
 import com.veladrop.app.net.LocalHttpReceiver
@@ -104,6 +105,8 @@ class VelaApp : Application() {
     lateinit var httpReceiver: LocalHttpReceiver
         private set
     lateinit var transferEngine: BeamTransferEngine
+        private set
+    lateinit var continuityClient: ContinuityClient
         private set
     lateinit var clipboardSync: PassiveClipboardSyncManager
         private set
@@ -217,6 +220,7 @@ class VelaApp : Application() {
             repo = repository,
             wsClient = wsClient,
         )
+        continuityClient = ContinuityClient(transferEngine)
 
         clipboardSync = PassiveClipboardSyncManager(this, appScope)
         bleProximity = BleProximityManager(

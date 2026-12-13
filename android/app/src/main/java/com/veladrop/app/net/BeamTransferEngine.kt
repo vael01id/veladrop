@@ -133,6 +133,77 @@ class BeamTransferEngine(
         runCatching { sharedPool.evictAll() }
     }
 
+    suspend fun postAuthenticatedJson(
+        target: DeviceRecord,
+        path: String,
+        jsonBody: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val token = repo.getPairedSecret(target.deviceId).orEmpty()
+        if (token.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Device not paired"))
+        }
+        val endpoints = endpointResolver.buildAuthenticatedEndpoints(target, path, isJson = true)
+        if (endpoints.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Target peer offline"))
+        }
+        var lastErr: Throwable = IllegalStateException("No reachable endpoint")
+        for (ep in endpoints) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(ep.url)
+                    .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                endpointResolver.addAuthHeaders(reqBuilder, token)
+                ep.client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val respText = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        return@withContext Result.success(respText)
+                    }
+                    lastErr = IllegalStateException("HTTP ${resp.code}: $respText")
+                }
+            } catch (err: Throwable) {
+                lastErr = endpointResolver.wrapPinError(err)
+            }
+        }
+        Result.failure(lastErr)
+    }
+
+    suspend fun postAuthenticatedBinary(
+        target: DeviceRecord,
+        path: String,
+        bytes: ByteArray,
+        mime: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val token = repo.getPairedSecret(target.deviceId).orEmpty()
+        if (token.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Device not paired"))
+        }
+        val endpoints = endpointResolver.buildAuthenticatedEndpoints(target, path, isJson = false)
+        if (endpoints.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Target peer offline"))
+        }
+        var lastErr: Throwable = IllegalStateException("No reachable endpoint")
+        for (ep in endpoints) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(ep.url)
+                    .post(bytes.toRequestBody(mime.toMediaTypeOrNull()))
+                endpointResolver.addAuthHeaders(reqBuilder, token)
+                extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+                ep.client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val respText = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        return@withContext Result.success(respText)
+                    }
+                    lastErr = IllegalStateException("HTTP ${resp.code}: $respText")
+                }
+            } catch (err: Throwable) {
+                lastErr = endpointResolver.wrapPinError(err)
+            }
+        }
+        Result.failure(lastErr)
+    }
+
     suspend fun probePeerHealth(
         host: String,
         port: Int,

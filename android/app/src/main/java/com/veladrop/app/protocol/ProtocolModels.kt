@@ -58,6 +58,7 @@ object ProtocolConstants {
     const val PATH_PAIR_REQUEST = "/pair/request"
     const val PATH_PAIR_RESPOND = "/pair/respond"
     const val PATH_PAIR_UNPAIR = "/pair/unpair"
+    const val PATH_CONTINUITY_INPUT = "/continuity/input"
 
     const val DISCOVERY_UDP_PORT = 3105
     const val DISCOVERY_MULTICAST_ADDR = "239.255.42.99"
@@ -510,3 +511,37 @@ data class OutgoingBatchState(
     val shouldShowFloatingOverlay: Boolean
         get() = totalFiles > 1 || totalBytes >= 2L * 1024L * 1024L
 }
+
+@Serializable
+data class ContinuityInputEvent(
+    val kind: String,
+    val dx: Int = 0,
+    val dy: Int = 0,
+    val button: String? = null,
+    val action: String? = null,
+    val text: String? = null,
+    val key: String? = null,
+    val mods: List<String> = emptyList(),
+    val media: String? = null,
+)
+
+@Serializable
+data class ContinuityInputPayload(
+    val kind: String? = null,
+    val dx: Int = 0,
+    val dy: Int = 0,
+    val button: String? = null,
+    val action: String? = null,
+    val text: String? = null,
+    val key: String? = null,
+    val mods: List<String> = emptyList(),
+    val media: String? = null,
+    val batch: List<ContinuityInputEvent> = emptyList(),
+)
+
+@Serializable
+data class ContinuityAckResponse(
+    val ok: Boolean = false,
+    val applied: Int? = null,
+    val error: String? = null,
+)

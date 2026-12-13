@@ -2,6 +2,7 @@ pub mod ble;
 #[cfg(feature = "tauri-ui")]
 pub mod commands;
 pub mod config;
+pub mod continuity;
 pub mod core;
 pub mod discovery;
 #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
