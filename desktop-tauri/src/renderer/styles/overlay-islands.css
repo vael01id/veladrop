@@ -31,7 +31,7 @@
   will-change: transform, opacity;
 }
 
-/* Beat 1 (0-260ms): Portal opens alone — island strictly 0% hidden */
+/* Beat 1 (0-260ms): Portal opens alone, island strictly 0% hidden */
 .hmos-incoming-card.is-portal-hidden {
   opacity: 0;
   visibility: hidden;
@@ -497,13 +497,13 @@
 }
 
 .hmos-action-pill.primary {
-  background: var(--hmos-blue);
-  border-color: var(--hmos-blue);
-  color: #ffffff;
+  background: #f1f5f9;
+  border-color: #f1f5f9;
+  color: #090b0f;
 }
 
 .hmos-action-pill.primary:hover {
-  background: #084cd6;
+  background: #ffffff;
 }
 
 .hmos-drag-pill {
@@ -533,7 +533,7 @@
 }
 
 /* =========================================================
-   v9 CELESTIAL LIQUID ISLAND — COMPACT SCULPTED CAPSULES
+   v9 CELESTIAL LIQUID ISLAND: COMPACT SCULPTED CAPSULES
    ========================================================= */
 .island-batch-wrap {
   position: absolute;
@@ -981,15 +981,17 @@
 
 .island-stop-btn:hover,
 .island-stop-btn:active {
-  background: rgba(244, 114, 130, 0.18);
-  border-color: rgba(244, 114, 130, 0.30);
-  color: #fecdd3;
+  background: rgba(226, 232, 240, 0.16);
+  border-color: rgba(226, 232, 240, 0.28);
+  color: #f1f5f9;
   transform: scale(1.02);
 }
 
 .overlay-root[data-theme='light'] .island-stop-btn:hover,
 .overlay-root[data-theme='light'] .island-stop-btn:active {
-  color: #9f1239;
+  background: rgba(15, 23, 42, 0.12);
+  border-color: rgba(15, 23, 42, 0.24);
+  color: #0f172a;
 }
 
 .island-circle-btn.is-draggable {
@@ -1386,15 +1388,15 @@
 .vela-notif-card {
   position: relative;
   overflow: hidden;
-  padding: 10px 12px 11px;
-  border-radius: 16px;
-  background: rgba(20, 23, 30, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  color: #f5f7fa;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(17, 20, 27, 0.94);
+  border: 1px solid rgba(226, 232, 240, 0.10);
+  color: #f1f5f9;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.44);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   cursor: default;
   animation: passivePillSlide 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
@@ -1411,12 +1413,12 @@
   align-items: center;
   gap: 5px;
   font-size: 11px;
-  color: #8b95a5;
+  color: #94a3b8;
   min-width: 0;
 }
 
 .vela-notif-app {
-  color: #d6dde8;
+  color: #f1f5f9;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -1424,7 +1426,7 @@
 }
 
 .vela-notif-sep {
-  opacity: 0.55;
+  opacity: 0.5;
 }
 
 .vela-notif-device {
@@ -1435,11 +1437,11 @@
 
 .vela-notif-close {
   border: none;
-  background: rgba(255, 255, 255, 0.06);
-  color: #8b95a5;
+  background: rgba(226, 232, 240, 0.06);
+  color: #94a3b8;
   width: 22px;
   height: 22px;
-  border-radius: 7px;
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1448,14 +1450,14 @@
 }
 
 .vela-notif-close:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #f5f7fa;
+  background: rgba(226, 232, 240, 0.14);
+  color: #f1f5f9;
 }
 
 .vela-notif-title {
   font-size: 12.5px;
   font-weight: 600;
-  color: #f5f7fa;
+  color: #f1f5f9;
   line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
@@ -1464,7 +1466,7 @@
 
 .vela-notif-body {
   font-size: 12px;
-  color: #a6b0c0;
+  color: #94a3b8;
   line-height: 1.35;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1475,16 +1477,16 @@
 .vela-notif-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 3px;
+  gap: 8px;
+  margin-top: 2px;
 }
 
 .vela-notif-otp-btn,
 .vela-notif-reply-toggle {
   height: 26px;
-  padding: 0 9px;
+  padding: 0 10px;
   font-size: 11px;
-  border-radius: 8px;
+  border-radius: 10px;
   cursor: pointer;
 }
 
@@ -1497,7 +1499,7 @@
 .vela-notif-reply-form {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-top: 4px;
 }
 
@@ -1505,31 +1507,31 @@
   flex: 1;
   min-width: 0;
   height: 28px;
-  padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(11, 13, 18, 0.9);
-  color: #f5f7fa;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(226, 232, 240, 0.14);
+  background: #090b0f;
+  color: #f1f5f9;
   font-size: 12px;
   outline: none;
 }
 
 .vela-notif-reply-input:focus {
-  border-color: rgba(214, 221, 232, 0.45);
+  border-color: rgba(226, 232, 240, 0.36);
 }
 
 .vela-notif-send-btn {
   height: 28px;
   width: 28px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   flex-shrink: 0;
   cursor: pointer;
 }
 
 .vela-notif-error {
   font-size: 11px;
-  color: #e57373;
+  color: #cbd5e1;
 }
 
 .vela-notif-progress {
@@ -1538,7 +1540,7 @@
   right: 0;
   bottom: 0;
   height: 2px;
-  background: rgba(214, 221, 232, 0.45);
+  background: rgba(226, 232, 240, 0.40);
   transform-origin: left center;
   animation-name: velaNotifDrain;
   animation-timing-function: linear;
@@ -1569,11 +1571,11 @@
   display: inline-flex;
   align-items: center;
   gap: 12px;
-  padding: 6px 8px 6px 13px;
+  padding: 6px 8px 6px 14px;
   border-radius: 999px;
-  background: rgba(15, 18, 24, 0.92);
-  border: 1px solid rgba(214, 221, 232, 0.16);
-  color: #e6ebf2;
+  background: rgba(17, 20, 27, 0.94);
+  border: 1px solid rgba(226, 232, 240, 0.12);
+  color: #f1f5f9;
   font-size: 12px;
   pointer-events: auto;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
@@ -1582,27 +1584,27 @@
 .vela-remote-banner-info {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   white-space: nowrap;
 }
 
 .vela-remote-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
-  background: #d8e1ee;
-  box-shadow: 0 0 8px rgba(216, 225, 238, 0.65);
+  background: #f1f5f9;
+  box-shadow: 0 0 8px rgba(241, 245, 249, 0.60);
 }
 
 .vela-remote-title {
   font-weight: 600;
-  color: #f1f5fb;
+  color: #f1f5f9;
 }
 
 .vela-remote-chip {
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(216, 225, 238, 0.12);
+  background: rgba(226, 232, 240, 0.10);
   color: #cbd5e1;
   font-size: 10px;
   font-weight: 600;
@@ -1627,16 +1629,16 @@
   width: 26px;
   height: 26px;
   border-radius: 999px;
-  border: 1px solid rgba(214, 221, 232, 0.14);
-  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(226, 232, 240, 0.12);
+  background: rgba(226, 232, 240, 0.06);
   color: #cbd5e1;
   cursor: pointer;
 }
 
 .vela-remote-icon-btn.is-active,
 .vela-remote-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #f8fafc;
+  background: rgba(226, 232, 240, 0.16);
+  color: #f1f5f9;
 }
 
 .vela-remote-stop-btn {
@@ -1644,18 +1646,18 @@
   align-items: center;
   gap: 5px;
   height: 26px;
-  padding: 0 11px;
+  padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid rgba(226, 232, 240, 0.28);
-  background: #e2e8f0;
-  color: #0b0d11;
+  border: 1px solid transparent;
+  background: #f1f5f9;
+  color: #090b0f;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 620;
   cursor: pointer;
 }
 
 .vela-remote-stop-btn:hover {
-  background: #f8fafc;
+  background: #ffffff;
 }
 
 

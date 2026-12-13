@@ -9,41 +9,41 @@
   flex-direction: column;
   align-items: center;
   pointer-events: none;
-  /* Adaptive Celestial Liquid Island Tokens — Dark Smoked Obsidian Glass */
-  --island-bg: linear-gradient(180deg, rgba(16, 22, 36, 0.80) 0%, rgba(11, 15, 24, 0.76) 100%);
-  --island-unfurl-bg: linear-gradient(180deg, rgba(20, 28, 46, 0.94) 0%, rgba(12, 17, 28, 0.92) 100%);
-  --island-sliver-bg: linear-gradient(180deg, rgba(15, 21, 34, 0.66) 0%, rgba(10, 14, 24, 0.58) 100%);
-  --island-blur: blur(28px) saturate(1.45);
+  /* Adaptive Celestial Liquid Island Tokens - Dark Cool Slate-Obsidian Glass */
+  --island-bg: linear-gradient(180deg, rgba(17, 20, 27, 0.90) 0%, rgba(9, 11, 15, 0.88) 100%);
+  --island-unfurl-bg: linear-gradient(180deg, rgba(24, 28, 38, 0.96) 0%, rgba(17, 20, 27, 0.94) 100%);
+  --island-sliver-bg: linear-gradient(180deg, rgba(17, 20, 27, 0.72) 0%, rgba(9, 11, 15, 0.64) 100%);
+  --island-blur: blur(28px) saturate(1.2);
   --island-shadow:
-    0 20px 52px rgba(0, 0, 0, 0.52),
-    0 4px 16px rgba(0, 0, 0, 0.30);
+    0 20px 52px rgba(0, 0, 0, 0.56),
+    0 4px 16px rgba(0, 0, 0, 0.34);
   --island-rim-grad: radial-gradient(
     76% 120% at 50% 0%,
-    rgba(236, 246, 255, 0.78) 0%,
-    rgba(196, 226, 255, 0.30) 50%,
-    rgba(175, 205, 240, 0.14) 100%
+    rgba(241, 245, 249, 0.36) 0%,
+    rgba(226, 232, 240, 0.14) 52%,
+    rgba(226, 232, 240, 0.08) 100%
   );
   --island-inner-bloom: radial-gradient(
     68% 54% at 50% 0%,
-    rgba(215, 236, 255, 0.16) 0%,
-    rgba(195, 226, 255, 0.04) 55%,
+    rgba(241, 245, 249, 0.10) 0%,
+    rgba(226, 232, 240, 0.03) 55%,
     transparent 100%
   );
-  --island-text: #f4f8ff;
-  --island-text-muted: #9cb0ca;
-  --island-thumb-bg: rgba(255, 255, 255, 0.07);
-  --island-thumb-border: rgba(226, 240, 255, 0.14);
-  --island-thumb-glyph: #d8e7fa;
-  --island-btn-bg: rgba(255, 255, 255, 0.08);
-  --island-btn-hover: rgba(255, 255, 255, 0.15);
-  --island-btn-border: rgba(226, 240, 255, 0.12);
-  --island-btn-ink: #dce7f7;
-  --island-pearl-bg: rgba(242, 247, 255, 0.92);
+  --island-text: #f1f5f9;
+  --island-text-muted: #94a3b8;
+  --island-thumb-bg: rgba(226, 232, 240, 0.06);
+  --island-thumb-border: rgba(226, 232, 240, 0.10);
+  --island-thumb-glyph: #cbd5e1;
+  --island-btn-bg: rgba(226, 232, 240, 0.07);
+  --island-btn-hover: rgba(226, 232, 240, 0.14);
+  --island-btn-border: rgba(226, 232, 240, 0.10);
+  --island-btn-ink: #e2e8f0;
+  --island-pearl-bg: #f1f5f9;
   --island-pearl-hover: #ffffff;
-  --island-pearl-ink: #0b1120;
-  --island-track-bg: rgba(226, 240, 255, 0.10);
-  --island-ring-track: rgba(226, 240, 255, 0.14);
-  --island-divider: rgba(226, 240, 255, 0.10);
+  --island-pearl-ink: #090b0f;
+  --island-track-bg: rgba(226, 232, 240, 0.10);
+  --island-ring-track: rgba(226, 232, 240, 0.14);
+  --island-divider: rgba(226, 232, 240, 0.10);
 }
 
 .overlay-root[data-theme='light'] {
@@ -388,8 +388,8 @@
   top: 86px;
   z-index: 12;
   width: 316px;
-  padding: 13px 15px 12px;
-  border-radius: 22px;
+  padding: 12px 16px;
+  border-radius: 18px;
   pointer-events: auto;
   animation: portalEmerge 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -397,7 +397,7 @@
 .hmos-pair-top {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   position: relative;
   z-index: 2;
 }
@@ -405,7 +405,7 @@
 .hmos-pair-badge {
   width: 36px;
   height: 36px;
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--island-btn-bg);
   border: 1px solid var(--island-btn-border);
   color: var(--island-text);

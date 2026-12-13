@@ -2,11 +2,12 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default Vela capabilities for overlay and popover windows",
-  "windows": ["overlay", "popover"],
+  "windows": ["overlay", "popover", "mirror"],
   "permissions": [
     "core:default",
     "core:event:default",
     "core:window:default",
+    "core:window:allow-set-always-on-top",
     "core:webview:default",
     "dialog:default",
     "global-shortcut:default"

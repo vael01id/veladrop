@@ -1,8 +1,13 @@
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  Camera,
   ChevronLeft,
   Circle,
   Moon,
+  Pin,
+  PinOff,
   Power,
+  RotateCw,
   Square,
   Sun,
   Volume1,
@@ -15,6 +20,7 @@ import type { DesktopStateSnapshot } from '../../shared/ipc';
 const VLM1_HEADER_SIZE = 22;
 const FLAG_CONFIG = 1;
 const FLAG_KEYFRAME = 2;
+const HUD_IDLE_MS = 2200;
 
 function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(a.length + b.length);
@@ -26,14 +32,21 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
 export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
   const mirror = state.phoneMirror;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fallbackImgRef = useRef<HTMLImageElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const pointerDownRef = useRef(false);
   const lastMoveSentRef = useRef(0);
+  const hudTimerRef = useRef<number | null>(null);
+  const hudPinnedHoverRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const [decodedFps, setDecodedFps] = useState(0);
   const [decoderMode, setDecoderMode] = useState<'gpu' | 'fallback' | 'connecting'>('connecting');
   const [fallbackSrc, setFallbackSrc] = useState<string | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
   const streamUrl = mirror?.streamUrl ?? null;
   const fallbackUrl = mirror?.frameFallbackUrl ?? null;
@@ -41,6 +54,36 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', state.isDarkTheme ? 'dark' : 'light');
   }, [state.isDarkTheme]);
+
+  useEffect(() => {
+    return () => {
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const flashToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 1800);
+  }, []);
+
+  const revealHud = useCallback((keepOpen = false) => {
+    setHudVisible(true);
+    if (hudTimerRef.current !== null) {
+      window.clearTimeout(hudTimerRef.current);
+      hudTimerRef.current = null;
+    }
+    if (!keepOpen && !hudPinnedHoverRef.current) {
+      hudTimerRef.current = window.setTimeout(() => {
+        hudTimerRef.current = null;
+        if (!hudPinnedHoverRef.current) setHudVisible(false);
+      }, HUD_IDLE_MS);
+    }
+  }, []);
 
   // WebCodecs GPU VideoDecoder stream consumer (or PNG fallback when WebCodecs is unavailable)
   useEffect(() => {
@@ -71,11 +114,6 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
     let configured = false;
     let waitingForKeyframe = true;
     let cachedConfig: Uint8Array | null = null;
-    let frameCount = 0;
-    let fpsTimer = window.setInterval(() => {
-      setDecodedFps(frameCount);
-      frameCount = 0;
-    }, 1000);
 
     const ensureDecoder = (codecId: number, width: number, height: number): VideoDecoder => {
       if (decoder && decoder.state !== 'closed' && configured) return decoder;
@@ -96,16 +134,12 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
               canvas.height = frame.displayHeight;
             }
             const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-            }
+            if (ctx) ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
           }
           frame.close();
-          frameCount += 1;
           setDecoderMode('gpu');
         },
-        error: (err) => {
-          setStreamError(`Decoder reset: ${err.message}`);
+        error: () => {
           configured = false;
           waitingForKeyframe = true;
         },
@@ -128,7 +162,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
         setStreamError(null);
         const resp = await fetch(streamUrl, { signal: abort.signal });
         if (!resp.ok || !resp.body) {
-          throw new Error(`Stream HTTP ${resp.status}`);
+          throw new Error('Stream unavailable');
         }
         const reader = resp.body.getReader();
         let pending: Uint8Array = new Uint8Array(0);
@@ -141,14 +175,12 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
           pending = pending.length === 0 ? value : concatBytes(pending, value);
 
           while (pending.length >= VLM1_HEADER_SIZE) {
-            // Verify VLM1 magic
             if (
               pending[0] !== 0x56 ||
               pending[1] !== 0x4c ||
               pending[2] !== 0x4d ||
               pending[3] !== 0x31
             ) {
-              // Resync to next VLM1 magic
               let nextIdx = -1;
               for (let i = 1; i + 3 < pending.length; i++) {
                 if (
@@ -175,9 +207,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
             const ptsUs = ptsHi * 4294967296 + ptsLo;
             const payloadLen = view.getUint32(18, false);
 
-            if (pending.length < VLM1_HEADER_SIZE + payloadLen) {
-              break;
-            }
+            if (pending.length < VLM1_HEADER_SIZE + payloadLen) break;
 
             const payload = pending.slice(VLM1_HEADER_SIZE, VLM1_HEADER_SIZE + payloadLen);
             pending = pending.subarray(VLM1_HEADER_SIZE + payloadLen);
@@ -193,45 +223,30 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
 
             const activeDecoder = ensureDecoder(codecId, width, height);
             if (activeDecoder.state !== 'configured') continue;
-
-            // Drop queued delta frames if decoder falls behind to keep latency < 45ms
-            if (activeDecoder.decodeQueueSize > 3 && !isKey) {
-              continue;
-            }
+            if (activeDecoder.decodeQueueSize > 3 && !isKey) continue;
 
             if (waitingForKeyframe) {
               if (!isKey) continue;
               const data = cachedConfig ? concatBytes(cachedConfig, payload) : payload;
-              activeDecoder.decode(
-                new EncodedVideoChunk({
-                  type: 'key',
-                  timestamp: ptsUs,
-                  data,
-                })
-              );
+              activeDecoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: ptsUs, data }));
               waitingForKeyframe = false;
             } else {
               const data = isKey && cachedConfig ? concatBytes(cachedConfig, payload) : payload;
               activeDecoder.decode(
-                new EncodedVideoChunk({
-                  type: isKey ? 'key' : 'delta',
-                  timestamp: ptsUs,
-                  data,
-                })
+                new EncodedVideoChunk({ type: isKey ? 'key' : 'delta', timestamp: ptsUs, data })
               );
             }
           }
         }
-      } catch (err) {
+      } catch {
         if (!abort.signal.aborted) {
-          setStreamError(err instanceof Error ? err.message : 'Mirror stream interrupted');
+          setStreamError('Connection interrupted');
         }
       }
     })();
 
     return () => {
       abort.abort();
-      window.clearInterval(fpsTimer);
       if (decoder && decoder.state !== 'closed') {
         try {
           decoder.close();
@@ -242,15 +257,24 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
     };
   }, [fallbackUrl, mirror?.active, streamUrl]);
 
-  const toNormCoords = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
-    const el = canvasRef.current ?? stageRef.current;
-    if (!el) return null;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    const x = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const y = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-    return { x, y };
-  }, []);
+  const toNormCoords = useCallback(
+    (clientX: number, clientY: number): { x: number; y: number } | null => {
+      const el =
+        decoderMode === 'fallback'
+          ? (fallbackImgRef.current ?? stageRef.current)
+          : (canvasRef.current ?? stageRef.current);
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const vx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const vy = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      if (rotation === 90) return { x: vy, y: 1 - vx };
+      if (rotation === 180) return { x: 1 - vx, y: 1 - vy };
+      if (rotation === 270) return { x: 1 - vy, y: vx };
+      return { x: vx, y: vy };
+    },
+    [decoderMode, rotation]
+  );
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
@@ -290,9 +314,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
       const pt = toNormCoords(e.clientX, e.clientY);
       if (!pt) return;
       const button = e.button === 2 ? 2 : e.button === 1 ? 4 : 1;
-      if (button === 1) {
-        pointerDownRef.current = false;
-      }
+      if (button === 1) pointerDownRef.current = false;
       void window.vela.mirrorInput({ kind: 'up', x: pt.x, y: pt.y, button });
     },
     [toNormCoords]
@@ -350,91 +372,238 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
     []
   );
 
+  const handleTogglePin = useCallback(async () => {
+    const next = !alwaysOnTop;
+    try {
+      await getCurrentWindow().setAlwaysOnTop(next);
+      setAlwaysOnTop(next);
+      flashToast(next ? 'Pinned on top' : 'Unpinned');
+    } catch {
+      flashToast('Always-on-top unavailable');
+    }
+  }, [alwaysOnTop, flashToast]);
+
+  const handleRotate = useCallback(() => {
+    setRotation((prev) => ((prev + 90) % 360) as 0 | 90 | 180 | 270);
+  }, []);
+
+  const handleScreenshot = useCallback(async () => {
+    const srcCanvas = canvasRef.current;
+    const srcImg = fallbackImgRef.current;
+    const width = decoderMode === 'fallback' ? (srcImg?.naturalWidth ?? 0) : (srcCanvas?.width ?? 0);
+    const height =
+      decoderMode === 'fallback' ? (srcImg?.naturalHeight ?? 0) : (srcCanvas?.height ?? 0);
+    if (width <= 0 || height <= 0) {
+      flashToast('No frame available');
+      return;
+    }
+
+    const out = document.createElement('canvas');
+    const swapped = rotation === 90 || rotation === 270;
+    out.width = swapped ? height : width;
+    out.height = swapped ? width : height;
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+
+    ctx.translate(out.width / 2, out.height / 2);
+    ctx.rotate((rotation * Math.PI) / 180);
+    if (decoderMode === 'fallback' && srcImg) {
+      ctx.drawImage(srcImg, -width / 2, -height / 2, width, height);
+    } else if (srcCanvas) {
+      ctx.drawImage(srcCanvas, -width / 2, -height / 2, width, height);
+    }
+
+    const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, 'image/png'));
+    if (!blob) return;
+
+    try {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        flashToast('Screenshot copied');
+        return;
+      }
+    } catch {
+      // Fallback to PNG download
+    }
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vela-mirror-${Date.now()}.png`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    flashToast('Screenshot saved');
+  }, [decoderMode, flashToast, rotation]);
+
   const screenOff = Boolean(mirror?.screenOff);
+  const deviceLabel = mirror?.deviceName || 'Phone';
+  const showStateOverlay = !mirror?.active || decoderMode === 'connecting' || Boolean(streamError);
+  const pillsVisible = hudVisible || showStateOverlay;
+  const isSideRotated = rotation === 90 || rotation === 270;
 
   return (
-    <div className="mirror-shell">
-      <header className="mirror-topbar">
-        <div className="mirror-title-group">
-          <span className={`mirror-dot ${mirror?.active ? 'is-live' : ''}`} />
-          <div className="mirror-title-copy">
-            <div className="mirror-title">{mirror?.deviceName || 'Android Phone'}</div>
-            <div className="mirror-sub">
-              {(mirror?.codec || 'h264').toUpperCase()}
-              {decoderMode === 'gpu' ? ' · GPU' : decoderMode === 'fallback' ? ' · Compat' : ''}
-              {decodedFps > 0 ? ` · ${decodedFps} fps` : ''}
-              {mirror?.engine === 'screenrecord' ? ' · sys' : ''}
-            </div>
-          </div>
+    <div
+      className="mirror-cinema-shell"
+      onMouseMove={(e) => {
+        const nearEdge = e.clientY <= 72 || e.clientY >= window.innerHeight - 72;
+        revealHud(nearEdge);
+      }}
+      onMouseLeave={() => {
+        if (!hudPinnedHoverRef.current && !showStateOverlay) setHudVisible(false);
+      }}
+    >
+      <div
+        className={`mirror-float-pill mirror-float-top ${pillsVisible ? 'is-visible' : ''}`}
+        onMouseEnter={() => {
+          hudPinnedHoverRef.current = true;
+          revealHud(true);
+        }}
+        onMouseLeave={() => {
+          hudPinnedHoverRef.current = false;
+          revealHud(false);
+        }}
+      >
+        <div className="mirror-pill-id">
+          <span className={`mirror-live-dot ${mirror?.active && !streamError ? 'is-live' : ''}`} />
+          <span className="mirror-pill-name">{deviceLabel}</span>
         </div>
-        <div className="mirror-top-actions">
-          <button
-            type="button"
-            className={`mirror-btn ${screenOff ? 'is-active' : ''}`}
-            title={screenOff ? 'Turn phone screen ON' : 'Turn phone screen OFF while mirroring'}
-            onClick={() => void window.vela.mirrorSetScreenOff(!screenOff)}
-          >
-            {screenOff ? <Sun size={14} /> : <Moon size={14} />}
-            <span>{screenOff ? 'Screen On' : 'Screen Off'}</span>
-          </button>
-          <button
-            type="button"
-            className="mirror-icon-btn"
-            title="Power / Wake"
-            onClick={() => sendNav('power')}
-          >
-            <Power size={14} />
-          </button>
-          <button
-            type="button"
-            className="mirror-icon-btn is-danger"
-            title="Stop Mirroring"
-            onClick={() => void window.vela.mirrorStop()}
-          >
-            <X size={14} />
-          </button>
-        </div>
-      </header>
+
+        <span className="mirror-pill-sep" />
+
+        <button
+          type="button"
+          className={`mirror-pill-btn ${screenOff ? 'is-active' : ''}`}
+          title={screenOff ? 'Turn phone screen on' : 'Turn phone screen off'}
+          onClick={() => void window.vela.mirrorSetScreenOff(!screenOff)}
+        >
+          {screenOff ? <Sun size={14} /> : <Moon size={14} />}
+        </button>
+
+        <button
+          type="button"
+          className="mirror-pill-btn"
+          title="Rotate 90 deg"
+          onClick={handleRotate}
+        >
+          <RotateCw size={14} />
+        </button>
+
+        <button
+          type="button"
+          className="mirror-pill-btn"
+          title="Screenshot"
+          onClick={() => void handleScreenshot()}
+        >
+          <Camera size={14} />
+        </button>
+
+        <button
+          type="button"
+          className={`mirror-pill-btn ${alwaysOnTop ? 'is-active' : ''}`}
+          title={alwaysOnTop ? 'Unpin window' : 'Pin always on top'}
+          onClick={() => void handleTogglePin()}
+        >
+          {alwaysOnTop ? <PinOff size={14} /> : <Pin size={14} />}
+        </button>
+
+        <button
+          type="button"
+          className="mirror-pill-btn"
+          title="Power / Wake"
+          onClick={() => sendNav('power')}
+        >
+          <Power size={14} />
+        </button>
+
+        <span className="mirror-pill-sep" />
+
+        <button
+          type="button"
+          className="mirror-pill-btn is-stop"
+          title="Disconnect"
+          onClick={() => void window.vela.mirrorStop()}
+        >
+          <X size={14} />
+        </button>
+      </div>
 
       <div
         ref={stageRef}
-        className="mirror-stage"
+        className="mirror-cinema-stage"
         tabIndex={0}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onContextMenu={(e) => e.preventDefault()}
       >
-        {decoderMode === 'fallback' && fallbackSrc ? (
-          <img
-            src={fallbackSrc}
-            alt="Phone Mirror"
-            className="mirror-canvas"
-            draggable={false}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onWheel={handleWheel}
-          />
-        ) : (
-          <canvas
-            ref={canvasRef}
-            className="mirror-canvas"
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onWheel={handleWheel}
-          />
-        )}
+        <div
+          className={`mirror-cinema-canvas-wrap ${isSideRotated ? 'is-rotated-side' : ''}`}
+          style={rotation !== 0 ? { transform: `rotate(${rotation}deg)` } : undefined}
+        >
+          {decoderMode === 'fallback' && fallbackSrc ? (
+            <img
+              ref={fallbackImgRef}
+              src={fallbackSrc}
+              alt="Phone Mirror"
+              className="mirror-cinema-canvas"
+              draggable={false}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onWheel={handleWheel}
+            />
+          ) : (
+            <canvas
+              ref={canvasRef}
+              className="mirror-cinema-canvas"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onWheel={handleWheel}
+            />
+          )}
+        </div>
 
-        {(!mirror?.active || (decoderMode === 'connecting' && !streamError)) && (
-          <div className="mirror-overlay-msg">
-            {mirror?.lastError || 'Connecting hardware video stream...'}
+        {showStateOverlay && (
+          <div className="mirror-state-overlay">
+            <div className="mirror-state-card">
+              {!streamError && !mirror?.lastError && <span className="mirror-pulse-ring" />}
+              <div className="mirror-state-title">
+                {streamError || mirror?.lastError
+                  ? 'Mirror Interrupted'
+                  : mirror?.active
+                    ? `Connecting to ${deviceLabel}`
+                    : 'Reconnecting...'}
+              </div>
+              <div className="mirror-state-sub">
+                {streamError ||
+                  mirror?.lastError ||
+                  'Waiting for your phone screen to start streaming.'}
+              </div>
+              <button
+                type="button"
+                className="mirror-state-btn"
+                onClick={() => void window.vela.mirrorStop()}
+              >
+                Disconnect
+              </button>
+            </div>
           </div>
         )}
-        {streamError && <div className="mirror-overlay-msg">{streamError}</div>}
       </div>
 
-      <footer className="mirror-navbar">
+      {toast && <div className="mirror-toast">{toast}</div>}
+
+      <div
+        className={`mirror-float-pill mirror-float-bottom ${pillsVisible ? 'is-visible' : ''}`}
+        onMouseEnter={() => {
+          hudPinnedHoverRef.current = true;
+          revealHud(true);
+        }}
+        onMouseLeave={() => {
+          hudPinnedHoverRef.current = false;
+          revealHud(false);
+        }}
+      >
         <button type="button" className="mirror-nav-btn" title="Back" onClick={() => sendNav('back')}>
           <ChevronLeft size={16} />
         </button>
@@ -449,7 +618,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
         >
           <Square size={12} />
         </button>
-        <span className="mirror-nav-sep" />
+        <span className="mirror-pill-sep" />
         <button
           type="button"
           className="mirror-nav-btn"
@@ -466,7 +635,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
         >
           <Volume2 size={15} />
         </button>
-      </footer>
+      </div>
     </div>
   );
 }
