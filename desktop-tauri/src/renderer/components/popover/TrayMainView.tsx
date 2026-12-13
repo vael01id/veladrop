@@ -1,6 +1,8 @@
 import {
+  Camera,
   Clipboard,
   CornerDownLeft,
+  FileScan,
   Folder,
   Laptop,
   QrCode,
@@ -49,6 +51,10 @@ export interface TrayMainViewProps {
   onSendClipboard: (dev: EnrichedDevice | null) => void;
   onPairNearby: (dev: EnrichedDevice) => void;
   onGuestSend: (dev: EnrichedDevice) => void;
+  onRequestContinuityCapture: (
+    dev: EnrichedDevice | null,
+    mode: 'photo' | 'document' | 'sketch'
+  ) => void;
   onOpenContextMenu: (deviceId: string, navIdx: number) => void;
   notice: string | null;
   actionsOpen: boolean;
@@ -93,6 +99,7 @@ export function TrayMainView({
   onSendClipboard,
   onPairNearby,
   onGuestSend,
+  onRequestContinuityCapture,
   onOpenContextMenu,
   notice,
   actionsOpen,
@@ -473,6 +480,38 @@ export function TrayMainView({
             </div>
           </section>
         )}
+
+        {/* CONTINUITY CAPTURE SECTION (only when an online paired phone is available) */}
+        {(() => {
+          const continuityPhone =
+            pairedOnline.find((d) => d.kind === 'phone' && d.deviceId === portalTargetId) ??
+            pairedOnline.find((d) => d.kind === 'phone') ??
+            null;
+          if (!continuityPhone) return null;
+          return (
+            <section className="tray-section">
+              <div className="tray-section-title">CONTINUITY · {continuityPhone.name}</div>
+              <div className="tray-continuity-bar">
+                <button
+                  type="button"
+                  className="tray-continuity-btn"
+                  onClick={() => onRequestContinuityCapture(continuityPhone, 'photo')}
+                >
+                  <Camera size={14} strokeWidth={1.75} />
+                  <span>Snap Photo</span>
+                </button>
+                <button
+                  type="button"
+                  className="tray-continuity-btn"
+                  onClick={() => onRequestContinuityCapture(continuityPhone, 'document')}
+                >
+                  <FileScan size={14} strokeWidth={1.75} />
+                  <span>Scan Doc</span>
+                </button>
+              </div>
+            </section>
+          );
+        })()}
 
         {/* QUICK ACTIONS SECTION */}
         <section className="tray-section">

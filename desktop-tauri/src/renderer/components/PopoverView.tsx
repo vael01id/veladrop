@@ -332,6 +332,28 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     [flashNotice]
   );
 
+  const handleRequestContinuityCapture = useCallback(
+    async (dev: EnrichedDevice | null, mode: 'photo' | 'document' | 'sketch') => {
+      if (!dev) {
+        flashNotice('Pair with an online phone first');
+        return;
+      }
+      const res = await window.vela.requestContinuityCapture(dev.deviceId, mode);
+      if (res.ok) {
+        const label =
+          mode === 'document'
+            ? 'Document scan requested'
+            : mode === 'sketch'
+              ? 'Sketch pad requested'
+              : 'Camera snap requested';
+        flashNotice(`${label} on ${dev.name}`);
+      } else {
+        flashNotice(res.error || 'Continuity request failed');
+      }
+    },
+    [flashNotice]
+  );
+
   const handlePairByIp = useCallback(
     async (e?: FormEvent) => {
       e?.preventDefault();
@@ -987,6 +1009,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onSendClipboard={(dev) => void handleSendClipboard(dev)}
           onPairNearby={(dev) => void handlePairNearby(dev)}
           onGuestSend={(dev) => void handleGuestSend(dev)}
+          onRequestContinuityCapture={(dev, mode) => void handleRequestContinuityCapture(dev, mode)}
           onOpenContextMenu={(deviceId, idx) => {
             if (idx >= 0) setSelectedIdx(idx);
             setActionTargetId(deviceId);

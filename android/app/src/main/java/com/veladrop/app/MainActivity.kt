@@ -422,6 +422,15 @@ class MainActivity : ComponentActivity() {
                     onOpenTrackpadRemote = { target ->
                         trackpadTarget = target
                     },
+                    onLaunchContinuityCapture = { target, mode ->
+                        startActivity(
+                            ContinuityCaptureActivity.createIntent(
+                                context = this,
+                                mode = mode,
+                                targetId = target.deviceId,
+                            ),
+                        )
+                    },
                     onSimulateIncomingPreview = {
                         VelaService.start(this, VelaService.ACTION_SIMULATE_INCOMING)
                     },

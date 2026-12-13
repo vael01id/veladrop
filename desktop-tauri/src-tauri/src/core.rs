@@ -4960,6 +4960,178 @@ impl VelaCore {
             } => {
                 self.handle_mirrored_notification(from_id, from_name, payload);
             }
+            ReceiverEvent::ContinuityCaptureUpload {
+                transfer_id,
+                from_id,
+                from_name,
+                mode,
+                filename,
+                mime,
+                size_bytes,
+                saved_path,
+                saved_folder,
+                thumb_base64,
+                clipboard_bytes,
+                via,
+            } => {
+                self.handle_continuity_capture_upload(
+                    transfer_id,
+                    from_id,
+                    from_name,
+                    mode,
+                    filename,
+                    mime,
+                    size_bytes,
+                    saved_path,
+                    saved_folder,
+                    thumb_base64,
+                    clipboard_bytes,
+                    via,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_continuity_capture_upload(
+        &self,
+        transfer_id: String,
+        from_id: String,
+        from_name: String,
+        mode: String,
+        filename: String,
+        mime: String,
+        size_bytes: u64,
+        saved_path: String,
+        saved_folder: String,
+        thumb_base64: Option<String>,
+        clipboard_bytes: Vec<u8>,
+        via: TransferVia,
+    ) {
+        let img_hash = sha256_hex(&clipboard_bytes);
+        {
+            let mut g = self.state.write().unwrap();
+            g.last_incoming_clip_img_hash = img_hash.clone();
+            g.last_observed_clip_img_hash = img_hash;
+            g.last_incoming_clip_img_at = now_ms();
+        }
+        if mode == "sketch" && mime.contains("png") {
+            let _ = win32_native::write_clipboard_image_png(&clipboard_bytes);
+        } else {
+            let _ = win32_native::write_clipboard_image_file(&saved_path);
+        }
+        if let Some(parent) = Path::new(&saved_path).parent() {
+            win32_native::refresh_explorer(&parent.to_string_lossy());
+        }
+
+        let sender_name = self
+            .state
+            .read()
+            .unwrap()
+            .paired_map
+            .get(&from_id)
+            .map(|p| p.name.clone())
+            .unwrap_or(from_name);
+        {
+            let mut g = self.state.write().unwrap();
+            g.overlay_mode = OverlayMode::Capsule;
+            g.incoming_closing = false;
+            g.active_incoming = Some(IncomingCapsuleState {
+                transfer_id: transfer_id.clone(),
+                from_id: from_id.clone(),
+                from_name: sender_name.clone(),
+                kind: TransferKind::Image,
+                filename: filename.clone(),
+                mime,
+                size_bytes,
+                received_bytes: size_bytes,
+                pct: 100,
+                via,
+                thumb_base64: thumb_base64.clone(),
+                saved_path: Some(saved_path.clone()),
+                saved_folder: (!saved_folder.is_empty()).then_some(saved_folder.clone()),
+                text_preview: Some(match mode.as_str() {
+                    "document" => "Document scan copied to clipboard".to_string(),
+                    "sketch" => "Transparent sketch PNG copied to clipboard".to_string(),
+                    _ => "Photo copied to clipboard".to_string(),
+                }),
+                full_text: None,
+                status: "complete".to_string(),
+                error: None,
+                started_at: now_ms(),
+                completed_at: Some(now_ms()),
+            });
+            g.push_history(TransferHistoryItem {
+                id: transfer_id,
+                direction: "in".to_string(),
+                peer_id: from_id,
+                peer_name: sender_name,
+                kind: TransferKind::Image,
+                filename,
+                size_bytes,
+                via,
+                saved_path: Some(saved_path),
+                saved_folder: (!saved_folder.is_empty()).then_some(saved_folder),
+                text_preview: None,
+                thumb_base64,
+                ok: true,
+                error: None,
+                timestamp: now_ms(),
+            });
+        }
+        self.sync_overlay_window();
+        self.broadcast_state();
+        self.schedule_incoming_auto_dismiss();
+    }
+
+    pub async fn request_continuity_capture(&self, target_id: &str, mode: &str) -> OkResult {
+        let Some(clean_mode) = crate::continuity::sanitize_capture_mode(mode) else {
+            return OkResult {
+                ok: false,
+                error: Some("Unsupported capture mode".to_string()),
+            };
+        };
+        let Some(target) = self.find_device(target_id) else {
+            return OkResult {
+                ok: false,
+                error: Some("Pair with a nearby phone first".to_string()),
+            };
+        };
+        if !target.paired.unwrap_or(false) {
+            return OkResult {
+                ok: false,
+                error: Some("Target device is not paired".to_string()),
+            };
+        }
+        let payload = crate::continuity::ContinuityCaptureRequestPayload {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            mode: clean_mode.to_string(),
+            from_id: self.config.device_id.clone(),
+            from_name: self.config.name.clone(),
+        };
+        match self
+            .sender
+            .post_json_to_peer(
+                &target,
+                paths::CONTINUITY_CAPTURE_REQUEST,
+                &payload,
+                4000,
+                true,
+            )
+            .await
+        {
+            Ok((status, _)) if (200..300).contains(&status) => OkResult {
+                ok: true,
+                error: None,
+            },
+            Ok((status, body)) => OkResult {
+                ok: false,
+                error: Some(format!("HTTP {status}: {body}")),
+            },
+            Err(err) => OkResult {
+                ok: false,
+                error: Some(err),
+            },
         }
     }
 

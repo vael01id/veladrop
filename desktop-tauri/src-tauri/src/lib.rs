@@ -139,6 +139,7 @@ pub fn run() {
             vela_dismiss_notification,
             vela_reply_notification,
             vela_copy_notification_otp,
+            vela_request_continuity_capture,
         ])
         .setup(move |app| {
             let core_state = app.state::<Arc<VelaCore>>();

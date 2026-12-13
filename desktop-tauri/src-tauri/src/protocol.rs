@@ -50,6 +50,8 @@ pub mod paths {
     pub const CONTINUITY_INPUT: &str = "/continuity/input";
     pub const CONTINUITY_NOTIFICATION: &str = "/continuity/notification";
     pub const CONTINUITY_NOTIFICATION_ACTION: &str = "/continuity/notification/action";
+    pub const CONTINUITY_CAPTURE_REQUEST: &str = "/continuity/capture/request";
+    pub const CONTINUITY_CAPTURE_UPLOAD: &str = "/continuity/capture/upload";
 }
 
 pub mod headers {
@@ -75,6 +77,8 @@ pub mod headers {
     pub const BATCH_TOTAL: &str = "x-vela-batch-total";
     pub const BATCH_TOTAL_BYTES: &str = "x-vela-batch-total-bytes";
     pub const CLIP_HASH: &str = "x-vela-clip-hash";
+    pub const CAPTURE_MODE: &str = "x-vela-capture-mode";
+    pub const CAPTURE_REQUEST_ID: &str = "x-vela-request-id";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -660,3 +660,12 @@ pub fn vela_copy_notification_otp(
 ) -> OkResult {
     core.copy_mirrored_otp(&from_id, &key, &otp)
 }
+
+#[tauri::command]
+pub async fn vela_request_continuity_capture(
+    core: State<'_, Arc<VelaCore>>,
+    target_id: String,
+    mode: String,
+) -> Result<OkResult, String> {
+    Ok(core.request_continuity_capture(&target_id, &mode).await)
+}

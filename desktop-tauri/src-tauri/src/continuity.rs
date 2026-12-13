@@ -9,6 +9,26 @@ pub const MAX_INPUT_TEXT_CHARS: usize = 512;
 pub const MAX_INPUT_DELTA: i32 = 1200;
 pub const MAX_MIRRORED_NOTIFICATIONS: usize = 3;
 pub const MIRRORED_NOTIFICATION_TTL_MS: u64 = 22_000;
+pub const MAX_CAPTURE_UPLOAD_BYTES: usize = 24 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuityCaptureRequestPayload {
+    pub request_id: String,
+    /// "photo" | "document" | "sketch"
+    pub mode: String,
+    pub from_id: String,
+    pub from_name: String,
+}
+
+pub fn sanitize_capture_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "photo" => Some("photo"),
+        "document" | "scan" => Some("document"),
+        "sketch" | "signature" => Some("sketch"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -27,6 +27,8 @@ object ProtocolConstants {
     const val HEADER_RECEIVED_BYTES = "X-Vela-Received-Bytes"
     const val HEADER_DROP_TOKEN = "X-Vela-Drop-Token"
     const val HEADER_DROP_SESSION = "X-Vela-Drop-Session"
+    const val HEADER_CAPTURE_MODE = "X-Vela-Capture-Mode"
+    const val HEADER_CAPTURE_REQUEST_ID = "X-Vela-Request-Id"
 
     const val HTTPS_PORT_OFFSET = 10
     const val CHUNK_THRESHOLD_BYTES = 25L * 1024L * 1024L
@@ -61,6 +63,8 @@ object ProtocolConstants {
     const val PATH_CONTINUITY_INPUT = "/continuity/input"
     const val PATH_CONTINUITY_NOTIFICATION = "/continuity/notification"
     const val PATH_CONTINUITY_NOTIFICATION_ACTION = "/continuity/notification/action"
+    const val PATH_CONTINUITY_CAPTURE_REQUEST = "/continuity/capture/request"
+    const val PATH_CONTINUITY_CAPTURE_UPLOAD = "/continuity/capture/upload"
 
     const val DISCOVERY_UDP_PORT = 3105
     const val DISCOVERY_MULTICAST_ADDR = "239.255.42.99"
@@ -568,4 +572,12 @@ data class NotificationActionPayload(
     val key: String,
     val action: String,
     val replyText: String? = null,
+)
+
+@Serializable
+data class ContinuityCaptureRequestPayload(
+    val requestId: String = "",
+    val mode: String = "photo",
+    val fromId: String = "",
+    val fromName: String = "",
 )

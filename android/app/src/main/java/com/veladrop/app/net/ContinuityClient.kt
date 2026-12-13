@@ -50,6 +50,31 @@ class ContinuityClient(
         ).map { Unit }
     }
 
+    suspend fun uploadContinuityCapture(
+        target: DeviceRecord,
+        mode: String,
+        filename: String,
+        mime: String,
+        bytes: ByteArray,
+        requestId: String = "",
+    ): Result<Unit> {
+        val headers = buildMap {
+            put(ProtocolConstants.HEADER_CAPTURE_MODE, mode)
+            put(ProtocolConstants.HEADER_FILENAME, filename)
+            put(ProtocolConstants.HEADER_MIME, mime)
+            if (requestId.isNotBlank()) {
+                put(ProtocolConstants.HEADER_CAPTURE_REQUEST_ID, requestId)
+            }
+        }
+        return transferEngine.postAuthenticatedBinary(
+            target = target,
+            path = ProtocolConstants.PATH_CONTINUITY_CAPTURE_UPLOAD,
+            bytes = bytes,
+            mime = mime,
+            extraHeaders = headers,
+        ).map { Unit }
+    }
+
     fun openTrackpadSession(
         target: DeviceRecord,
         onError: (String) -> Unit = {},

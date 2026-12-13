@@ -1588,3 +1588,38 @@
   opacity: 0.45;
   transition: opacity 150ms ease;
 }
+
+/* Continuity Phase 1 quick trigger bar (strictly monochrome, scroll-safe flex-shrink: 0) */
+.tray-continuity-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 4px;
+  flex-shrink: 0;
+}
+
+.tray-continuity-btn {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--tray-divider);
+  background: var(--tray-card);
+  color: var(--tray-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.tray-continuity-btn:hover {
+  background: var(--tray-hover);
+  border-color: rgba(255, 255, 255, 0.16);
+}

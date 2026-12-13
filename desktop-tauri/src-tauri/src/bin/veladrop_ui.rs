@@ -1066,6 +1066,20 @@ async fn vela_copy_notification_otp(
         .await
 }
 
+#[tauri::command]
+async fn vela_request_continuity_capture(
+    client: State<'_, Arc<UiBridgeClient>>,
+    target_id: String,
+    mode: String,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_request_continuity_capture",
+            serde_json::json!({ "targetId": target_id, "mode": mode }),
+        )
+        .await
+}
+
 #[cfg(target_os = "linux")]
 fn main() {
     let (client, read_stream) = match UiBridgeClient::connect() {
@@ -1163,6 +1177,7 @@ fn main() {
             vela_dismiss_notification,
             vela_reply_notification,
             vela_copy_notification_otp,
+            vela_request_continuity_capture,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();

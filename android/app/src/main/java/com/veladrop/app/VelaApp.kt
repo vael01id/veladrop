@@ -212,6 +212,9 @@ class VelaApp : Application() {
             onGuestRequestPrompt = {
                 haptics.hoverTick()
             },
+            onContinuityCaptureRequest = { fromId, fromName, requestId, mode ->
+                handleContinuityCaptureRequest(fromId, fromName, requestId, mode)
+            },
         )
 
         transferEngine = BeamTransferEngine(
@@ -257,6 +260,58 @@ class VelaApp : Application() {
     fun releaseSfxIfInitialized() {
         if (sfxPlayerLazy.isInitialized()) {
             sfxPlayerLazy.value.release()
+        }
+    }
+
+    fun handleContinuityCaptureRequest(
+        fromId: String,
+        fromName: String,
+        requestId: String,
+        mode: String,
+    ) {
+        val launchIntent = ContinuityCaptureActivity.createIntent(
+            context = this,
+            mode = mode,
+            targetId = fromId,
+            requestId = requestId,
+        )
+        val canStartDirectly = repository.mainActivityVisible.value || Settings.canDrawOverlays(this)
+        if (canStartDirectly) {
+            mainHandler.post {
+                runCatching { startActivity(launchIntent) }
+            }
+            return
+        }
+        // Fallback high-priority notification for Android 10+ background activity launch restrictions
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val channelId = "vela_continuity_capture"
+            val ch = android.app.NotificationChannel(
+                channelId,
+                "Continuity Requests",
+                android.app.NotificationManager.IMPORTANCE_HIGH,
+            )
+            nm.createNotificationChannel(ch)
+            val pi = android.app.PendingIntent.getActivity(
+                this,
+                requestId.hashCode(),
+                launchIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val label = when (mode) {
+                ContinuityCaptureActivity.MODE_DOCUMENT -> "Document Scan"
+                ContinuityCaptureActivity.MODE_SKETCH -> "Sketch & Signature"
+                else -> "Camera Photo"
+            }
+            val notif = androidx.core.app.NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(R.drawable.ic_qs_vela)
+                .setContentTitle("$fromName requested $label")
+                .setContentText("Tap to open on this phone")
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(9412, notif)
         }
     }
 

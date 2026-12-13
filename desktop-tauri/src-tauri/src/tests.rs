@@ -2230,3 +2230,82 @@ async fn continuity_notification_mirror_otp_and_dismiss_sync() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn continuity_capture_upload_saves_file_and_updates_core_history() {
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("continuity-capture");
+    let cfg = make_test_config(&dir);
+    let tls_id = ensure_tls_identity(&cfg.tls_cert_path, &cfg.tls_key_path, &cfg.device_id);
+    let fp = tls_id.cert_fingerprint.clone();
+    let secret = "paired-secret-102a".to_string();
+    let peer_rec = PairedDeviceRecord {
+        device_id: "phone-102a".to_string(),
+        name: "Pixel".to_string(),
+        kind: DeviceKind::Phone,
+        shared_secret: secret.clone(),
+        lan_ip: "127.0.0.1".to_string(),
+        tailscale_ip: String::new(),
+        http_port: 3103,
+        https_port: Some(3113),
+        cert_fingerprint: Some(fp.clone()),
+        accent_color: "#0A59F7".to_string(),
+        paired_at: now_ms(),
+    };
+    let peer_for_id = peer_rec.clone();
+    let peer_for_tok = peer_rec.clone();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let shared = ReceiverShared::new(
+        cfg.clone(),
+        Arc::new(RwLock::new(cfg.drop_dir.clone())),
+        tls_id,
+        Arc::new(WebDropManager::new(|| {})),
+        ev_tx,
+        move |id| (id == peer_for_id.device_id).then(|| peer_for_id.clone()),
+        move |tok| (tok == peer_for_tok.shared_secret).then(|| peer_for_tok.clone()),
+        || false,
+        || (false, 0),
+    );
+    let (_http_port, https_port) = start_dual_servers(shared).await.unwrap();
+
+    // Generate valid 4x4 PNG bytes
+    let img = image::DynamicImage::new_rgba8(4, 4);
+    let mut png_bytes = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .unwrap();
+
+    let hdrs = vec![
+        ("content-type".to_string(), "image/png".to_string()),
+        (headers::TOKEN.to_string(), secret),
+        (headers::SENDER_ID.to_string(), "phone-102a".to_string()),
+        (headers::CAPTURE_MODE.to_string(), "document".to_string()),
+        (headers::FILENAME.to_string(), "scan-test.png".to_string()),
+    ];
+    let resp = send_http_request(
+        "127.0.0.1",
+        https_port,
+        Method::POST,
+        paths::CONTINUITY_CAPTURE_UPLOAD,
+        &hdrs,
+        Bytes::from(png_bytes),
+        Some(fp.as_str()),
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status, 200);
+    let parsed: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+    assert_eq!(parsed["ok"], true);
+    let saved_path = parsed["savedPath"].as_str().unwrap().to_string();
+    assert!(std::path::Path::new(&saved_path).is_file());
+
+    let ev = ev_rx.recv().await.expect("capture event emitted");
+    let (core, _rx2) = crate::core::VelaCore::initialize_from_config(cfg);
+    core.handle_receiver_event(ev).await;
+    let snap = core.get_snapshot();
+    assert_eq!(snap.history.len(), 1);
+    assert_eq!(snap.history[0].kind, TransferKind::Image);
+    assert_eq!(snap.history[0].filename, "scan-test.png");
+
+    let _ = fs::remove_dir_all(&dir);
+}

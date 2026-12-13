@@ -588,6 +588,14 @@ const api: VelaApi = {
     });
   },
 
+  requestContinuityCapture: async (targetId: string, mode: 'photo' | 'document' | 'sketch') => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_request_continuity_capture', {
+      targetId,
+      mode,
+    });
+  },
+
   onNativeDragPreview: (cb: (preview: NativeDragPreview) => void) => {
     if (!isTauriRuntime()) return () => {};
     let unlisten: UnlistenFn | null = null;

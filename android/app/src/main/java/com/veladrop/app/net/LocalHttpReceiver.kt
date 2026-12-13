@@ -74,6 +74,7 @@ class LocalHttpReceiver(
     private val onPairUnpair: (fromId: String) -> Unit = {},
     private val onRemoteBatchCancel: (BatchCancelPayload) -> Boolean = { false },
     private val onGuestRequestPrompt: (PendingGuestRequest) -> Unit = {},
+    private val onContinuityCaptureRequest: (fromId: String, fromName: String, requestId: String, mode: String) -> Unit = { _, _, _, _ -> },
 ) {
     private data class AuthResult(
         val authorized: Boolean,
@@ -484,6 +485,10 @@ class LocalHttpReceiver(
                     handleNotificationAction(isTls, headers, query, input, output)
                     return
                 }
+                method == "POST" && path == ProtocolConstants.PATH_CONTINUITY_CAPTURE_REQUEST -> {
+                    handleContinuityCaptureRequest(isTls, headers, query, input, output)
+                    return
+                }
                 else -> writeJson(output, 404, "Not Found", """{"ok":false,"error":"not found"}""")
             }
             }
@@ -513,7 +518,10 @@ class LocalHttpReceiver(
             writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
             return
         }
-        if (rejectCleartextIfPinned(isTls, auth.pairedPeer, output)) return
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output, config.httpsPort)
+            return
+        }
         val parsed = runCatching {
             json.decodeFromString<com.veladrop.app.protocol.NotificationActionPayload>(body)
         }.getOrNull()
@@ -535,6 +543,42 @@ class LocalHttpReceiver(
         } else {
             writeJson(output, 409, "Conflict", """{"ok":false,"error":"notification no longer active or unavailable"}""")
         }
+    }
+
+    private fun handleContinuityCaptureRequest(
+        isTls: Boolean,
+        headers: Map<String, String>,
+        query: String,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val body = readBodyText(headers, input, 8_192L)
+        val parsed = runCatching {
+            json.decodeFromString<com.veladrop.app.protocol.ContinuityCaptureRequestPayload>(body)
+        }.getOrNull()
+        val senderId = headerAny(
+            headers,
+            ProtocolConstants.HEADER_SENDER_ID,
+            ProtocolConstants.HEADER_SENDER_ID_ALIAS,
+            "x-beam-sender-id",
+        ) ?: parsed?.fromId?.takeIf { it.isNotBlank() }
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
+            return
+        }
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output, config.httpsPort)
+            return
+        }
+        val mode = parsed?.mode?.trim()?.lowercase()?.takeIf {
+            it == "photo" || it == "document" || it == "sketch"
+        } ?: "photo"
+        val resolvedFromId = auth.senderId ?: parsed?.fromId.orEmpty()
+        val resolvedFromName = auth.peer?.name ?: parsed?.fromName?.ifBlank { "PC" } ?: "PC"
+        val reqId = parsed?.requestId.orEmpty()
+        onContinuityCaptureRequest(resolvedFromId, resolvedFromName, reqId, mode)
+        writeJson(output, 200, "OK", """{"ok":true}""")
     }
 
     private fun handleBatchAnnounce(

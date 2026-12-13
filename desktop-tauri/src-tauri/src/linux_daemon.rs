@@ -1208,6 +1208,19 @@ async fn dispatch_rpc(
             let a: A = parse_args(args)?;
             Ok(serde_json::to_value(core.copy_mirrored_otp(&a.from_id, &a.key, &a.otp)).unwrap())
         }
+        "vela_request_continuity_capture" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                target_id: String,
+                mode: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(
+                core.request_continuity_capture(&a.target_id, &a.mode).await,
+            )
+            .unwrap())
+        }
         "vela_set_auto_check_updates" => {
             #[derive(Deserialize)]
             struct A {

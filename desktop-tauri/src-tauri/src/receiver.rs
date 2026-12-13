@@ -138,6 +138,20 @@ pub enum ReceiverEvent {
         from_name: String,
         payload: crate::continuity::MirroredNotificationPayload,
     },
+    ContinuityCaptureUpload {
+        transfer_id: String,
+        from_id: String,
+        from_name: String,
+        mode: String,
+        filename: String,
+        mime: String,
+        size_bytes: u64,
+        saved_path: String,
+        saved_folder: String,
+        thumb_base64: Option<String>,
+        clipboard_bytes: Vec<u8>,
+        via: TransferVia,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -665,6 +679,10 @@ pub fn build_router(state: Arc<ReceiverShared>) -> Router {
         .route(
             paths::CONTINUITY_NOTIFICATION,
             post(handle_continuity_notification),
+        )
+        .route(
+            paths::CONTINUITY_CAPTURE_UPLOAD,
+            post(handle_continuity_capture_upload),
         )
         .fallback(|| async {
             json_resp(
@@ -2648,4 +2666,139 @@ async fn handle_continuity_notification(
     });
 
     json_resp(StatusCode::OK, serde_json::json!({ "ok": true }))
+}
+
+async fn handle_continuity_capture_upload(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    Extension(PeerAddr(addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let via = detect_via_from_ip(&clean_remote_ip(addr));
+    let (auth_ok, sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    if body.is_empty() || body.len() > crate::continuity::MAX_CAPTURE_UPLOAD_BYTES {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "ok": false, "error": "Invalid capture image size" }),
+        );
+    }
+    let mode_raw = get_header(&headers, headers::CAPTURE_MODE);
+    let mode = crate::continuity::sanitize_capture_mode(&mode_raw).unwrap_or("photo");
+    let raw_mime = get_header(&headers, headers::MIME);
+    let content_type = get_header(&headers, "content-type");
+    let mime = if is_image_mime(&raw_mime, "") {
+        raw_mime
+    } else if is_image_mime(&content_type, "") {
+        content_type
+            .split(';')
+            .next()
+            .unwrap_or("image/jpeg")
+            .trim()
+            .to_string()
+    } else if mode == "sketch" {
+        "image/png".to_string()
+    } else {
+        "image/jpeg".to_string()
+    };
+    let ext = if mime.contains("png") {
+        "png"
+    } else if mime.contains("webp") {
+        "webp"
+    } else {
+        "jpg"
+    };
+    let raw_name = get_header(&headers, headers::FILENAME);
+    let default_prefix = match mode {
+        "document" => "Vela-Scan",
+        "sketch" => "Vela-Sketch",
+        _ => "Vela-Photo",
+    };
+    let filename = if !raw_name.is_empty() {
+        let safe = sanitize_filename(&raw_name);
+        if safe.is_empty() {
+            format!("{default_prefix}-{}.{ext}", now_ms())
+        } else {
+            safe
+        }
+    } else {
+        format!("{default_prefix}-{}.{ext}", now_ms())
+    };
+    let transfer_id = {
+        let h = get_header(&headers, headers::CAPTURE_REQUEST_ID);
+        if h.is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            h
+        }
+    };
+    let from_id = if sender_id.is_empty() {
+        peer.as_ref()
+            .map(|p| p.device_id.clone())
+            .unwrap_or_else(|| "peer".to_string())
+    } else {
+        sender_id
+    };
+    let from_name = peer
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Phone".to_string());
+
+    let drop_root = st.current_drop_dir();
+    let sort_cat = (st.should_sort_by_category)();
+    let (target_dir, saved_folder) = if sort_cat {
+        let cat = classify_file_category(&filename, &mime);
+        (drop_root.join(cat), cat.to_string())
+    } else {
+        (drop_root.clone(), String::new())
+    };
+    let _ = fs::create_dir_all(&target_dir);
+    let dest = ensure_unique_path(&target_dir, &filename);
+    let bytes_vec = body.to_vec();
+    if let Err(err) = tokio::fs::write(&dest, &bytes_vec).await {
+        return json_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({ "ok": false, "error": format!("Failed to save capture: {err}") }),
+        );
+    }
+    let saved_path = dest.to_string_lossy().into_owned();
+    let final_filename = dest
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or(filename);
+    let thumb_base64 = create_thumbnail_base64(&dest);
+    let size_bytes = bytes_vec.len() as u64;
+
+    let _ = st.event_tx.send(ReceiverEvent::ContinuityCaptureUpload {
+        transfer_id: transfer_id.clone(),
+        from_id,
+        from_name,
+        mode: mode.to_string(),
+        filename: final_filename,
+        mime,
+        size_bytes,
+        saved_path: saved_path.clone(),
+        saved_folder,
+        thumb_base64,
+        clipboard_bytes: bytes_vec,
+        via,
+    });
+
+    json_resp(
+        StatusCode::OK,
+        serde_json::json!({
+            "ok": true,
+            "transferId": transfer_id,
+            "savedPath": saved_path,
+        }),
+    )
 }

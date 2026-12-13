@@ -35,7 +35,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Folder
@@ -197,6 +201,7 @@ fun VelaHomeScreen(
     onCancelOutgoingBatch: () -> Unit = {},
     onDismissOutgoingBatch: () -> Unit = {},
     onOpenTrackpadRemote: (DeviceRecord) -> Unit = {},
+    onLaunchContinuityCapture: (DeviceRecord, String) -> Unit = { _, _ -> },
     onSimulateIncomingPreview: () -> Unit,
 ) {
     val palette = HmosTheme.colors
@@ -733,6 +738,7 @@ fun VelaHomeScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
                                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -745,6 +751,26 @@ fun VelaHomeScreen(
                                                     onClick = {
                                                         haptics.hoverTick()
                                                         onOpenTrackpadRemote(continuityPc)
+                                                    },
+                                                )
+                                                QuietGlassButton(
+                                                    text = "Snap Photo",
+                                                    icon = Icons.Rounded.CameraAlt,
+                                                    height = 34.dp,
+                                                    horizontalPadding = 12.dp,
+                                                    onClick = {
+                                                        haptics.hoverTick()
+                                                        onLaunchContinuityCapture(continuityPc, "photo")
+                                                    },
+                                                )
+                                                QuietGlassButton(
+                                                    text = "Scan Doc",
+                                                    icon = Icons.Rounded.DocumentScanner,
+                                                    height = 34.dp,
+                                                    horizontalPadding = 12.dp,
+                                                    onClick = {
+                                                        haptics.hoverTick()
+                                                        onLaunchContinuityCapture(continuityPc, "document")
                                                     },
                                                 )
                                             }

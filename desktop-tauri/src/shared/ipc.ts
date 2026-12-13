@@ -360,6 +360,10 @@ export interface VelaApi {
     key: string,
     otp: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  requestContinuityCapture: (
+    targetId: string,
+    mode: 'photo' | 'document' | 'sketch'
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export type { PairedDeviceRecord, PendingPairRequest };
