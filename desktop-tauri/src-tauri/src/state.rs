@@ -69,6 +69,7 @@ pub struct AppRuntimeState {
     pub native_drag_preview: Option<NativeDragPreview>,
     pub last_drop_dedupe: Option<(u64, Vec<String>)>,
     pub mirrored_notifications: Vec<crate::continuity::MirroredNotification>,
+    pub tab_handoff: crate::tab_handoff::TabHandoffSnapshot,
 }
 
 impl AppRuntimeState {
@@ -122,6 +123,17 @@ impl AppRuntimeState {
             clipboard_sound_enabled: self.clipboard_sound_enabled,
             update_state: self.update_state.clone(),
             mirrored_notifications: self.mirrored_notifications.clone(),
+            tab_handoff: {
+                let now = now_ms();
+                let mut th = self.tab_handoff.clone();
+                if th.local_tab.as_ref().map(|t| now >= t.expires_at).unwrap_or(false) {
+                    th.local_tab = None;
+                }
+                if th.remote_tab.as_ref().map(|t| now >= t.expires_at).unwrap_or(false) {
+                    th.remote_tab = None;
+                }
+                th
+            },
         }
     }
 

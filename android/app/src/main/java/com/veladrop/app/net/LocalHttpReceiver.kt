@@ -75,6 +75,7 @@ class LocalHttpReceiver(
     private val onRemoteBatchCancel: (BatchCancelPayload) -> Boolean = { false },
     private val onGuestRequestPrompt: (PendingGuestRequest) -> Unit = {},
     private val onContinuityCaptureRequest: (fromId: String, fromName: String, requestId: String, mode: String) -> Unit = { _, _, _, _ -> },
+    private val onRemoteTabHandoff: (fromId: String, fromName: String, payload: TabHandoffPayload) -> Unit = { _, _, _ -> },
 ) {
     private data class AuthResult(
         val authorized: Boolean,
@@ -489,6 +490,10 @@ class LocalHttpReceiver(
                     handleContinuityCaptureRequest(isTls, headers, query, input, output)
                     return
                 }
+                method == "POST" && path == ProtocolConstants.PATH_CONTINUITY_TAB -> {
+                    handleContinuityTab(isTls, headers, query, input, output)
+                    return
+                }
                 else -> writeJson(output, 404, "Not Found", """{"ok":false,"error":"not found"}""")
             }
             }
@@ -578,6 +583,46 @@ class LocalHttpReceiver(
         val resolvedFromName = auth.peer?.name ?: parsed?.fromName?.ifBlank { "PC" } ?: "PC"
         val reqId = parsed?.requestId.orEmpty()
         onContinuityCaptureRequest(resolvedFromId, resolvedFromName, reqId, mode)
+        writeJson(output, 200, "OK", """{"ok":true}""")
+    }
+
+    private fun handleContinuityTab(
+        isTls: Boolean,
+        headers: Map<String, String>,
+        query: String,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val body = readBodyText(headers, input, 16_384L)
+        val parsed = runCatching {
+            json.decodeFromString<TabHandoffPayload>(body)
+        }.getOrNull()
+        val senderId = headerAny(
+            headers,
+            ProtocolConstants.HEADER_SENDER_ID,
+            ProtocolConstants.HEADER_SENDER_ID_ALIAS,
+            "x-beam-sender-id",
+        )
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
+            return
+        }
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output, config.httpsPort)
+            return
+        }
+        if (parsed == null) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"error":"invalid tab payload"}""")
+            return
+        }
+        if (!parsed.cleared && TabHandoffHelper.sanitizeUrl(parsed.url) == null) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"error":"only http(s) URLs supported"}""")
+            return
+        }
+        val resolvedFromId = auth.senderId ?: auth.peer?.deviceId ?: "peer"
+        val resolvedFromName = auth.peer?.name ?: "PC"
+        onRemoteTabHandoff(resolvedFromId, resolvedFromName, parsed)
         writeJson(output, 200, "OK", """{"ok":true}""")
     }
 

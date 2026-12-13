@@ -150,6 +150,25 @@ export interface MirroredNotification {
   ttlMs?: number;
 }
 
+export interface TabHandoffRecord {
+  fromId: string;
+  fromName: string;
+  url: string;
+  title: string;
+  host: string;
+  browser: string;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+export interface TabHandoffSnapshot {
+  enabled: boolean;
+  token: string;
+  localEndpoint: string;
+  localTab?: TabHandoffRecord;
+  remoteTab?: TabHandoffRecord;
+}
+
 export interface PassiveNotice {
   id: string;
   text: string;
@@ -272,6 +291,7 @@ export interface DesktopStateSnapshot {
   soundVolume?: number;
   clipboardSoundEnabled?: boolean;
   mirroredNotifications?: MirroredNotification[];
+  tabHandoff?: TabHandoffSnapshot;
 }
 
 export interface VelaApi {
@@ -365,6 +385,10 @@ export interface VelaApi {
     targetId: string,
     mode: 'photo' | 'document' | 'sketch'
   ) => Promise<{ ok: boolean; error?: string }>;
+  setTabHandoffEnabled: (enabled: boolean) => Promise<boolean>;
+  regenerateTabHandoffToken: () => Promise<string>;
+  openTabHandoff: () => Promise<{ ok: boolean; error?: string }>;
+  dismissTabHandoff: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 export type { PairedDeviceRecord, PendingPairRequest };

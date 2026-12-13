@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, ChevronRight, Copy } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Copy, RefreshCw } from 'lucide-react';
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopStateSnapshot, UpdateStateSnapshot } from '../../../shared/ipc';
 import { clampSoundVolume, playCelestialSfx } from '../../utils/sfxPlayer';
@@ -75,6 +75,8 @@ export function TraySettingsView({
 }: TraySettingsViewProps) {
   const normalizedSoundVolume = clampSoundVolume(soundVolume);
   const [draftVolume, setDraftVolume] = useState(normalizedSoundVolume);
+  const [copiedExtToken, setCopiedExtToken] = useState(false);
+  const [regenBusy, setRegenBusy] = useState(false);
   const isDraggingVolumeRef = useRef(false);
   const volumeCommitTimerRef = useRef<number | null>(null);
   const volumePreviewTimerRef = useRef<number | null>(null);
@@ -88,7 +90,35 @@ export function TraySettingsView({
   }, [normalizedSoundVolume]);
 
   useEffect(() => {
-    return () => {
+    const tabHandoff = state.tabHandoff;
+  const tabHandoffEnabled = tabHandoff?.enabled ?? true;
+  const tabHandoffToken = tabHandoff?.token ?? '';
+  const maskedExtToken = tabHandoffToken
+    ? `${tabHandoffToken.slice(0, 6)}...${tabHandoffToken.slice(-4)}`
+    : 'Not generated';
+
+  const handleCopyExtToken = useCallback(async () => {
+    if (!tabHandoffToken) return;
+    try {
+      await window.vela.copyItem({ kind: 'clipboard', text: tabHandoffToken, suppressSync: true });
+      setCopiedExtToken(true);
+      window.setTimeout(() => setCopiedExtToken(false), 1600);
+    } catch {
+      // Ignore clipboard write failure
+    }
+  }, [tabHandoffToken]);
+
+  const handleRegenerateExtToken = useCallback(async () => {
+    if (regenBusy) return;
+    setRegenBusy(true);
+    try {
+      await window.vela.regenerateTabHandoffToken();
+    } finally {
+      setRegenBusy(false);
+    }
+  }, [regenBusy]);
+
+  return () => {
       if (volumeCommitTimerRef.current !== null) {
         window.clearTimeout(volumeCommitTimerRef.current);
       }
@@ -186,6 +216,34 @@ export function TraySettingsView({
     if (status === 'error') return `Error: ${updateState?.error || 'Update check failed'}`;
     return 'Not checked yet';
   })();
+
+  const tabHandoff = state.tabHandoff;
+  const tabHandoffEnabled = tabHandoff?.enabled ?? true;
+  const tabHandoffToken = tabHandoff?.token ?? '';
+  const maskedExtToken = tabHandoffToken
+    ? `${tabHandoffToken.slice(0, 6)}...${tabHandoffToken.slice(-4)}`
+    : 'Not generated';
+
+  const handleCopyExtToken = useCallback(async () => {
+    if (!tabHandoffToken) return;
+    try {
+      await window.vela.copyItem({ kind: 'clipboard', text: tabHandoffToken, suppressSync: true });
+      setCopiedExtToken(true);
+      window.setTimeout(() => setCopiedExtToken(false), 1600);
+    } catch {
+      // Ignore clipboard write failure
+    }
+  }, [tabHandoffToken]);
+
+  const handleRegenerateExtToken = useCallback(async () => {
+    if (regenBusy) return;
+    setRegenBusy(true);
+    try {
+      await window.vela.regenerateTabHandoffToken();
+    } finally {
+      setRegenBusy(false);
+    }
+  }, [regenBusy]);
 
   return (
     <>
@@ -422,6 +480,62 @@ export function TraySettingsView({
               <ChevronRight size={14} />
             </span>
           </button>
+        </div>
+
+        <div className="tray-section-title tray-settings-sec-title">BROWSER TAB HANDOFF</div>
+        <div className="tray-group-card">
+          <div className="tray-group-row">
+            <div className="tray-group-copy">
+              <div className="tray-group-label">Real-Time Tab Handoff</div>
+              <div className="tray-group-sub">
+                Sync active Chrome, Edge, or Firefox tab over localhost
+              </div>
+            </div>
+            <MonochromeSwitch
+              checked={tabHandoffEnabled}
+              label="Real-Time Tab Handoff"
+              onToggle={() => void window.vela.setTabHandoffEnabled(!tabHandoffEnabled)}
+            />
+          </div>
+
+          {tabHandoffEnabled && (
+            <div className="tray-group-row tray-handoff-settings-row">
+              <div className="tray-handoff-token-top">
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Extension Auth Token</div>
+                  <div className="tray-group-sub tray-mono">{maskedExtToken}</div>
+                </div>
+                <div className="tray-handoff-token-actions">
+                  <button
+                    type="button"
+                    className="tray-pill-btn"
+                    disabled={!tabHandoffToken}
+                    onClick={() => void handleCopyExtToken()}
+                  >
+                    {copiedExtToken ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedExtToken ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tray-icon-btn tray-icon-xs"
+                    title="Regenerate extension token"
+                    disabled={regenBusy}
+                    onClick={() => void handleRegenerateExtToken()}
+                  >
+                    <RefreshCw size={12} />
+                  </button>
+                </div>
+              </div>
+              <div className="tray-group-sub">
+                Endpoint: <span className="tray-mono">{tabHandoff?.localEndpoint || 'http://127.0.0.1:3102/local/tab-handoff'}</span>
+              </div>
+              {tabHandoff?.localTab && (
+                <div className="tray-group-sub tray-handoff-live-line">
+                  Synced ({tabHandoff.localTab.browser}): {tabHandoff.localTab.title}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="tray-section-title tray-settings-sec-title">UPDATES</div>

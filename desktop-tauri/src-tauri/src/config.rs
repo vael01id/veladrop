@@ -31,6 +31,8 @@ pub struct DesktopConfig {
     pub sound_enabled: bool,
     pub sound_volume: u8,
     pub clipboard_sound_enabled: bool,
+    pub tab_handoff_enabled: bool,
+    pub tab_handoff_token: String,
     pub last_update_check_at: Option<u64>,
     pub dismissed_update_version: Option<String>,
     pub active_target_id: Option<String>,
@@ -85,6 +87,10 @@ pub struct StoredConfig {
     pub sound_volume: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard_sound_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_handoff_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_handoff_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_update_check_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,14 +332,27 @@ pub fn load_config() -> DesktopConfig {
                 .unwrap_or_else(|| "Windows PC".to_string())
         });
 
+    let tab_handoff_token = stored
+        .tab_handoff_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| crate::tab_handoff::is_valid_tab_handoff_token(s))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            dirty = true;
+            crate::tab_handoff::generate_tab_handoff_token()
+        });
+
     if dirty {
         stored.device_id = Some(device_id.clone());
         stored.name = Some(name.clone());
+        stored.tab_handoff_token = Some(tab_handoff_token.clone());
         save_user_preference(
             &config_path,
             StoredConfig {
                 device_id: Some(device_id.clone()),
                 name: Some(name.clone()),
+                tab_handoff_token: Some(tab_handoff_token.clone()),
                 ..Default::default()
             },
         );
@@ -420,6 +439,8 @@ pub fn load_config() -> DesktopConfig {
         sound_enabled: stored.sound_enabled.unwrap_or(true),
         sound_volume: resolve_sound_volume(stored.sound_volume),
         clipboard_sound_enabled: stored.clipboard_sound_enabled.unwrap_or(false),
+        tab_handoff_enabled: stored.tab_handoff_enabled.unwrap_or(true),
+        tab_handoff_token,
         last_update_check_at: stored.last_update_check_at,
         dismissed_update_version: stored
             .dismissed_update_version

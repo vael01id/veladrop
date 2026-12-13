@@ -1080,6 +1080,46 @@ async fn vela_request_continuity_capture(
         .await
 }
 
+#[tauri::command]
+async fn vela_set_tab_handoff_enabled(
+    client: State<'_, Arc<UiBridgeClient>>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_tab_handoff_enabled",
+            serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_regenerate_tab_handoff_token(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_regenerate_tab_handoff_token", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_open_tab_handoff(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_open_tab_handoff", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_dismiss_tab_handoff(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_dismiss_tab_handoff", serde_json::json!({}))
+        .await
+}
+
 #[cfg(target_os = "linux")]
 fn main() {
     let (client, read_stream) = match UiBridgeClient::connect() {
@@ -1178,6 +1218,10 @@ fn main() {
             vela_reply_notification,
             vela_copy_notification_otp,
             vela_request_continuity_capture,
+            vela_set_tab_handoff_enabled,
+            vela_regenerate_tab_handoff_token,
+            vela_open_tab_handoff,
+            vela_dismiss_tab_handoff,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();

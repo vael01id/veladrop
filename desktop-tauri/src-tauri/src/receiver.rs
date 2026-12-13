@@ -152,6 +152,15 @@ pub enum ReceiverEvent {
         clipboard_bytes: Vec<u8>,
         via: TransferVia,
     },
+    LocalTabHandoff {
+        record: Option<crate::tab_handoff::TabHandoffRecord>,
+        should_forward: bool,
+    },
+    RemoteTabHandoff {
+        from_id: String,
+        from_name: String,
+        payload: crate::tab_handoff::TabHandoffPayload,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +199,7 @@ pub struct ReceiverShared {
     pub drop_dir: Arc<RwLock<PathBuf>>,
     pub tls_identity: TlsIdentity,
     pub web_drop: Arc<WebDropManager>,
+    pub tab_handoff: Arc<crate::tab_handoff::TabHandoffManager>,
     pub event_tx: mpsc::UnboundedSender<ReceiverEvent>,
     resolve_peer_by_id: Arc<dyn Fn(&str) -> Option<PairedDeviceRecord> + Send + Sync>,
     resolve_peer_by_token: Arc<dyn Fn(&str) -> Option<PairedDeviceRecord> + Send + Sync>,
@@ -220,11 +230,16 @@ impl ReceiverShared {
         should_sort_by_category: impl Fn() -> bool + Send + Sync + 'static,
         get_guest_status: impl Fn() -> (bool, u64) + Send + Sync + 'static,
     ) -> Arc<Self> {
+        let tab_handoff = Arc::new(crate::tab_handoff::TabHandoffManager::new(
+            config.tab_handoff_enabled,
+            config.tab_handoff_token.clone(),
+        ));
         let s = Arc::new(Self {
             config,
             drop_dir,
             tls_identity,
             web_drop,
+            tab_handoff,
             event_tx,
             resolve_peer_by_id: Arc::new(resolve_peer_by_id),
             resolve_peer_by_token: Arc::new(resolve_peer_by_token),
@@ -683,6 +698,14 @@ pub fn build_router(state: Arc<ReceiverShared>) -> Router {
         .route(
             paths::CONTINUITY_CAPTURE_UPLOAD,
             post(handle_continuity_capture_upload),
+        )
+        .route(paths::CONTINUITY_TAB, post(handle_continuity_tab))
+        .route(
+            paths::LOCAL_TAB_HANDOFF,
+            get(handle_local_tab_handoff_get)
+                .post(handle_local_tab_handoff_post)
+                .delete(handle_local_tab_handoff_delete)
+                .options(handle_local_tab_handoff_options),
         )
         .fallback(|| async {
             json_resp(
@@ -2801,4 +2824,251 @@ async fn handle_continuity_capture_upload(
             "savedPath": saved_path,
         }),
     )
+}
+
+fn attach_extension_cors(headers: &HeaderMap, mut resp: Response) -> Response {
+    let origin = get_header(headers, "origin");
+    if crate::tab_handoff::is_allowed_extension_origin(&origin) {
+        if let Ok(val) = HeaderValue::from_str(&origin) {
+            resp.headers_mut()
+                .insert(HeaderName::from_static("access-control-allow-origin"), val);
+            resp.headers_mut().insert(
+                HeaderName::from_static("access-control-allow-methods"),
+                HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+            );
+            resp.headers_mut().insert(
+                HeaderName::from_static("access-control-allow-headers"),
+                HeaderValue::from_static("Content-Type, X-Vela-Ext-Token, Authorization"),
+            );
+            resp.headers_mut().insert(
+                HeaderName::from_static("vary"),
+                HeaderValue::from_static("Origin"),
+            );
+        }
+    }
+    resp
+}
+
+fn extract_ext_token(headers: &HeaderMap) -> String {
+    let direct = get_header(headers, headers::EXT_TOKEN);
+    if !direct.is_empty() {
+        return direct;
+    }
+    let auth = get_header(headers, "authorization");
+    if let Some(rest) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+        return rest.trim().to_string();
+    }
+    String::new()
+}
+
+fn verify_local_tab_request(
+    st: &ReceiverShared,
+    addr: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    if !addr.ip().is_loopback() {
+        return Err(attach_extension_cors(
+            headers,
+            json_resp(
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "ok": false, "error": "Loopback access only" }),
+            ),
+        ));
+    }
+    let origin = get_header(headers, "origin");
+    if !origin.is_empty() && !crate::tab_handoff::is_allowed_extension_origin(&origin) {
+        return Err(json_resp(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({ "ok": false, "error": "Origin not allowed" }),
+        ));
+    }
+    let token = extract_ext_token(headers);
+    if !st.tab_handoff.verify_token(&token) {
+        return Err(attach_extension_cors(
+            headers,
+            json_resp(
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({ "ok": false, "error": "Invalid extension token" }),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn handle_local_tab_handoff_options(
+    Extension(PeerAddr(addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if !addr.ip().is_loopback() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let origin = get_header(&headers, "origin");
+    if !origin.is_empty() && !crate::tab_handoff::is_allowed_extension_origin(&origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    attach_extension_cors(&headers, StatusCode::NO_CONTENT.into_response())
+}
+
+async fn handle_local_tab_handoff_get(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(PeerAddr(addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = verify_local_tab_request(&st, addr, &headers) {
+        return resp;
+    }
+    let enabled = st.tab_handoff.is_enabled();
+    let local_tab = st.tab_handoff.active_local_tab();
+    let remote_tab = st.tab_handoff.active_remote_tab();
+    attach_extension_cors(
+        &headers,
+        json_resp(
+            StatusCode::OK,
+            serde_json::json!({
+                "ok": true,
+                "enabled": enabled,
+                "deviceName": st.config.name,
+                "localTab": local_tab,
+                "remoteTab": remote_tab,
+            }),
+        ),
+    )
+}
+
+async fn handle_local_tab_handoff_post(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(PeerAddr(addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(resp) = verify_local_tab_request(&st, addr, &headers) {
+        return resp;
+    }
+    if body.len() > 16 * 1024 {
+        return attach_extension_cors(
+            &headers,
+            json_resp(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                serde_json::json!({ "ok": false, "error": "Payload too large" }),
+            ),
+        );
+    }
+    let Ok(payload) = serde_json::from_slice::<crate::tab_handoff::TabHandoffPayload>(&body) else {
+        return attach_extension_cors(
+            &headers,
+            json_resp(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "ok": false, "error": "Invalid tab handoff payload" }),
+            ),
+        );
+    };
+    match st
+        .tab_handoff
+        .update_local_tab(&st.config.device_id, &st.config.name, payload)
+    {
+        Ok((record, should_forward)) => {
+            let _ = st.event_tx.send(ReceiverEvent::LocalTabHandoff {
+                record: record.clone(),
+                should_forward,
+            });
+            attach_extension_cors(
+                &headers,
+                json_resp(
+                    StatusCode::OK,
+                    serde_json::json!({
+                        "ok": true,
+                        "localTab": record,
+                        "remoteTab": st.tab_handoff.active_remote_tab(),
+                    }),
+                ),
+            )
+        }
+        Err(msg) => attach_extension_cors(
+            &headers,
+            json_resp(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "ok": false, "error": msg }),
+            ),
+        ),
+    }
+}
+
+async fn handle_local_tab_handoff_delete(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(PeerAddr(addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = verify_local_tab_request(&st, addr, &headers) {
+        return resp;
+    }
+    let clear_payload = crate::tab_handoff::TabHandoffPayload {
+        url: String::new(),
+        title: String::new(),
+        browser: String::new(),
+        timestamp: now_ms(),
+        cleared: true,
+    };
+    if let Ok((_, should_forward)) =
+        st.tab_handoff
+            .update_local_tab(&st.config.device_id, &st.config.name, clear_payload)
+    {
+        let _ = st.event_tx.send(ReceiverEvent::LocalTabHandoff {
+            record: None,
+            should_forward,
+        });
+    }
+    attach_extension_cors(&headers, json_resp(StatusCode::OK, serde_json::json!({ "ok": true })))
+}
+
+async fn handle_continuity_tab(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (auth_ok, sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    if body.len() > 16 * 1024 {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "ok": false, "error": "Tab payload too large" }),
+        );
+    }
+    let Ok(payload) = serde_json::from_slice::<crate::tab_handoff::TabHandoffPayload>(&body) else {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": "Invalid tab handoff payload" }),
+        );
+    };
+    let from_id = if sender_id.is_empty() {
+        peer.as_ref()
+            .map(|p| p.device_id.clone())
+            .unwrap_or_else(|| "peer".to_string())
+    } else {
+        sender_id
+    };
+    let from_name = peer
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Device".to_string());
+    if !payload.cleared && crate::tab_handoff::sanitize_tab_url(&payload.url).is_none() {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": "Only http:// and https:// URLs are supported" }),
+        );
+    }
+    let _ = st.event_tx.send(ReceiverEvent::RemoteTabHandoff {
+        from_id,
+        from_name,
+        payload,
+    });
+    json_resp(StatusCode::OK, serde_json::json!({ "ok": true }))
 }

@@ -75,6 +75,29 @@ class ContinuityClient(
         ).map { Unit }
     }
 
+    suspend fun sendTabHandoff(
+        target: DeviceRecord,
+        rawUrl: String,
+        title: String = "",
+        browser: String = "Android",
+    ): Result<Unit> {
+        val (cleanUrl, host) = TabHandoffHelper.sanitizeUrl(rawUrl)
+            ?: return Result.failure(IllegalArgumentException("Only http:// and https:// URLs are supported"))
+        val payload = TabHandoffPayload(
+            url = cleanUrl,
+            title = TabHandoffHelper.sanitizeTitle(title, host),
+            browser = TabHandoffHelper.sanitizeBrowser(browser),
+            timestamp = System.currentTimeMillis(),
+            cleared = false,
+        )
+        val body = json.encodeToString(payload)
+        return transferEngine.postAuthenticatedJson(
+            target,
+            ProtocolConstants.PATH_CONTINUITY_TAB,
+            body,
+        ).map { Unit }
+    }
+
     fun openTrackpadSession(
         target: DeviceRecord,
         onError: (String) -> Unit = {},

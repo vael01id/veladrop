@@ -52,6 +52,8 @@ pub mod paths {
     pub const CONTINUITY_NOTIFICATION_ACTION: &str = "/continuity/notification/action";
     pub const CONTINUITY_CAPTURE_REQUEST: &str = "/continuity/capture/request";
     pub const CONTINUITY_CAPTURE_UPLOAD: &str = "/continuity/capture/upload";
+    pub const CONTINUITY_TAB: &str = "/continuity/tab";
+    pub const LOCAL_TAB_HANDOFF: &str = "/local/tab-handoff";
 }
 
 pub mod headers {
@@ -79,6 +81,7 @@ pub mod headers {
     pub const CLIP_HASH: &str = "x-vela-clip-hash";
     pub const CAPTURE_MODE: &str = "x-vela-capture-mode";
     pub const CAPTURE_REQUEST_ID: &str = "x-vela-request-id";
+    pub const EXT_TOKEN: &str = "x-vela-ext-token";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -846,6 +849,8 @@ pub struct DesktopStateSnapshot {
     pub update_state: UpdateStateSnapshot,
     #[serde(default)]
     pub mirrored_notifications: Vec<crate::continuity::MirroredNotification>,
+    #[serde(default)]
+    pub tab_handoff: crate::tab_handoff::TabHandoffSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

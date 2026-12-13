@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
                 val history by app.repository.history.collectAsState()
                 val outgoing by app.repository.activeOutgoing.collectAsState()
                 val outgoingBatch by app.repository.activeOutgoingBatch.collectAsState()
+                val remoteTabHandoff by app.repository.remoteTabHandoff.collectAsState()
                 val updateState by app.repository.updateState.collectAsState()
                 var quickItems by remember { mutableStateOf<List<QuickBeamItem>>(emptyList()) }
                 var refreshCounter by remember { mutableIntStateOf(0) }
@@ -430,6 +431,28 @@ class MainActivity : ComponentActivity() {
                                 targetId = target.deviceId,
                             ),
                         )
+                    },
+                    remoteTabHandoff = remoteTabHandoff,
+                    onOpenTabHandoff = { handoff ->
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(handoff.url)))
+                        }.onFailure {
+                            app.showToast("Could not open link")
+                        }
+                    },
+                    onDismissTabHandoff = {
+                        app.repository.dismissRemoteTabHandoff()
+                    },
+                    onSendTabHandoff = { target, url, title ->
+                        app.appScope.launch {
+                            app.continuityClient.sendTabHandoff(target, url, title)
+                                .onSuccess {
+                                    app.showToast("Tab handed off to ${target.name}")
+                                }
+                                .onFailure { err ->
+                                    app.showToast(err.message ?: "Tab handoff failed")
+                                }
+                        }
                     },
                     onSimulateIncomingPreview = {
                         VelaService.start(this, VelaService.ACTION_SIMULATE_INCOMING)

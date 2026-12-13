@@ -215,6 +215,9 @@ class VelaApp : Application() {
             onContinuityCaptureRequest = { fromId, fromName, requestId, mode ->
                 handleContinuityCaptureRequest(fromId, fromName, requestId, mode)
             },
+            onRemoteTabHandoff = { fromId, fromName, payload ->
+                repository.updateRemoteTabHandoff(fromId, fromName, payload)
+            },
         )
 
         transferEngine = BeamTransferEngine(

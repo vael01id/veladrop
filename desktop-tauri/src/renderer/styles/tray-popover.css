@@ -1623,3 +1623,95 @@
   background: var(--tray-hover);
   border-color: rgba(255, 255, 255, 0.16);
 }
+
+/* 10.5 Real-Time Browser Tab Handoff (1-line monochrome Continue on... bar) */
+.tray-handoff-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 8px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--tray-divider);
+  background: var(--tray-card);
+  flex-shrink: 0;
+}
+
+.tray-handoff-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 2px;
+  border: none;
+  background: transparent;
+  color: var(--tray-text);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tray-handoff-main:hover .tray-handoff-title {
+  color: var(--tray-text);
+}
+
+.tray-handoff-icon,
+.tray-handoff-open {
+  flex-shrink: 0;
+  color: var(--tray-text-sec);
+}
+
+.tray-handoff-prefix {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--tray-text);
+  white-space: nowrap;
+}
+
+.tray-handoff-sep {
+  flex-shrink: 0;
+  color: var(--tray-text-muted);
+}
+
+.tray-handoff-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tray-text-sec);
+}
+
+.tray-handoff-dismiss {
+  flex-shrink: 0;
+}
+
+.tray-handoff-settings-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.tray-handoff-token-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tray-handoff-token-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tray-handoff-live-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

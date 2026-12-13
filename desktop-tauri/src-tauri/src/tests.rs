@@ -47,6 +47,8 @@ fn make_test_config(dir: &PathBuf) -> DesktopConfig {
         sound_enabled: true,
         sound_volume: 40,
         clipboard_sound_enabled: false,
+        tab_handoff_enabled: true,
+        tab_handoff_token: "test-tab-handoff-token-1234567890".to_string(),
         last_update_check_at: None,
         dismissed_update_version: None,
         active_target_id: None,
@@ -2310,6 +2312,153 @@ async fn continuity_capture_upload_saves_file_and_updates_core_history() {
     assert_eq!(snap.history.len(), 1);
     assert_eq!(snap.history[0].kind, TransferKind::Image);
     assert_eq!(snap.history[0].filename, "scan-test.png");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn tab_handoff_local_endpoint_enforces_token_cors_and_peer_sync() {
+    crate::tls::init_crypto_provider();
+    let dir = temp_test_dir("tab-handoff");
+    let mut cfg = make_test_config(&dir);
+    let tls_id = ensure_tls_identity(&cfg.tls_cert_path, &cfg.tls_key_path, &cfg.device_id);
+    let fp = tls_id.cert_fingerprint.clone();
+    let secret = "tab-secret-peer-01".to_string();
+    let peer = PairedDeviceRecord {
+        device_id: "phone-tab1".to_string(),
+        name: "Pixel Tab".to_string(),
+        kind: DeviceKind::Phone,
+        shared_secret: secret.clone(),
+        lan_ip: "127.0.0.1".to_string(),
+        tailscale_ip: String::new(),
+        http_port: 3103,
+        https_port: Some(3113),
+        cert_fingerprint: Some(fp.clone()),
+        accent_color: "#0A59F7".to_string(),
+        paired_at: now_ms(),
+    };
+    let peer_by_id = peer.clone();
+    let peer_by_tok = peer.clone();
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let wd = Arc::new(WebDropManager::new(|| {}));
+    let shared = ReceiverShared::new(
+        cfg.clone(),
+        Arc::new(std::sync::RwLock::new(cfg.drop_dir.clone())),
+        tls_id,
+        wd,
+        ev_tx,
+        move |id| (id == peer_by_id.device_id).then(|| peer_by_id.clone()),
+        move |tok| (tok == peer_by_tok.shared_secret).then(|| peer_by_tok.clone()),
+        || false,
+        || (false, 0),
+    );
+    let (http_port, https_port) = start_dual_servers(shared.clone()).await.unwrap();
+    cfg.http_port = http_port;
+    cfg.https_port = https_port;
+
+    // 1. Reject missing/wrong extension token
+    let bad_resp = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::LOCAL_TAB_HANDOFF,
+        &[("content-type".to_string(), "application/json".to_string())],
+        Bytes::from_static(br#"{"url":"https://example.com","title":"Ex","browser":"Chrome"}"#),
+        None,
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_resp.status, 401);
+
+    // 2. Reject web page origin even with valid token
+    let web_origin_resp = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::LOCAL_TAB_HANDOFF,
+        &[
+            ("content-type".to_string(), "application/json".to_string()),
+            ("origin".to_string(), "https://evil.example".to_string()),
+            (headers::EXT_TOKEN.to_string(), cfg.tab_handoff_token.clone()),
+        ],
+        Bytes::from_static(br#"{"url":"https://example.com","title":"Ex","browser":"Chrome"}"#),
+        None,
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(web_origin_resp.status, 403);
+
+    // 3. Reject non-http(s) URL like chrome://settings
+    let bad_url_resp = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::LOCAL_TAB_HANDOFF,
+        &[
+            ("content-type".to_string(), "application/json".to_string()),
+            ("origin".to_string(), "chrome-extension://abcdefghijklmnop".to_string()),
+            (headers::EXT_TOKEN.to_string(), cfg.tab_handoff_token.clone()),
+        ],
+        Bytes::from_static(br#"{"url":"chrome://settings","title":"Settings","browser":"Chrome"}"#),
+        None,
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_url_resp.status, 400);
+
+    // 4. Accept valid extension POST on loopback
+    let ok_resp = send_http_request(
+        "127.0.0.1",
+        http_port,
+        Method::POST,
+        paths::LOCAL_TAB_HANDOFF,
+        &[
+            ("content-type".to_string(), "application/json".to_string()),
+            ("origin".to_string(), "chrome-extension://abcdefghijklmnop".to_string()),
+            (headers::EXT_TOKEN.to_string(), cfg.tab_handoff_token.clone()),
+        ],
+        Bytes::from_static(br#"{"url":"https://rust-lang.org/learn","title":"Learn Rust","browser":"Chrome"}"#),
+        None,
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_resp.status, 200);
+    let _local_ev = ev_rx.recv().await.expect("local tab event emitted");
+
+    // 5. Accept remote peer tab over pinned TLS /continuity/tab and reflect in VelaCore snapshot
+    let peer_resp = send_http_request(
+        "127.0.0.1",
+        https_port,
+        Method::POST,
+        paths::CONTINUITY_TAB,
+        &[
+            ("content-type".to_string(), "application/json".to_string()),
+            (headers::TOKEN.to_string(), secret),
+            (headers::SENDER_ID.to_string(), "phone-tab1".to_string()),
+        ],
+        Bytes::from_static(br#"{"url":"https://docs.rs/tokio","title":"Tokio Docs","browser":"Firefox"}"#),
+        Some(fp.as_str()),
+        3000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(peer_resp.status, 200);
+    let remote_ev = ev_rx.recv().await.expect("remote tab event emitted");
+
+    let (core, _rx2) = crate::core::VelaCore::initialize_from_config(cfg);
+    core.handle_receiver_event(remote_ev).await;
+    let snap = core.get_snapshot();
+    let rt = snap.tab_handoff.remote_tab.expect("remote tab present");
+    assert_eq!(rt.from_name, "Pixel Tab");
+    assert_eq!(rt.host, "docs.rs");
+    assert_eq!(rt.title, "Tokio Docs");
+
+    core.dismiss_remote_tab_handoff();
+    assert!(core.get_snapshot().tab_handoff.remote_tab.is_none());
 
     let _ = fs::remove_dir_all(&dir);
 }

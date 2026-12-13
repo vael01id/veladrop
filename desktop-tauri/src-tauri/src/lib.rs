@@ -17,6 +17,7 @@ pub mod protocol;
 pub mod receiver;
 pub mod sender;
 pub mod state;
+pub mod tab_handoff;
 pub mod tls;
 pub mod updater;
 pub mod webdrop;
@@ -140,6 +141,10 @@ pub fn run() {
             vela_reply_notification,
             vela_copy_notification_otp,
             vela_request_continuity_capture,
+            vela_set_tab_handoff_enabled,
+            vela_regenerate_tab_handoff_token,
+            vela_open_tab_handoff,
+            vela_dismiss_tab_handoff,
         ])
         .setup(move |app| {
             let core_state = app.state::<Arc<VelaCore>>();

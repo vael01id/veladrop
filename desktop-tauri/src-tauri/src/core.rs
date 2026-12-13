@@ -343,6 +343,13 @@ impl VelaCore {
             native_drag_preview: None,
             last_drop_dedupe: None,
             mirrored_notifications: Vec::new(),
+            tab_handoff: crate::tab_handoff::TabHandoffSnapshot {
+                enabled: config.tab_handoff_enabled,
+                token: config.tab_handoff_token.clone(),
+                local_endpoint: format!("http://127.0.0.1:{}/local/tab-handoff", config.http_port),
+                local_tab: None,
+                remote_tab: None,
+            },
         }));
 
         #[cfg(feature = "tauri-ui")]
@@ -5000,6 +5007,19 @@ impl VelaCore {
                     via,
                 );
             }
+            ReceiverEvent::LocalTabHandoff {
+                record,
+                should_forward,
+            } => {
+                self.handle_local_tab_handoff(record, should_forward);
+            }
+            ReceiverEvent::RemoteTabHandoff {
+                from_id,
+                from_name,
+                payload,
+            } => {
+                self.handle_remote_tab_handoff(from_id, from_name, payload);
+            }
         }
     }
 
@@ -5392,6 +5412,138 @@ impl VelaCore {
             } else {
                 Some("Failed to copy OTP".to_string())
             },
+        }
+    }
+
+    fn sync_tab_handoff_snapshot(&self) {
+        let snap = self.receiver.tab_handoff.snapshot(self.config.http_port);
+        {
+            let mut g = self.state.write().unwrap();
+            g.tab_handoff = snap;
+        }
+        self.broadcast_state();
+    }
+
+    fn handle_local_tab_handoff(
+        &self,
+        record: Option<crate::tab_handoff::TabHandoffRecord>,
+        should_forward: bool,
+    ) {
+        self.sync_tab_handoff_snapshot();
+        if !should_forward {
+            return;
+        }
+        let payload = match record {
+            Some(rec) => crate::tab_handoff::TabHandoffPayload {
+                url: rec.url,
+                title: rec.title,
+                browser: rec.browser,
+                timestamp: rec.updated_at,
+                cleared: false,
+            },
+            None => crate::tab_handoff::TabHandoffPayload {
+                url: String::new(),
+                title: String::new(),
+                browser: String::new(),
+                timestamp: now_ms(),
+                cleared: true,
+            },
+        };
+        let online_paired: Vec<DeviceRecord> = {
+            let g = self.state.read().unwrap();
+            g.enriched_devices
+                .iter()
+                .filter(|d| d.device.online && g.paired_map.contains_key(&d.device.device_id))
+                .map(|d| d.device.clone())
+                .collect()
+        };
+        if online_paired.is_empty() {
+            return;
+        }
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            for target in online_paired {
+                let _ = sender
+                    .post_json_to_peer(&target, paths::CONTINUITY_TAB, &payload, 3000, true)
+                    .await;
+            }
+        });
+    }
+
+    fn handle_remote_tab_handoff(
+        &self,
+        from_id: String,
+        from_name: String,
+        payload: crate::tab_handoff::TabHandoffPayload,
+    ) {
+        if let Ok(changed) =
+            self.receiver
+                .tab_handoff
+                .update_remote_tab(&from_id, &from_name, payload)
+        {
+            if changed {
+                self.sync_tab_handoff_snapshot();
+            }
+        }
+    }
+
+    pub fn set_tab_handoff_enabled(&self, enabled: bool) -> bool {
+        self.receiver.tab_handoff.set_enabled(enabled);
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                tab_handoff_enabled: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.sync_tab_handoff_snapshot();
+        enabled
+    }
+
+    pub fn regenerate_tab_handoff_token(&self) -> String {
+        let next = self.receiver.tab_handoff.regenerate_token();
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                tab_handoff_token: Some(next.clone()),
+                ..Default::default()
+            },
+        );
+        self.sync_tab_handoff_snapshot();
+        next
+    }
+
+    pub fn open_remote_tab_handoff(&self) -> OkResult {
+        let Some(rec) = self.receiver.tab_handoff.active_remote_tab() else {
+            return OkResult {
+                ok: false,
+                error: Some("No active tab handoff available".to_string()),
+            };
+        };
+        let Some((clean_url, _)) = crate::tab_handoff::sanitize_tab_url(&rec.url) else {
+            return OkResult {
+                ok: false,
+                error: Some("Invalid handoff URL".to_string()),
+            };
+        };
+        match win32_native::open_external_url(&clean_url) {
+            Ok(()) => OkResult {
+                ok: true,
+                error: None,
+            },
+            Err(err) => OkResult {
+                ok: false,
+                error: Some(err),
+            },
+        }
+    }
+
+    pub fn dismiss_remote_tab_handoff(&self) -> OkResult {
+        self.receiver.tab_handoff.dismiss_remote_tab();
+        self.sync_tab_handoff_snapshot();
+        OkResult {
+            ok: true,
+            error: None,
         }
     }
 

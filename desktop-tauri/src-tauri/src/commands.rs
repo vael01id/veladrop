@@ -669,3 +669,23 @@ pub async fn vela_request_continuity_capture(
 ) -> Result<OkResult, String> {
     Ok(core.request_continuity_capture(&target_id, &mode).await)
 }
+
+#[tauri::command]
+pub fn vela_set_tab_handoff_enabled(core: State<'_, Arc<VelaCore>>, enabled: bool) -> bool {
+    core.set_tab_handoff_enabled(enabled)
+}
+
+#[tauri::command]
+pub fn vela_regenerate_tab_handoff_token(core: State<'_, Arc<VelaCore>>) -> String {
+    core.regenerate_tab_handoff_token()
+}
+
+#[tauri::command]
+pub fn vela_open_tab_handoff(core: State<'_, Arc<VelaCore>>) -> OkResult {
+    core.open_remote_tab_handoff()
+}
+
+#[tauri::command]
+pub fn vela_dismiss_tab_handoff(core: State<'_, Arc<VelaCore>>) -> OkResult {
+    core.dismiss_remote_tab_handoff()
+}

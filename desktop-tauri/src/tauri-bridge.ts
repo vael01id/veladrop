@@ -596,6 +596,26 @@ const api: VelaApi = {
     });
   },
 
+  setTabHandoffEnabled: async (enabled: boolean) => {
+    if (!isTauriRuntime()) return enabled;
+    return invoke<boolean>('vela_set_tab_handoff_enabled', { enabled });
+  },
+
+  regenerateTabHandoffToken: async () => {
+    if (!isTauriRuntime()) return '';
+    return invoke<string>('vela_regenerate_tab_handoff_token');
+  },
+
+  openTabHandoff: async () => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_open_tab_handoff');
+  },
+
+  dismissTabHandoff: async () => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_dismiss_tab_handoff');
+  },
+
   onNativeDragPreview: (cb: (preview: NativeDragPreview) => void) => {
     if (!isTauriRuntime()) return () => {};
     let unlisten: UnlistenFn | null = null;

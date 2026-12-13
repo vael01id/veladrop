@@ -94,6 +94,30 @@ class VelaRepository(
     private val _proximityNearbyBanner = MutableStateFlow<ProximityNearbyBanner?>(null)
     val proximityNearbyBanner: StateFlow<ProximityNearbyBanner?> = _proximityNearbyBanner.asStateFlow()
 
+    private val _remoteTabHandoff = MutableStateFlow<com.veladrop.app.net.RemoteTabHandoff?>(null)
+    val remoteTabHandoff: StateFlow<com.veladrop.app.net.RemoteTabHandoff?> = _remoteTabHandoff.asStateFlow()
+
+    fun updateRemoteTabHandoff(
+        fromId: String,
+        fromName: String,
+        payload: com.veladrop.app.net.TabHandoffPayload,
+    ) {
+        if (payload.cleared) {
+            if (_remoteTabHandoff.value?.fromId == fromId) {
+                _remoteTabHandoff.value = null
+            }
+            return
+        }
+        val rec = com.veladrop.app.net.TabHandoffHelper.buildRemoteRecord(fromId, fromName, payload)
+        if (rec != null) {
+            _remoteTabHandoff.value = rec
+        }
+    }
+
+    fun dismissRemoteTabHandoff() {
+        _remoteTabHandoff.value = null
+    }
+
     private val incomingBatchLock = Any()
     private val cancelledBatchIds = LinkedHashSet<String>()
     private val skippedTransferIds = LinkedHashSet<String>()

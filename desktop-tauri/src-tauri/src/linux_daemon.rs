@@ -1221,6 +1221,23 @@ async fn dispatch_rpc(
             )
             .unwrap())
         }
+        "vela_set_tab_handoff_enabled" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_tab_handoff_enabled(a.enabled)).unwrap())
+        }
+        "vela_regenerate_tab_handoff_token" => {
+            Ok(serde_json::to_value(core.regenerate_tab_handoff_token()).unwrap())
+        }
+        "vela_open_tab_handoff" => {
+            Ok(serde_json::to_value(core.open_remote_tab_handoff()).unwrap())
+        }
+        "vela_dismiss_tab_handoff" => {
+            Ok(serde_json::to_value(core.dismiss_remote_tab_handoff()).unwrap())
+        }
         "vela_set_auto_check_updates" => {
             #[derive(Deserialize)]
             struct A {

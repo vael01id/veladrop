@@ -2,8 +2,10 @@ import {
   Camera,
   Clipboard,
   CornerDownLeft,
+  ExternalLink,
   FileScan,
   Folder,
+  Globe,
   Laptop,
   PenTool,
   QrCode,
@@ -320,6 +322,39 @@ export function TrayMainView({
                 style={{ width: `${Math.max(4, Math.min(100, activeTransferBanner.pct))}%` }}
               />
             </div>
+          </div>
+        )}
+
+        {/* 1-Line Browser Tab Handoff Banner ("Continue on...") */}
+        {state.tabHandoff?.enabled && state.tabHandoff.remoteTab && (
+          <div className="tray-handoff-row" role="region" aria-label="Continue on tab handoff">
+            <button
+              type="button"
+              className="tray-handoff-main"
+              title={`${state.tabHandoff.remoteTab.title} (${state.tabHandoff.remoteTab.url})`}
+              onClick={() => void window.vela.openTabHandoff()}
+            >
+              <Globe size={13} className="tray-handoff-icon" />
+              <span className="tray-handoff-prefix">
+                Continue on {state.tabHandoff.remoteTab.fromName}
+              </span>
+              <span className="tray-handoff-sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="tray-handoff-title">
+                {state.tabHandoff.remoteTab.title || state.tabHandoff.remoteTab.host}
+              </span>
+              <ExternalLink size={12} className="tray-handoff-open" />
+            </button>
+            <button
+              type="button"
+              className="tray-icon-btn tray-icon-xs tray-handoff-dismiss"
+              title="Dismiss tab handoff"
+              aria-label="Dismiss tab handoff"
+              onClick={() => void window.vela.dismissTabHandoff()}
+            >
+              <X size={12} />
+            </button>
           </div>
         )}
 

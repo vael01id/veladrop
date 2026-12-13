@@ -203,6 +203,10 @@ fun VelaHomeScreen(
     onDismissOutgoingBatch: () -> Unit = {},
     onOpenTrackpadRemote: (DeviceRecord) -> Unit = {},
     onLaunchContinuityCapture: (DeviceRecord, String) -> Unit = { _, _ -> },
+    remoteTabHandoff: com.veladrop.app.net.RemoteTabHandoff? = null,
+    onOpenTabHandoff: (com.veladrop.app.net.RemoteTabHandoff) -> Unit = {},
+    onDismissTabHandoff: () -> Unit = {},
+    onSendTabHandoff: (DeviceRecord, String, String) -> Unit = { _, _, _ -> },
     onSimulateIncomingPreview: () -> Unit,
 ) {
     val palette = HmosTheme.colors
@@ -213,6 +217,7 @@ fun VelaHomeScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showPairByIp by remember { mutableStateOf(false) }
     var showWebDrop by remember { mutableStateOf(false) }
+    var sendTabTarget by remember { mutableStateOf<DeviceRecord?>(null) }
     var showManualSetupDialog by remember { mutableStateOf(false) }
     var pickerTargetItem by remember { mutableStateOf<QuickBeamItem?>(null) }
     var unpairTarget by remember { mutableStateOf<DeviceRecord?>(null) }
@@ -721,6 +726,21 @@ fun VelaHomeScreen(
                                 }
                             }
 
+                            // 10.5 Real-Time Browser Tab Handoff 1-line "Continue on..." bar
+                            if (remoteTabHandoff != null && com.veladrop.app.net.TabHandoffHelper.isActive(remoteTabHandoff)) {
+                                item {
+                                    ContinueTabHandoffBar(
+                                        handoff = remoteTabHandoff,
+                                        onOpen = {
+                                            haptics.hoverTick()
+                                            onOpenTabHandoff(remoteTabHandoff)
+                                        },
+                                        onDismiss = onDismissTabHandoff,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            }
+
                             // Continuity Quick Controls (only when a paired PC is available)
                             val continuityPc = pairedPeers.firstOrNull {
                                 it.kind.equals("pc", ignoreCase = true) && it.online
@@ -782,6 +802,16 @@ fun VelaHomeScreen(
                                                     onClick = {
                                                         haptics.hoverTick()
                                                         onLaunchContinuityCapture(continuityPc, "sketch")
+                                                    },
+                                                )
+                                                QuietGlassButton(
+                                                    text = "Send Tab",
+                                                    icon = Icons.Rounded.Link,
+                                                    height = 34.dp,
+                                                    horizontalPadding = 12.dp,
+                                                    onClick = {
+                                                        haptics.hoverTick()
+                                                        sendTabTarget = continuityPc
                                                     },
                                                 )
                                             }
@@ -1201,6 +1231,14 @@ fun VelaHomeScreen(
         PairByIpDialog(
             onPairByIp = onPairByIp,
             onDismiss = { showPairByIp = false },
+        )
+    }
+
+    sendTabTarget?.let { target ->
+        SendTabHandoffDialog(
+            targetName = target.name,
+            onSend = { url, title -> onSendTabHandoff(target, url, title) },
+            onDismiss = { sendTabTarget = null },
         )
     }
 
