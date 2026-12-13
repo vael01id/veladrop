@@ -16,7 +16,7 @@ const VLM1_HEADER_SIZE = 22;
 const FLAG_CONFIG = 1;
 const FLAG_KEYFRAME = 2;
 
-function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0);
   out.set(b, a.length);
@@ -77,8 +77,8 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
       frameCount = 0;
     }, 1000);
 
-    const ensureDecoder = (codecId: number, width: number, height: number) => {
-      if (decoder && decoder.state !== 'closed' && configured) return;
+    const ensureDecoder = (codecId: number, width: number, height: number): VideoDecoder => {
+      if (decoder && decoder.state !== 'closed' && configured) return decoder;
       if (decoder && decoder.state !== 'closed') {
         try {
           decoder.close();
@@ -87,7 +87,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
         }
       }
       const codecStr = codecId === 1 ? 'hvc1.1.6.L120.B0' : 'avc1.640028';
-      decoder = new VideoDecoder({
+      const nextDecoder = new VideoDecoder({
         output: (frame: VideoFrame) => {
           const canvas = canvasRef.current;
           if (canvas) {
@@ -110,15 +110,17 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
           waitingForKeyframe = true;
         },
       });
-      decoder.configure({
+      nextDecoder.configure({
         codec: codecStr,
         codedWidth: width > 0 ? width : undefined,
         codedHeight: height > 0 ? height : undefined,
         hardwareAcceleration: 'prefer-hardware',
         optimizeForLatency: true,
       });
+      decoder = nextDecoder;
       configured = true;
       waitingForKeyframe = true;
+      return nextDecoder;
     };
 
     (async () => {
@@ -129,7 +131,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
           throw new Error(`Stream HTTP ${resp.status}`);
         }
         const reader = resp.body.getReader();
-        let pending = new Uint8Array(0);
+        let pending: Uint8Array = new Uint8Array(0);
 
         while (!abort.signal.aborted) {
           const { value, done } = await reader.read();
@@ -189,18 +191,18 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
               continue;
             }
 
-            ensureDecoder(codecId, width, height);
-            if (!decoder || decoder.state !== 'configured') continue;
+            const activeDecoder = ensureDecoder(codecId, width, height);
+            if (activeDecoder.state !== 'configured') continue;
 
             // Drop queued delta frames if decoder falls behind to keep latency < 45ms
-            if (decoder.decodeQueueSize > 3 && !isKey) {
+            if (activeDecoder.decodeQueueSize > 3 && !isKey) {
               continue;
             }
 
             if (waitingForKeyframe) {
               if (!isKey) continue;
               const data = cachedConfig ? concatBytes(cachedConfig, payload) : payload;
-              decoder.decode(
+              activeDecoder.decode(
                 new EncodedVideoChunk({
                   type: 'key',
                   timestamp: ptsUs,
@@ -210,7 +212,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
               waitingForKeyframe = false;
             } else {
               const data = isKey && cachedConfig ? concatBytes(cachedConfig, payload) : payload;
-              decoder.decode(
+              activeDecoder.decode(
                 new EncodedVideoChunk({
                   type: isKey ? 'key' : 'delta',
                   timestamp: ptsUs,

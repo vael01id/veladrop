@@ -746,7 +746,7 @@ fun VelaHomeScreen(
                                 }
                             }
 
-                            // Continuity Quick Controls (only when a paired PC is available)
+                            // Continuity Hub v3.0 (3x2 balanced Cool Slate-Obsidian grid, zero horizontal clip)
                             val continuityPc = pairedPeers.firstOrNull {
                                 it.kind.equals("pc", ignoreCase = true) && it.online
                             } ?: pairedPeers.firstOrNull {
@@ -755,80 +755,82 @@ fun VelaHomeScreen(
                             if (continuityPc != null) {
                                 item {
                                     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                        SectionHeader("Continuity", continuityPc.name)
+                                        SectionHeader("Continuity Hub", continuityPc.name)
                                         Spacer(Modifier.height(8.dp))
                                         CelestialGlassCard(
                                             modifier = Modifier.fillMaxWidth(),
                                             cornerRadius = 18.dp,
                                         ) {
-                                            Row(
+                                            Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .horizontalScroll(rememberScrollState())
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
+                                                    .padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                QuietGlassButton(
-                                                    text = "Trackpad",
-                                                    icon = Icons.Rounded.TouchApp,
-                                                    height = 34.dp,
-                                                    horizontalPadding = 12.dp,
-                                                    onClick = {
-                                                        haptics.hoverTick()
-                                                        onOpenTrackpadRemote(continuityPc)
-                                                    },
-                                                )
-                                                QuietGlassButton(
-                                                    text = "Webcam",
-                                                    icon = Icons.Rounded.Videocam,
-                                                    height = 34.dp,
-                                                    horizontalPadding = 12.dp,
-                                                    onClick = {
-                                                        haptics.hoverTick()
-                                                        onLaunchContinuityWebcam(continuityPc)
-                                                    },
-                                                )
-                                                QuietGlassButton(
-                                                    text = "Snap Photo",
-                                                    icon = Icons.Rounded.CameraAlt,
-                                                    height = 34.dp,
-                                                    horizontalPadding = 12.dp,
-                                                    onClick = {
-                                                        haptics.hoverTick()
-                                                        onLaunchContinuityCapture(continuityPc, "photo")
-                                                    },
-                                                )
-                                                QuietGlassButton(
-                                                    text = "Scan Doc",
-                                                    icon = Icons.Rounded.DocumentScanner,
-                                                    height = 34.dp,
-                                                    horizontalPadding = 12.dp,
-                                                    onClick = {
-                                                        haptics.hoverTick()
-                                                        onLaunchContinuityCapture(continuityPc, "document")
-                                                    },
-                                                )
-                                                QuietGlassButton(
-                                                    text = "Sketch",
-                                                    icon = Icons.Rounded.Draw,
-                                                    height = 34.dp,
-                                                    horizontalPadding = 12.dp,
-                                                    onClick = {
-                                                        haptics.hoverTick()
-                                                        onLaunchContinuityCapture(continuityPc, "sketch")
-                                                    },
-                                                )
-                                                QuietGlassButton(
-                                                    text = "Send Tab",
-                                                    icon = Icons.Rounded.Link,
-                                                    height = 34.dp,
-                                                    horizontalPadding = 12.dp,
-                                                    onClick = {
-                                                        haptics.hoverTick()
-                                                        sendTabTarget = continuityPc
-                                                    },
-                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    ContinuityHubTile(
+                                                        modifier = Modifier.weight(1f),
+                                                        label = "Trackpad",
+                                                        icon = Icons.Rounded.TouchApp,
+                                                        onClick = {
+                                                            haptics.hoverTick()
+                                                            onOpenTrackpadRemote(continuityPc)
+                                                        },
+                                                    )
+                                                    ContinuityHubTile(
+                                                        modifier = Modifier.weight(1f),
+                                                        label = "Webcam",
+                                                        icon = Icons.Rounded.Videocam,
+                                                        onClick = {
+                                                            haptics.hoverTick()
+                                                            onLaunchContinuityWebcam(continuityPc)
+                                                        },
+                                                    )
+                                                    ContinuityHubTile(
+                                                        modifier = Modifier.weight(1f),
+                                                        label = "Send Tab",
+                                                        icon = Icons.Rounded.Link,
+                                                        onClick = {
+                                                            haptics.hoverTick()
+                                                            sendTabTarget = continuityPc
+                                                        },
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    ContinuityHubTile(
+                                                        modifier = Modifier.weight(1f),
+                                                        label = "Snap Photo",
+                                                        icon = Icons.Rounded.CameraAlt,
+                                                        onClick = {
+                                                            haptics.hoverTick()
+                                                            onLaunchContinuityCapture(continuityPc, "photo")
+                                                        },
+                                                    )
+                                                    ContinuityHubTile(
+                                                        modifier = Modifier.weight(1f),
+                                                        label = "Scan Doc",
+                                                        icon = Icons.Rounded.DocumentScanner,
+                                                        onClick = {
+                                                            haptics.hoverTick()
+                                                            onLaunchContinuityCapture(continuityPc, "document")
+                                                        },
+                                                    )
+                                                    ContinuityHubTile(
+                                                        modifier = Modifier.weight(1f),
+                                                        label = "Sketch",
+                                                        icon = Icons.Rounded.Draw,
+                                                        onClick = {
+                                                            haptics.hoverTick()
+                                                            onLaunchContinuityCapture(continuityPc, "sketch")
+                                                        },
+                                                    )
+                                                }
                                             }
                                         }
                                     }

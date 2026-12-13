@@ -3,6 +3,8 @@ import {
   FolderOpen,
   History,
   Link2,
+  MonitorSmartphone,
+  MousePointer2,
   QrCode,
   RefreshCw,
   Target,
@@ -411,6 +413,80 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     flashNotice(res.ok ? 'Virtual camera registered' : res.error || 'Registration failed');
   }, [flashNotice]);
 
+  const handleToggleMirrorPhone = useCallback(
+    async (dev: EnrichedDevice | null) => {
+      if (state.phoneMirror?.active) {
+        await window.vela.mirrorStop();
+        flashNotice('Phone mirroring stopped');
+        return;
+      }
+      if (!state.wirelessAdb?.enabled) {
+        setActionsOpen(false);
+        setReturnView('main');
+        setView('settings');
+        flashNotice('Enable Wireless ADB in Settings to mirror phone');
+        return;
+      }
+      try {
+        await window.vela.mirrorStart({
+          deviceName: dev?.name,
+          maxSize: 1280,
+          bitrateMbps: 8,
+          fps: 60,
+          codec: 'h264',
+        });
+        flashNotice(`Mirroring ${dev?.name || 'phone'} (GPU)`);
+      } catch (err) {
+        flashNotice(err instanceof Error ? err.message : 'Mirror failed to start');
+      }
+    },
+    [flashNotice, state.phoneMirror?.active, state.wirelessAdb?.enabled]
+  );
+
+  const handleMirrorToggleScreenOff = useCallback(async () => {
+    try {
+      const next = !state.phoneMirror?.screenOff;
+      await window.vela.mirrorSetScreenOff(next);
+      flashNotice(next ? 'Phone screen turned off' : 'Phone screen restored');
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Screen power toggle failed');
+    }
+  }, [flashNotice, state.phoneMirror?.screenOff]);
+
+  const handleMirrorStop = useCallback(async () => {
+    await window.vela.mirrorStop();
+    flashNotice('Phone mirroring stopped');
+  }, [flashNotice]);
+
+  const handleToggleUniversalControlQuick = useCallback(async () => {
+    const uc = state.universalControl;
+    if (uc?.active) {
+      await window.vela.universalControlRelease();
+      flashNotice('Cursor returned to PC');
+      return;
+    }
+    if (!uc?.enabled) {
+      setActionsOpen(false);
+      setReturnView('main');
+      setView('settings');
+      flashNotice('Enable Universal Control in Settings');
+      return;
+    }
+    if (uc.status === 'armed') {
+      try {
+        await window.vela.universalControlEngage();
+        flashNotice('Controlling phone (Ctrl+Esc to return)');
+      } catch (err) {
+        flashNotice(err instanceof Error ? err.message : 'Universal Control unavailable');
+      }
+    } else {
+      setActionsOpen(false);
+      setReturnView('main');
+      setView('settings');
+      flashNotice(uc.statusDetail || 'Connect Wireless ADB first');
+    }
+  }, [flashNotice, state.universalControl]);
+
   const handlePairByIp = useCallback(
     async (e?: FormEvent) => {
       e?.preventDefault();
@@ -636,6 +712,30 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           });
         },
       });
+      items.push({
+        id: 'mirror-phone',
+        label: state.phoneMirror?.active ? 'Stop Phone Mirror' : 'Mirror Phone Screen',
+        icon: <MonitorSmartphone size={14} />,
+        badge: state.phoneMirror?.active ? 'LIVE' : undefined,
+        onSelect: () => {
+          void handleToggleMirrorPhone(
+            pairedOnline.find((d) => d.kind === 'phone') ?? null
+          );
+        },
+      });
+      items.push({
+        id: 'universal-control-toggle',
+        label: state.universalControl?.active
+          ? 'Release Phone Cursor'
+          : state.universalControl?.enabled
+            ? 'Control Phone Now'
+            : 'Setup Universal Control',
+        icon: <MousePointer2 size={14} />,
+        badge: state.universalControl?.enabled ? 'ON' : undefined,
+        onSelect: () => {
+          void handleToggleUniversalControlQuick();
+        },
+      });
     }
 
     if (dev && isPaired) {
@@ -659,10 +759,16 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     handlePairNearby,
     handleSendClipboard,
     handleSendFolder,
+    handleToggleMirrorPhone,
+    handleToggleUniversalControlQuick,
     openSubView,
+    pairedOnline,
     pairedSet,
     portalTargetId,
     state.history.length,
+    state.phoneMirror?.active,
+    state.universalControl?.active,
+    state.universalControl?.enabled,
     state.wirelessAdb?.connectedDevices,
     state.wirelessAdb?.enabled,
   ]);
@@ -1090,6 +1196,10 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onWebcamMirror={() => void handleWebcamMirror()}
           onWebcamStop={() => void handleWebcamStop()}
           onWebcamRegister={() => void handleWebcamRegister()}
+          onToggleMirrorPhone={(dev) => void handleToggleMirrorPhone(dev)}
+          onMirrorToggleScreenOff={() => void handleMirrorToggleScreenOff()}
+          onMirrorStop={() => void handleMirrorStop()}
+          onToggleUniversalControlQuick={() => void handleToggleUniversalControlQuick()}
           onOpenContextMenu={(deviceId, idx) => {
             if (idx >= 0) setSelectedIdx(idx);
             setActionTargetId(deviceId);

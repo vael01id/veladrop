@@ -8,6 +8,9 @@ import {
   Folder,
   Globe,
   Laptop,
+  MonitorSmartphone,
+  Moon,
+  MousePointer2,
   PenTool,
   QrCode,
   RefreshCw,
@@ -15,6 +18,7 @@ import {
   Settings,
   Smartphone,
   Square,
+  Sun,
   Upload,
   Video,
   X,
@@ -69,6 +73,10 @@ export interface TrayMainViewProps {
   onWebcamMirror: () => void;
   onWebcamStop: () => void;
   onWebcamRegister: () => void;
+  onToggleMirrorPhone: (dev: EnrichedDevice | null) => void;
+  onMirrorToggleScreenOff: () => void;
+  onMirrorStop: () => void;
+  onToggleUniversalControlQuick: () => void;
   onOpenContextMenu: (deviceId: string, navIdx: number) => void;
   notice: string | null;
   actionsOpen: boolean;
@@ -120,6 +128,10 @@ export function TrayMainView({
   onWebcamMirror,
   onWebcamStop,
   onWebcamRegister,
+  onToggleMirrorPhone,
+  onMirrorToggleScreenOff,
+  onMirrorStop,
+  onToggleUniversalControlQuick,
   onOpenContextMenu,
   notice,
   actionsOpen,
@@ -382,7 +394,7 @@ export function TrayMainView({
             <div className="tray-empty-row">
               {queryNorm
                 ? 'No matching paired devices'
-                : 'No paired devices yet — pair below or press Ctrl+K'}
+                : 'No paired devices yet. Pair below or press Ctrl+K'}
             </div>
           ) : (
             <div className="tray-list">
@@ -534,20 +546,28 @@ export function TrayMainView({
           </section>
         )}
 
-        {/* CONTINUITY CAPTURE SECTION (only when an online paired phone is available) */}
+        {/* CONTINUITY HUB v3.0 SECTION (only when an online paired phone is available) */}
         {(() => {
           const continuityPhone =
             pairedOnline.find((d) => d.kind === 'phone' && d.deviceId === portalTargetId) ??
             pairedOnline.find((d) => d.kind === 'phone') ??
             null;
           if (!continuityPhone) return null;
+          const mirrorActive = Boolean(state.phoneMirror?.active);
+          const mirrorScreenOff = Boolean(state.phoneMirror?.screenOff);
+          const uc = state.universalControl;
+          const ucArmedOrActive = Boolean(uc?.enabled && (uc.status === 'armed' || uc.status === 'active'));
+          const adbReady = (state.wirelessAdb?.connectedDevices?.length ?? 0) > 0;
           return (
             <section className="tray-section">
-              <div className="tray-section-title">CONTINUITY · {continuityPhone.name}</div>
-              <div className="tray-continuity-bar">
+              <div className="tray-section-head">
+                <div className="tray-section-title">CONTINUITY · {continuityPhone.name}</div>
+                {adbReady && <span className="tray-continuity-pill">ADB Ready</span>}
+              </div>
+              <div className="tray-continuity-grid">
                 <button
                   type="button"
-                  className="tray-continuity-btn"
+                  className="tray-continuity-tile"
                   onClick={() => onRequestContinuityCapture(continuityPhone, 'photo')}
                 >
                   <Camera size={14} strokeWidth={1.75} />
@@ -555,7 +575,7 @@ export function TrayMainView({
                 </button>
                 <button
                   type="button"
-                  className="tray-continuity-btn"
+                  className="tray-continuity-tile"
                   onClick={() => onRequestContinuityCapture(continuityPhone, 'document')}
                 >
                   <FileScan size={14} strokeWidth={1.75} />
@@ -563,7 +583,7 @@ export function TrayMainView({
                 </button>
                 <button
                   type="button"
-                  className="tray-continuity-btn"
+                  className="tray-continuity-tile"
                   onClick={() => onRequestContinuityCapture(continuityPhone, 'sketch')}
                 >
                   <PenTool size={14} strokeWidth={1.75} />
@@ -571,13 +591,91 @@ export function TrayMainView({
                 </button>
                 <button
                   type="button"
-                  className={`tray-continuity-btn ${state.webcam?.active ? 'is-live' : ''}`}
+                  className={`tray-continuity-tile ${state.webcam?.active ? 'is-live' : ''}`}
                   onClick={() => onToggleWebcam(continuityPhone)}
                 >
                   <Video size={14} strokeWidth={1.75} />
                   <span>{state.webcam?.active ? 'Live Cam' : 'Webcam'}</span>
                 </button>
+                <button
+                  type="button"
+                  className={`tray-continuity-tile ${mirrorActive ? 'is-live' : ''}`}
+                  title={adbReady ? 'Mirror & control phone screen' : 'Requires Wireless ADB in Settings'}
+                  onClick={() => onToggleMirrorPhone(continuityPhone)}
+                >
+                  <MonitorSmartphone size={14} strokeWidth={1.75} />
+                  <span>{mirrorActive ? 'Mirroring' : 'Mirror'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`tray-continuity-tile ${ucArmedOrActive ? 'is-live' : ''}`}
+                  title={
+                    uc?.active
+                      ? 'Controlling phone (click to return to PC)'
+                      : uc?.enabled
+                        ? `Edge Control (${uc.edge}) - click to engage`
+                        : 'Configure PC to Phone cursor control'
+                  }
+                  onClick={onToggleUniversalControlQuick}
+                >
+                  <MousePointer2 size={14} strokeWidth={1.75} />
+                  <span>{uc?.active ? 'Controlling' : uc?.status === 'armed' ? 'Edge Armed' : 'Edge Ctrl'}</span>
+                </button>
               </div>
+              {mirrorActive && state.phoneMirror && (
+                <div className="tray-webcam-card" role="status" aria-live="polite">
+                  <div className="tray-webcam-meta">
+                    <span className="tray-webcam-dot" aria-hidden="true" />
+                    <div className="tray-webcam-copy">
+                      <div className="tray-webcam-title">
+                        Phone Mirror · {state.phoneMirror.deviceName || continuityPhone.name}
+                      </div>
+                      <div className="tray-webcam-sub">
+                        {state.phoneMirror.codec.toUpperCase()} · {state.phoneMirror.fps} fps
+                        {mirrorScreenOff ? ' · Screen Off' : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="tray-webcam-actions">
+                    <button
+                      type="button"
+                      className={`tray-icon-btn ${mirrorScreenOff ? 'is-active' : ''}`}
+                      title={mirrorScreenOff ? 'Turn phone screen ON' : 'Turn phone screen OFF'}
+                      onClick={onMirrorToggleScreenOff}
+                    >
+                      {mirrorScreenOff ? <Sun size={13} /> : <Moon size={13} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-webcam-stop"
+                      title="Stop Phone Mirror"
+                      onClick={onMirrorStop}
+                    >
+                      <Square size={12} />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {uc?.enabled && (
+                <div className="tray-uc-status-strip">
+                  <span className="tray-uc-status-copy">
+                    {uc.active
+                      ? 'Controlling phone · Press Ctrl+Esc to return'
+                      : uc.status === 'armed'
+                        ? `Edge Control armed (${uc.edge} edge)`
+                        : uc.statusDetail || 'Waiting for Wireless ADB'}
+                  </span>
+                  {uc.active && (
+                    <button
+                      type="button"
+                      className="tray-pill-btn is-primary"
+                      onClick={onToggleUniversalControlQuick}
+                    >
+                      Release
+                    </button>
+                  )}
+                </div>
+              )}
               {state.webcam?.active && (
                 <div className="tray-webcam-card" role="status" aria-live="polite">
                   <div className="tray-webcam-meta">

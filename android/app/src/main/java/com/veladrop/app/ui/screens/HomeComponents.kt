@@ -1486,3 +1486,42 @@ internal fun HmosBottomNavItem(
         )
     }
 }
+
+@Composable
+internal fun ContinuityHubTile(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = HmosTheme.colors
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        modifier = modifier
+            .height(62.dp)
+            .clip(shape)
+            .background(palette.backgroundElevated)
+            .border(0.8.dp, palette.hairline, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = palette.textPrimary,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = label,
+            color = palette.textPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

@@ -2001,3 +2001,284 @@
   color: var(--tray-text-sec);
   word-break: break-word;
 }
+
+/* Continuity Hub v3.0 Grid (Cool Slate-Obsidian monochrome, 3x2 balanced, zero clutter) */
+.tray-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tray-continuity-pill {
+  font-size: 10px;
+  font-weight: 560;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--tray-pill-bg);
+  border: 1px solid var(--tray-pill-border);
+  color: var(--tray-text-sec);
+}
+
+.tray-continuity-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tray-continuity-tile {
+  height: 36px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid var(--tray-divider);
+  background: var(--tray-card);
+  color: var(--tray-text-sec);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 520;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.tray-continuity-tile:hover {
+  background: var(--tray-row-active);
+  border-color: var(--tray-pill-border);
+  color: var(--tray-text);
+}
+
+.tray-continuity-tile.is-live {
+  background: var(--tray-pill-bg);
+  border-color: var(--tray-text-sec);
+  color: var(--tray-text);
+}
+
+.tray-uc-status-strip {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--tray-card);
+  border: 1px solid var(--tray-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tray-uc-status-copy {
+  font-size: 11px;
+  color: var(--tray-text-sec);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tray-uc-panel {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-top: 8px;
+  padding-bottom: 10px;
+}
+
+.tray-uc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tray-uc-slider {
+  width: 120px;
+}
+
+/* 10.4 On-Demand Phone Mirror Window (#mirror, Cool Slate-Obsidian monochrome) */
+.mirror-shell {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #0b0d11;
+  color: #e6ebf2;
+  user-select: none;
+  overflow: hidden;
+}
+
+.mirror-topbar {
+  height: 44px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #12151c;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.mirror-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mirror-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.mirror-dot.is-live {
+  background: #e2e8f0;
+  box-shadow: 0 0 8px rgba(226, 232, 240, 0.55);
+}
+
+.mirror-title-copy {
+  min-width: 0;
+}
+
+.mirror-title {
+  font-size: 12.5px;
+  font-weight: 580;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mirror-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.mirror-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mirror-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 520;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.mirror-btn:hover,
+.mirror-btn.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+
+.mirror-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mirror-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+
+.mirror-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  outline: none;
+  background: #080a0e;
+}
+
+.mirror-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #000;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+  cursor: default;
+}
+
+.mirror-overlay-msg {
+  position: absolute;
+  padding: 8px 14px;
+  border-radius: 9px;
+  background: rgba(18, 21, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+  font-size: 12px;
+  text-align: center;
+  max-width: 82%;
+}
+
+.mirror-navbar {
+  height: 40px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #12151c;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.mirror-nav-btn {
+  width: 34px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mirror-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+}
+
+.mirror-nav-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.1);
+  margin: 0 4px;
+}
