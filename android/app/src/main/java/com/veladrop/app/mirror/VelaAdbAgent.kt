@@ -14,6 +14,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import dalvik.system.PathClassLoader
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.FileDescriptor
@@ -393,13 +394,12 @@ object VelaAdbAgent {
                 when (cmd) {
                     is ControlCommand.Move -> {
                         val now = SystemClock.uptimeMillis()
-                        val action = if ((cmd.buttons and 1) != 0) {
-                            MotionEvent.ACTION_MOVE
+                        if ((cmd.buttons and 1) != 0) {
+                            val dt = if (downTimeMs > 0L) downTimeMs else now
+                            injector.injectTouchMotion(dt, now, MotionEvent.ACTION_MOVE, cmd.x, cmd.y)
                         } else {
-                            MotionEvent.ACTION_HOVER_MOVE
+                            injector.injectMouseHover(now, cmd.x, cmd.y)
                         }
-                        val dt = if (action == MotionEvent.ACTION_MOVE && downTimeMs > 0L) downTimeMs else now
-                        injector.injectMouseMotion(dt, now, action, cmd.x, cmd.y, cmd.buttons, 0)
                     }
                     is ControlCommand.Down -> {
                         val now = SystemClock.uptimeMillis()
@@ -411,23 +411,12 @@ object VelaAdbAgent {
                             injector.injectKeyClick(KeyEvent.KEYCODE_HOME, 0)
                         } else {
                             downTimeMs = now
-                            injector.injectMouseMotion(
+                            injector.injectTouchMotion(
                                 downTime = now,
                                 eventTime = now,
                                 action = MotionEvent.ACTION_DOWN,
                                 x = cmd.x,
                                 y = cmd.y,
-                                buttonState = MotionEvent.BUTTON_PRIMARY,
-                                actionButton = MotionEvent.BUTTON_PRIMARY,
-                            )
-                            injector.injectMouseMotion(
-                                downTime = now,
-                                eventTime = now,
-                                action = MotionEvent.ACTION_BUTTON_PRESS,
-                                x = cmd.x,
-                                y = cmd.y,
-                                buttonState = MotionEvent.BUTTON_PRIMARY,
-                                actionButton = MotionEvent.BUTTON_PRIMARY,
                             )
                         }
                     }
@@ -435,23 +424,12 @@ object VelaAdbAgent {
                         val now = SystemClock.uptimeMillis()
                         if (cmd.button == 1) {
                             val dt = if (downTimeMs > 0L) downTimeMs else now
-                            injector.injectMouseMotion(
-                                downTime = dt,
-                                eventTime = now,
-                                action = MotionEvent.ACTION_BUTTON_RELEASE,
-                                x = cmd.x,
-                                y = cmd.y,
-                                buttonState = 0,
-                                actionButton = MotionEvent.BUTTON_PRIMARY,
-                            )
-                            injector.injectMouseMotion(
+                            injector.injectTouchMotion(
                                 downTime = dt,
                                 eventTime = now,
                                 action = MotionEvent.ACTION_UP,
                                 x = cmd.x,
                                 y = cmd.y,
-                                buttonState = 0,
-                                actionButton = MotionEvent.BUTTON_PRIMARY,
                             )
                             downTimeMs = 0L
                         }
@@ -628,6 +606,11 @@ object VelaAdbAgent {
     private class InputInjector {
         private val managerObj: Any?
         private val injectMethod: Method?
+        private val setDisplayIdMethod: Method? = try {
+            InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+        } catch (_: Throwable) {
+            null
+        }
         private val kcm: KeyCharacterMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
 
         val isAvailable: Boolean
@@ -664,6 +647,10 @@ object VelaAdbAgent {
         private fun inject(event: InputEvent): Boolean {
             val mgr = managerObj ?: return false
             val m = injectMethod ?: return false
+            try {
+                setDisplayIdMethod?.invoke(event, 0)
+            } catch (_: Throwable) {
+            }
             return try {
                 (m.invoke(mgr, event, INJECT_INPUT_EVENT_MODE_ASYNC) as? Boolean) ?: true
             } catch (_: Throwable) {
@@ -671,26 +658,24 @@ object VelaAdbAgent {
             }
         }
 
-        fun injectMouseMotion(
+        fun injectTouchMotion(
             downTime: Long,
             eventTime: Long,
             action: Int,
             x: Float,
             y: Float,
-            buttonState: Int,
-            actionButton: Int,
         ) {
             val props = arrayOf(
                 MotionEvent.PointerProperties().apply {
                     id = 0
-                    toolType = MotionEvent.TOOL_TYPE_MOUSE
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
                 }
             )
             val coords = arrayOf(
                 MotionEvent.PointerCoords().apply {
                     this.x = x
                     this.y = y
-                    pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_HOVER_MOVE) 0f else 1f
+                    pressure = if (action == MotionEvent.ACTION_UP) 0f else 1f
                     size = 1f
                 }
             )
@@ -702,7 +687,45 @@ object VelaAdbAgent {
                 props,
                 coords,
                 0,
-                buttonState,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0,
+            )
+            try {
+                inject(event)
+            } finally {
+                event.recycle()
+            }
+        }
+
+        fun injectMouseHover(eventTime: Long, x: Float, y: Float) {
+            val props = arrayOf(
+                MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_MOUSE
+                }
+            )
+            val coords = arrayOf(
+                MotionEvent.PointerCoords().apply {
+                    this.x = x
+                    this.y = y
+                    pressure = 0f
+                    size = 1f
+                }
+            )
+            val event = MotionEvent.obtain(
+                eventTime,
+                eventTime,
+                MotionEvent.ACTION_HOVER_MOVE,
+                1,
+                props,
+                coords,
+                0,
+                0,
                 1f,
                 1f,
                 0,
@@ -710,14 +733,6 @@ object VelaAdbAgent {
                 InputDevice.SOURCE_MOUSE,
                 0,
             )
-            if (actionButton != 0) {
-                try {
-                    MotionEvent::class.java
-                        .getMethod("setActionButton", Int::class.javaPrimitiveType)
-                        .invoke(event, actionButton)
-                } catch (_: Throwable) {
-                }
-            }
             try {
                 inject(event)
             } finally {
@@ -822,9 +837,17 @@ object VelaAdbAgent {
             get() = setPowerMethod != null && resolvePrimaryDisplayToken() != null
 
         private fun resolvePrimaryDisplayToken(): IBinder? {
-            // Android 14+: com.android.server.display.DisplayControl.getPhysicalDisplayIds/Token
+            // Android 14-16: com.android.server.display.DisplayControl lives in /system/framework/services.jar
             try {
-                val dcClass = Class.forName("com.android.server.display.DisplayControl")
+                val dcClass = try {
+                    Class.forName("com.android.server.display.DisplayControl")
+                } catch (_: Throwable) {
+                    val loader = PathClassLoader(
+                        "/system/framework/services.jar",
+                        ClassLoader.getSystemClassLoader(),
+                    )
+                    loader.loadClass("com.android.server.display.DisplayControl")
+                }
                 val ids = dcClass.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
                 if (ids != null && ids.isNotEmpty()) {
                     val tok = dcClass.getMethod(

@@ -255,7 +255,7 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
       e.preventDefault();
-      (e.currentTarget as HTMLElement).focus();
+      stageRef.current?.focus();
       const pt = toNormCoords(e.clientX, e.clientY);
       if (!pt) return;
       const button = e.button === 2 ? 2 : e.button === 1 ? 4 : 1;
@@ -274,13 +274,13 @@ export function PhoneMirrorView({ state }: { state: DesktopStateSnapshot }) {
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent) => {
+      if (!pointerDownRef.current) return;
       const now = performance.now();
       if (now - lastMoveSentRef.current < 12) return;
       lastMoveSentRef.current = now;
       const pt = toNormCoords(e.clientX, e.clientY);
       if (!pt) return;
-      const buttons = pointerDownRef.current ? 1 : 0;
-      void window.vela.mirrorInput({ kind: 'move', x: pt.x, y: pt.y, buttons });
+      void window.vela.mirrorInput({ kind: 'move', x: pt.x, y: pt.y, buttons: 1 });
     },
     [toNormCoords]
   );

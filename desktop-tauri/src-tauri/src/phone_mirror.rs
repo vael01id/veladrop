@@ -760,10 +760,6 @@ impl AdbControlBridge {
         let cy = y.clamp(0.0, self.height.saturating_sub(1) as f32);
         if self.use_agent {
             let _ = self.tx.send(format!("MOVE {cx:.1} {cy:.1} {buttons}"));
-        } else if (buttons & 1) != 0 {
-            let _ = self
-                .tx
-                .send(format!("input motionevent MOVE {} {}", cx.round() as i32, cy.round() as i32));
         }
     }
 
@@ -779,13 +775,8 @@ impl AdbControlBridge {
             let _ = self.tx.send("input keyevent 4".to_string());
         } else if button == 4 {
             let _ = self.tx.send("input keyevent 3".to_string());
-        } else {
-            if let Ok(mut g) = self.last_down.lock() {
-                *g = Some((cx, cy));
-            }
-            let _ = self
-                .tx
-                .send(format!("input motionevent DOWN {} {}", cx.round() as i32, cy.round() as i32));
+        } else if let Ok(mut g) = self.last_down.lock() {
+            *g = Some((cx, cy));
         }
     }
 
@@ -798,10 +789,27 @@ impl AdbControlBridge {
         if self.use_agent {
             let _ = self.tx.send(format!("UP {cx:.1} {cy:.1} {button}"));
         } else if button == 1 {
-            let _ = self.last_down.lock().map(|mut g| *g = None);
-            let _ = self
-                .tx
-                .send(format!("input motionevent UP {} {}", cx.round() as i32, cy.round() as i32));
+            let down_pos = self.last_down.lock().ok().and_then(|mut g| g.take());
+            if let Some((dx0, dy0)) = down_pos {
+                let dist = ((cx - dx0).powi(2) + (cy - dy0).powi(2)).sqrt();
+                if dist < 14.0 {
+                    let _ = self
+                        .tx
+                        .send(format!("input tap {} {}", cx.round() as i32, cy.round() as i32));
+                } else {
+                    let _ = self.tx.send(format!(
+                        "input swipe {} {} {} {} 120",
+                        dx0.round() as i32,
+                        dy0.round() as i32,
+                        cx.round() as i32,
+                        cy.round() as i32
+                    ));
+                }
+            } else {
+                let _ = self
+                    .tx
+                    .send(format!("input tap {} {}", cx.round() as i32, cy.round() as i32));
+            }
         }
     }
 
