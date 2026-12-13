@@ -7,6 +7,8 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import android.view.InputDevice
 import android.view.InputEvent
@@ -74,6 +76,9 @@ object VelaAdbAgent {
         data class Key(val keyCode: Int, val metaState: Int, val action: Int) : ControlCommand()
         data class Text(val text: String) : ControlCommand()
         data class ScreenPower(val on: Boolean) : ControlCommand()
+        data object UhidOpen : ControlCommand()
+        data class UhidMove(val buttons: Int, val dx: Int, val dy: Int, val wheel: Int) : ControlCommand()
+        data object UhidClose : ControlCommand()
         data object Wake : ControlCommand()
         data object Size : ControlCommand()
         data object Ping : ControlCommand()
@@ -224,6 +229,16 @@ object VelaAdbAgent {
                 val on = parts[1] != "0"
                 ControlCommand.ScreenPower(on)
             }
+            "UHID_OPEN" -> ControlCommand.UhidOpen
+            "UHID_MOVE" -> {
+                if (parts.size < 5) return null
+                val b = parts[1].toIntOrNull() ?: 0
+                val dx = parts[2].toIntOrNull() ?: 0
+                val dy = parts[3].toIntOrNull() ?: 0
+                val w = parts[4].toIntOrNull() ?: 0
+                ControlCommand.UhidMove(b, dx, dy, w)
+            }
+            "UHID_CLOSE" -> ControlCommand.UhidClose
             "WAKE" -> ControlCommand.Wake
             "SIZE" -> ControlCommand.Size
             "PING" -> ControlCommand.Ping
@@ -375,6 +390,7 @@ object VelaAdbAgent {
     private fun runControlMode() {
         val injector = InputInjector()
         val power = DisplayPowerController()
+        val uhidMouse = UhidMouseDevice()
         var downTimeMs = 0L
         var screenOffByUs = false
 
@@ -382,7 +398,7 @@ object VelaAdbAgent {
         println(
             "{\"ready\":true,\"width\":${info.width},\"height\":${info.height}," +
                 "\"rotation\":${info.rotation},\"inputReady\":${injector.isAvailable}," +
-                "\"powerReady\":${power.isAvailable}}"
+                "\"powerReady\":${power.isAvailable},\"uhidAvailable\":${uhidMouse.isSupported}}"
         )
         System.out.flush()
 
@@ -454,6 +470,17 @@ object VelaAdbAgent {
                         println("{\"screenOn\":${cmd.on},\"ok\":$ok}")
                         System.out.flush()
                     }
+                    ControlCommand.UhidOpen -> {
+                        val ok = uhidMouse.open()
+                        println("{\"uhidOpen\":$ok}")
+                        System.out.flush()
+                    }
+                    is ControlCommand.UhidMove -> {
+                        uhidMouse.sendReport(cmd.buttons, cmd.dx, cmd.dy, cmd.wheel)
+                    }
+                    ControlCommand.UhidClose -> {
+                        uhidMouse.close()
+                    }
                     ControlCommand.Wake -> {
                         injector.injectKeyClick(KeyEvent.KEYCODE_WAKEUP, 0)
                     }
@@ -472,6 +499,7 @@ object VelaAdbAgent {
         } catch (_: Throwable) {
             // Stream closed
         } finally {
+            uhidMouse.close()
             if (screenOffByUs) {
                 power.setDisplayPower(true)
             }
@@ -889,6 +917,130 @@ object VelaAdbAgent {
             } catch (_: Throwable) {
                 false
             }
+        }
+    }
+
+    /**
+     * On-demand Linux /dev/uhid virtual HID mouse (scrcpy pattern, shell UID).
+     * Creates a native Android OS mouse pointer only while PC -> Phone Universal Control is active
+     * and destroys it immediately on return to PC (0 MB idle).
+     */
+    private class UhidMouseDevice {
+        private var fd: FileDescriptor? = null
+
+        val isSupported: Boolean
+            get() = try {
+                java.io.File("/dev/uhid").canWrite()
+            } catch (_: Throwable) {
+                false
+            }
+
+        fun open(): Boolean {
+            if (fd != null) return true
+            return try {
+                val opened = Os.open("/dev/uhid", OsConstants.O_RDWR or OsConstants.O_NONBLOCK, 0)
+                val desc = HID_MOUSE_DESCRIPTOR
+                // Full struct uhid_event size for UHID_CREATE2 (4 + 276 + 4096 = 4376 bytes)
+                val buf = ByteBuffer.allocate(4376).order(ByteOrder.LITTLE_ENDIAN)
+                buf.putInt(11) // UHID_CREATE2
+                val nameBytes = "Vela Universal Mouse".toByteArray(StandardCharsets.UTF_8)
+                buf.position(4)
+                buf.put(nameBytes, 0, nameBytes.size.coerceAtMost(127))
+                buf.position(260)
+                buf.putShort(desc.size.toShort()) // rd_size
+                buf.putShort(0x06.toShort()) // BUS_VIRTUAL
+                buf.putInt(0x18D1) // vendor
+                buf.putInt(0x564C) // product "VL"
+                buf.putInt(0) // version
+                buf.putInt(0) // country
+                buf.put(desc)
+                val arr = buf.array()
+                Os.write(opened, arr, 0, arr.size)
+                fd = opened
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun sendReport(buttons: Int, dx: Int, dy: Int, wheel: Int) {
+            val f = fd ?: return
+            var remX = dx
+            var remY = dy
+            var remW = wheel
+            // Split large deltas into <= 127-byte HID steps
+            var steps = 0
+            do {
+                val sx = remX.coerceIn(-127, 127)
+                val sy = remY.coerceIn(-127, 127)
+                val sw = remW.coerceIn(-127, 127)
+                remX -= sx
+                remY -= sy
+                remW -= sw
+
+                val buf = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN)
+                buf.putInt(12) // UHID_INPUT2
+                buf.putShort(4) // 4-byte mouse report
+                buf.put((buttons and 0x07).toByte())
+                buf.put(sx.toByte())
+                buf.put(sy.toByte())
+                buf.put(sw.toByte())
+                val arr = buf.array()
+                try {
+                    Os.write(f, arr, 0, arr.size)
+                } catch (_: Throwable) {
+                    return
+                }
+                steps++
+            } while ((remX != 0 || remY != 0 || remW != 0) && steps < 16)
+        }
+
+        fun close() {
+            val f = fd ?: return
+            fd = null
+            try {
+                val buf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                buf.putInt(1) // UHID_DESTROY
+                val arr = buf.array()
+                Os.write(f, arr, 0, arr.size)
+            } catch (_: Throwable) {
+            }
+            try {
+                Os.close(f)
+            } catch (_: Throwable) {
+            }
+        }
+
+        companion object {
+            private val HID_MOUSE_DESCRIPTOR = byteArrayOf(
+                0x05, 0x01,
+                0x09, 0x02,
+                0xA1.toByte(), 0x01,
+                0x09, 0x01,
+                0xA1.toByte(), 0x00,
+                0x05, 0x09,
+                0x19, 0x01,
+                0x29, 0x03,
+                0x15, 0x00,
+                0x25, 0x01,
+                0x95.toByte(), 0x03,
+                0x75, 0x01,
+                0x81.toByte(), 0x02,
+                0x95.toByte(), 0x01,
+                0x75, 0x05,
+                0x81.toByte(), 0x03,
+                0x05, 0x01,
+                0x09, 0x30,
+                0x09, 0x31,
+                0x09, 0x38,
+                0x15, 0x81.toByte(),
+                0x25, 0x7F,
+                0x75, 0x08,
+                0x95.toByte(), 0x03,
+                0x81.toByte(), 0x06,
+                0xC0.toByte(),
+                0xC0.toByte(),
+            )
         }
     }
 }

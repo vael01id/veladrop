@@ -218,16 +218,17 @@ mod imp {
         EnumChildWindows, GetCursorPos, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
         GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW,
         PostQuitMessage, PostThreadMessageW, RegisterClassExW, SetCursorPos,
-        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
-        SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, GUITHREADINFO,
-        GUI_INMOVESIZE, GWLP_USERDATA, GWL_EXSTYLE, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST,
-        KBDLLHOOKSTRUCT, LWA_ALPHA, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN,
-        SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+        SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
+        ShowWindow, SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, KillTimer,
+        GUITHREADINFO, GUI_INMOVESIZE, GWLP_USERDATA, GWL_EXSTYLE, HHOOK, HWND_NOTOPMOST,
+        HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN,
+        SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN,
         WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
         WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_QUIT, WM_RBUTTONDOWN,
-        WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
+        WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
@@ -2466,6 +2467,7 @@ mod imp {
         });
         let stop_hook = stop_flag.clone();
         let tid_slot = thread_id.clone();
+        let ctx_timer = ctx.clone();
         let _ = thread::Builder::new()
             .name("vela-uc-hook".to_string())
             .spawn(move || {
@@ -2487,13 +2489,34 @@ mod imp {
                         0,
                     )
                     .ok();
+                    let timer_id = SetTimer(HWND::default(), 0, 40, None);
 
                     let mut msg = MSG::default();
-                    while !stop_hook.load(Ordering::Relaxed) && GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                    while !stop_hook.load(Ordering::Relaxed)
+                        && GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool()
+                    {
+                        if msg.message == WM_TIMER && !ctx_timer.capturing.load(Ordering::Relaxed) {
+                            let mut pt = POINT::default();
+                            if GetCursorPos(&mut pt).is_ok() {
+                                let ldown =
+                                    (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                                let _ = ctx_timer.tx.send(
+                                    UniversalControlNativeEvent::CursorSample {
+                                        x: pt.x,
+                                        y: pt.y,
+                                        lbutton_down: ldown,
+                                    },
+                                );
+                            }
+                            continue;
+                        }
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
 
+                    if timer_id != 0 {
+                        let _ = KillTimer(HWND::default(), timer_id);
+                    }
                     if let Some(h) = mh {
                         let _ = UnhookWindowsHookEx(h);
                     }

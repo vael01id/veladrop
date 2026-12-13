@@ -563,6 +563,7 @@ pub struct AdbControlBridge {
     pub height: u32,
     pub input_ready: bool,
     pub power_ready: bool,
+    pub uhid_available: bool,
     adb_path: String,
     serial: String,
     alive: Arc<AtomicBool>,
@@ -582,6 +583,8 @@ struct AgentReadyLine {
     input_ready: bool,
     #[serde(default)]
     power_ready: bool,
+    #[serde(default)]
+    uhid_available: bool,
 }
 
 impl AdbControlBridge {
@@ -690,6 +693,7 @@ impl AdbControlBridge {
             height,
             input_ready: true,
             power_ready: ready.power_ready,
+            uhid_available: ready.uhid_available,
             adb_path: adb_path.to_string(),
             serial: serial.to_string(),
             alive,
@@ -741,6 +745,7 @@ impl AdbControlBridge {
             height,
             input_ready: true,
             power_ready: false,
+            uhid_available: false,
             adb_path: adb_path.to_string(),
             serial: serial.to_string(),
             alive,
@@ -899,6 +904,26 @@ impl AdbControlBridge {
             let _ = self.tx.send("WAKE".to_string());
         } else {
             let _ = self.tx.send("input keyevent 224".to_string());
+        }
+    }
+
+    pub fn uhid_open(&self) {
+        if self.is_alive() && self.use_agent && self.uhid_available {
+            let _ = self.tx.send("UHID_OPEN".to_string());
+        }
+    }
+
+    pub fn uhid_move(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) {
+        if self.is_alive() && self.use_agent && self.uhid_available {
+            let _ = self
+                .tx
+                .send(format!("UHID_MOVE {} {} {} {}", buttons & 0x07, dx, dy, wheel));
+        }
+    }
+
+    pub fn uhid_close(&self) {
+        if self.is_alive() && self.use_agent && self.uhid_available {
+            let _ = self.tx.send("UHID_CLOSE".to_string());
         }
     }
 

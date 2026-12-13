@@ -200,8 +200,9 @@ impl UniversalControlEngine {
                     UniversalControlEdge::Left => (self.phone_w - 12.0).max(0.0),
                 };
                 return EdgeTransition::EnterPhone {
-                    anchor_x: pt_x,
-                    anchor_y: pt_y,
+                    // Anchor at monitor center so WH_MOUSE_LL dx/dy is never clamped by screen edges
+                    anchor_x: monitor.x + monitor.width / 2,
+                    anchor_y: monitor.y + monitor.height / 2,
                     phone_x: self.phone_x,
                     phone_y: self.phone_y,
                 };
@@ -374,9 +375,14 @@ impl UniversalControlManager {
             }
         };
         if let Some(EdgeTransition::ReturnToPc { pc_x, pc_y }) = ret {
-            if let Some(h) = self.runtime.lock().unwrap().hook.as_ref() {
+            let rt = self.runtime.lock().unwrap();
+            if let Some(h) = rt.hook.as_ref() {
                 h.set_capturing(false, pc_x, pc_y);
             }
+            if let Some(ctrl) = rt.control.as_ref() {
+                ctrl.uhid_close();
+            }
+            drop(rt);
             win32_native::set_cursor_pos(pc_x, pc_y);
         }
         let mut snap = self.snapshot();
@@ -405,10 +411,7 @@ impl UniversalControlManager {
             return Err("ADB control bridge is not ready.".to_string());
         };
         let mon = win32_native::primary_monitor_bounds();
-        let anchor_x = match UniversalControlEdge::parse(&snap.edge) {
-            UniversalControlEdge::Right => mon.x + mon.width - 2,
-            UniversalControlEdge::Left => mon.x + 1,
-        };
+        let anchor_x = mon.x + mon.width / 2;
         let anchor_y = mon.y + mon.height / 2;
         let (px, py) = {
             let mut eng = self.engine.lock().unwrap();
@@ -421,7 +424,12 @@ impl UniversalControlManager {
         win32_native::set_cursor_pos(anchor_x, anchor_y);
         hook.set_capturing(true, anchor_x, anchor_y);
         ctrl.wake();
-        ctrl.move_cursor(px, py, 0);
+        if ctrl.uhid_available {
+            ctrl.uhid_open();
+            ctrl.uhid_move(0, 1, 0, 0);
+        } else {
+            ctrl.move_cursor(px, py, 0);
+        }
         drop(rt);
 
         let mut next = self.snapshot();
@@ -577,11 +585,24 @@ impl UniversalControlManager {
                     phone_y,
                 } = transition
                 {
+                    win32_native::set_cursor_pos(anchor_x, anchor_y);
                     if let Some(h) = self.runtime.lock().unwrap().hook.as_ref() {
                         h.set_capturing(true, anchor_x, anchor_y);
                     }
                     ctrl.wake();
-                    ctrl.move_cursor(phone_x, phone_y, 0);
+                    if ctrl.uhid_available {
+                        ctrl.uhid_open();
+                        // Nudge hardware pointer toward entry side so cursor matches crossing edge
+                        let edge = self.engine.lock().unwrap().edge;
+                        let nudge_x = match edge {
+                            UniversalControlEdge::Right => -1200,
+                            UniversalControlEdge::Left => 1200,
+                        };
+                        ctrl.uhid_move(0, nudge_x, 0, 0);
+                        ctrl.uhid_move(0, if edge == UniversalControlEdge::Right { 12 } else { -12 }, 0, 0);
+                    } else {
+                        ctrl.move_cursor(phone_x, phone_y, 0);
+                    }
                     let mut snap = self.snapshot();
                     snap.active = true;
                     snap.status = "active".to_string();
@@ -593,13 +614,14 @@ impl UniversalControlManager {
                 }
             }
             UniversalControlNativeEvent::MoveDelta { dx, dy } => {
-                let (transition, px, py, btns) = {
+                let (transition, px, py, btns, sens) = {
                     let mut eng = self.engine.lock().unwrap();
                     let t = eng.on_move_delta(dx, dy, monitor, now);
-                    (t, eng.phone_x, eng.phone_y, eng.buttons)
+                    (t, eng.phone_x, eng.phone_y, eng.buttons, eng.sensitivity)
                 };
                 match transition {
                     EdgeTransition::ReturnToPc { pc_x, pc_y } => {
+                        ctrl.uhid_close();
                         if let Some(h) = self.runtime.lock().unwrap().hook.as_ref() {
                             h.set_capturing(false, pc_x, pc_y);
                         }
@@ -614,12 +636,18 @@ impl UniversalControlManager {
                         self.publish(snap);
                     }
                     _ => {
-                        ctrl.move_cursor(px, py, btns);
+                        if ctrl.uhid_available {
+                            let sdx = ((dx as f32) * sens).round() as i32;
+                            let sdy = ((dy as f32) * sens).round() as i32;
+                            ctrl.uhid_move(btns, sdx, sdy, 0);
+                        } else {
+                            ctrl.move_cursor(px, py, btns);
+                        }
                     }
                 }
             }
             UniversalControlNativeEvent::MouseButton { button, down } => {
-                let (active, px, py) = {
+                let (active, px, py, btns) = {
                     let mut eng = self.engine.lock().unwrap();
                     if !eng.active {
                         return;
@@ -629,10 +657,12 @@ impl UniversalControlManager {
                     } else {
                         eng.buttons &= !button;
                     }
-                    (eng.active, eng.phone_x, eng.phone_y)
+                    (eng.active, eng.phone_x, eng.phone_y, eng.buttons)
                 };
                 if active {
-                    if down {
+                    if ctrl.uhid_available {
+                        ctrl.uhid_move(btns, 0, 0, 0);
+                    } else if down {
                         ctrl.mouse_down(px, py, button);
                     } else {
                         ctrl.mouse_up(px, py, button);
@@ -640,16 +670,23 @@ impl UniversalControlManager {
                 }
             }
             UniversalControlNativeEvent::MouseWheel { horizontal, delta } => {
-                let (active, px, py) = {
+                let (active, px, py, btns) = {
                     let eng = self.engine.lock().unwrap();
-                    (eng.active, eng.phone_x, eng.phone_y)
+                    (eng.active, eng.phone_x, eng.phone_y, eng.buttons)
                 };
                 if active {
-                    let step = (delta as f32) / 120.0;
-                    if horizontal {
-                        ctrl.scroll(px, py, step, 0.0);
+                    if ctrl.uhid_available && !horizontal {
+                        let w = (delta / 120).clamp(-10, 10) as i32;
+                        if w != 0 {
+                            ctrl.uhid_move(btns, 0, 0, w);
+                        }
                     } else {
-                        ctrl.scroll(px, py, 0.0, step);
+                        let step = (delta as f32) / 120.0;
+                        if horizontal {
+                            ctrl.scroll(px, py, step, 0.0);
+                        } else {
+                            ctrl.scroll(px, py, 0.0, step);
+                        }
                     }
                 }
             }
