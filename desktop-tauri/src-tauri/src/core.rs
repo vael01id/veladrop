@@ -5473,20 +5473,29 @@ impl VelaCore {
                 cleared: true,
             },
         };
-        let online_paired: Vec<DeviceRecord> = {
+        let targets: Vec<DeviceRecord> = {
             let g = self.state.read().unwrap();
-            g.enriched_devices
+            let mut list: Vec<DeviceRecord> = g
+                .enriched_devices
                 .iter()
-                .filter(|d| d.device.online && g.paired_map.contains_key(&d.device.device_id))
+                .filter(|d| {
+                    g.paired_map.contains_key(&d.device.device_id)
+                        && (d.device.online
+                            || !d.device.lan_ip.trim().is_empty()
+                            || !d.device.tailscale_ip.trim().is_empty())
+                })
                 .map(|d| d.device.clone())
-                .collect()
+                .collect();
+            list.sort_by_key(|d| !d.online);
+            list.truncate(4);
+            list
         };
-        if online_paired.is_empty() {
+        if targets.is_empty() {
             return;
         }
         let sender = self.sender.clone();
         tokio::spawn(async move {
-            for target in online_paired {
+            for target in targets {
                 let _ = sender
                     .post_json_to_peer(&target, paths::CONTINUITY_TAB, &payload, 3000, true)
                     .await;

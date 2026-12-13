@@ -19,15 +19,23 @@ object TabHandoffHelper {
         if (trimmed.any { it.code < 0x20 || it.code == 0x7f }) return null
         val lower = trimmed.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase() ?: return null
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+        if (uri != null) {
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            val cleanUri = runCatching {
+                URI(scheme, null, host, uri.port, uri.rawPath, uri.rawQuery, uri.rawFragment).toASCIIString()
+            }.getOrNull() ?: trimmed
+            if (cleanUri.length > MAX_URL_LEN) return null
+            return cleanUri to host
+        }
+        val url = runCatching { java.net.URL(trimmed) }.getOrNull() ?: return null
+        val scheme = url.protocol?.lowercase() ?: return null
         if (scheme != "http" && scheme != "https") return null
-        val host = uri.host?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
-        val cleanUri = runCatching {
-            URI(scheme, null, host, uri.port, uri.rawPath, uri.rawQuery, uri.rawFragment).toASCIIString()
-        }.getOrNull() ?: trimmed
-        if (cleanUri.length > MAX_URL_LEN) return null
-        return cleanUri to host
+        val host = url.host?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        if (trimmed.length > MAX_URL_LEN) return null
+        return trimmed to host
     }
 
     fun sanitizeTitle(raw: String, fallbackHost: String): String {

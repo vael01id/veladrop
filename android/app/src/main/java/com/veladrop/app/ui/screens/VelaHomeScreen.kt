@@ -469,6 +469,21 @@ fun VelaHomeScreen(
                                 }
                             }
 
+                            // 10.5 Real-Time Browser Tab Handoff 1-line "Continue on..." bar (top of Home, above fold)
+                            if (remoteTabHandoff != null && com.veladrop.app.net.TabHandoffHelper.isActive(remoteTabHandoff)) {
+                                item {
+                                    ContinueTabHandoffBar(
+                                        handoff = remoteTabHandoff,
+                                        onOpen = {
+                                            haptics.hoverTick()
+                                            onOpenTabHandoff(remoteTabHandoff)
+                                        },
+                                        onDismiss = onDismissTabHandoff,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            }
+
                             // Section 1: Paired Devices (STRICTLY paired devices appear in Celestial Portal)
                             item {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -726,21 +741,6 @@ fun VelaHomeScreen(
                                         )
                                         Spacer(Modifier.height(15.dp))
                                     }
-                                }
-                            }
-
-                            // 10.5 Real-Time Browser Tab Handoff 1-line "Continue on..." bar
-                            if (remoteTabHandoff != null && com.veladrop.app.net.TabHandoffHelper.isActive(remoteTabHandoff)) {
-                                item {
-                                    ContinueTabHandoffBar(
-                                        handoff = remoteTabHandoff,
-                                        onOpen = {
-                                            haptics.hoverTick()
-                                            onOpenTabHandoff(remoteTabHandoff)
-                                        },
-                                        onDismiss = onDismissTabHandoff,
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                    )
                                 }
                             }
 
