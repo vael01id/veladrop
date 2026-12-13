@@ -1065,7 +1065,7 @@ impl WirelessAdbManager {
         let my_gen = self.run_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let mgr = self.clone();
 
-        tokio::spawn(async move {
+        crate::core::spawn_bg(async move {
             let sock = match bind_mdns_socket() {
                 Ok(s) => Some(Arc::new(s)),
                 Err(err) => {
@@ -1218,7 +1218,7 @@ impl WirelessAdbManager {
         }
         if let Some((addr, pass)) = qr_match {
             let mgr = self.clone();
-            tokio::spawn(async move {
+            crate::core::spawn_bg(async move {
                 let _ = mgr.pair_with_code(&addr, &pass).await;
             });
         } else if connect_added {

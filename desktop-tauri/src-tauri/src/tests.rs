@@ -2562,7 +2562,13 @@ async fn wireless_adb_is_hidden_disabled_by_default_and_accepts_tls_hint() {
     .await;
     assert!(core.get_snapshot().wireless_adb.discovered_connect.is_empty());
 
-    // Cleanly toggle off after checking opt-in persistence
+    // Cleanly toggle on/off without panicking even outside explicit tokio::spawn callers
+    let enabled_snap = core.set_wireless_adb_enabled(true);
+    assert!(enabled_snap.enabled);
+    let disabled_snap = core.set_wireless_adb_enabled(false);
+    assert!(!disabled_snap.enabled);
+    assert_eq!(disabled_snap.status, "disabled");
+
     core.set_wireless_adb_auto_connect(false);
     assert!(!core.get_snapshot().wireless_adb.auto_connect);
 

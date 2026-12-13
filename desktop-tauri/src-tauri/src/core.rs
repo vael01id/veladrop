@@ -48,7 +48,7 @@ type AppSlot = Arc<crate::linux_daemon::LinuxUiBridge>;
 #[cfg(all(target_os = "linux", feature = "linux-daemon"))]
 static DAEMON_RT: std::sync::OnceLock<tokio::runtime::Handle> = std::sync::OnceLock::new();
 
-fn spawn_bg<F>(fut: F)
+pub(crate) fn spawn_bg<F>(fut: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
@@ -5494,7 +5494,7 @@ impl VelaCore {
             return;
         }
         let sender = self.sender.clone();
-        tokio::spawn(async move {
+        spawn_bg(async move {
             for target in targets {
                 let _ = sender
                     .post_json_to_peer(&target, paths::CONTINUITY_TAB, &payload, 3000, true)
