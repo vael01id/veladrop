@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -84,6 +85,7 @@ fun TrackpadRemoteScreen(
     BackHandler(onBack = onClose)
     var sensitivity by remember { mutableFloatStateOf(1.45f) }
     var showKeyboardBar by remember { mutableStateOf(false) }
+    var showSpeedBar by remember { mutableStateOf(false) }
     var typedText by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf<String?>(null) }
 
@@ -124,10 +126,10 @@ fun TrackpadRemoteScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Header bar
+        // Slim Header bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -140,24 +142,24 @@ fun TrackpadRemoteScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(32.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.pillSurface)
-                        .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(10.dp)),
+                        .background(palette.card)
+                        .border(0.8.dp, palette.hairline, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.TouchApp,
                         contentDescription = null,
                         tint = palette.textPrimary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Trackpad Remote",
+                        text = "Trackpad",
                         color = palette.textPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -165,18 +167,24 @@ fun TrackpadRemoteScreen(
                     Text(
                         text = statusText ?: target.name,
                         color = palette.textSecondary,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 RemoteIconPill(
                     icon = Icons.Rounded.Keyboard,
                     contentDesc = "Keyboard",
                     active = showKeyboardBar,
                     onClick = { showKeyboardBar = !showKeyboardBar },
+                )
+                RemoteIconPill(
+                    icon = Icons.Rounded.Tune,
+                    contentDesc = "Pointer Speed",
+                    active = showSpeedBar,
+                    onClick = { showSpeedBar = !showSpeedBar },
                 )
                 RemoteIconPill(
                     icon = Icons.Rounded.Lock,
@@ -196,14 +204,14 @@ fun TrackpadRemoteScreen(
             }
         }
 
-        // Compact Media Remote strip
+        // Thin non-intrusive Media strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(palette.card)
-                .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(14.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .border(0.8.dp, palette.hairline, RoundedCornerShape(12.dp))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -213,12 +221,46 @@ fun TrackpadRemoteScreen(
             Box(
                 modifier = Modifier
                     .width(1.dp)
-                    .height(20.dp)
+                    .height(16.dp)
                     .background(palette.hairline),
             )
             MediaControlButton(Icons.Rounded.VolumeDown, "Vol -") { sendMedia("vol_down") }
             MediaControlButton(Icons.Rounded.VolumeOff, "Mute") { sendMedia("mute") }
             MediaControlButton(Icons.Rounded.VolumeUp, "Vol +") { sendMedia("vol_up") }
+        }
+
+        // Optional collapsible Speed bar (hidden by default to maximize thumb trackpad area)
+        if (showSpeedBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.card)
+                    .border(0.8.dp, palette.hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Speed ${(sensitivity * 100).roundToInt()}%",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Slider(
+                    value = sensitivity,
+                    onValueChange = { sensitivity = it },
+                    valueRange = 0.6f..2.6f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = palette.pearlBg,
+                        activeTrackColor = palette.pearlBg,
+                        inactiveTrackColor = palette.hairline,
+                    ),
+                )
+            }
         }
 
         // Collapsible live text input bar
@@ -439,7 +481,7 @@ fun TrackpadRemoteScreen(
             }
         }
 
-        // Quick shortcut bar (horizontally scrollable)
+        // Quick shortcut bar (horizontally scrollable, slim footer)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -456,32 +498,6 @@ fun TrackpadRemoteScreen(
             ShortcutChip("Alt+Tab") { sendKey("tab", listOf("alt")) }
             ShortcutChip("Space") { sendKey("space") }
         }
-
-        // Compact pointer speed slider
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Speed ${(sensitivity * 100).roundToInt()}%",
-                color = palette.textSecondary,
-                fontSize = 11.5.sp,
-            )
-            Slider(
-                value = sensitivity,
-                onValueChange = { sensitivity = it },
-                valueRange = 0.6f..2.6f,
-                modifier = Modifier.weight(1f),
-                colors = SliderDefaults.colors(
-                    thumbColor = palette.textPrimary,
-                    activeTrackColor = palette.textPrimary,
-                    inactiveTrackColor = palette.quietGlassBorder,
-                ),
-            )
-        }
     }
 }
 
@@ -495,18 +511,18 @@ private fun RemoteIconPill(
     val palette = HmosTheme.colors
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) palette.textPrimary else palette.pillSurface)
-            .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(10.dp))
+            .size(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (active) palette.pearlBg else palette.pillSurface)
+            .border(0.8.dp, palette.hairline, RoundedCornerShape(9.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDesc,
-            tint = if (active) palette.background else palette.textPrimary,
-            modifier = Modifier.size(17.dp),
+            tint = if (active) palette.pearlInk else palette.textPrimary,
+            modifier = Modifier.size(16.dp),
         )
     }
 }
@@ -520,8 +536,8 @@ private fun MediaControlButton(
     val palette = HmosTheme.colors
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(34.dp)
+            .clip(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -529,7 +545,7 @@ private fun MediaControlButton(
             imageVector = icon,
             contentDescription = contentDesc,
             tint = palette.textPrimary,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -542,16 +558,16 @@ private fun ShortcutChip(
     val palette = HmosTheme.colors
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(9.dp))
             .background(palette.pillSurface)
-            .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(10.dp))
+            .border(0.8.dp, palette.hairline, RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Text(
             text = label,
             color = palette.textPrimary,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
         )
     }

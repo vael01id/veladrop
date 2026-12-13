@@ -424,27 +424,27 @@ private fun CapturePreviewHost(
         ) {
             Column {
                 Text(
-                    text = if (mode == ContinuityCaptureActivity.MODE_DOCUMENT) "Document Scan" else "Continuity Photo",
+                    text = if (mode == ContinuityCaptureActivity.MODE_DOCUMENT) "Scan Doc" else "Snap Photo",
                     color = palette.textPrimary,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "To ${target.name} (Save Folder & Clipboard)",
+                    text = "To ${target.name}",
                     color = palette.textSecondary,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                 )
             }
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(palette.pillSurface)
-                    .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(10.dp))
+                    .background(palette.card)
+                    .border(0.8.dp, palette.hairline, RoundedCornerShape(10.dp))
                     .clickable(onClick = onCancel),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.textPrimary, modifier = Modifier.size(17.dp))
             }
         }
 
@@ -454,7 +454,7 @@ private fun CapturePreviewHost(
                 .weight(1f)
                 .clip(RoundedCornerShape(20.dp))
                 .background(palette.card)
-                .border(0.9.dp, palette.quietGlassBorder, RoundedCornerShape(20.dp)),
+                .border(0.9.dp, palette.hairline, RoundedCornerShape(20.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (previewBitmap != null) {
@@ -481,64 +481,75 @@ private fun CapturePreviewHost(
             Text(errorText, color = palette.error, fontSize = 12.sp)
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            CaptureToolChip(
-                label = if (documentClean) "Doc Clean: On" else "Doc Clean: Off",
-                icon = Icons.Rounded.Contrast,
-                active = documentClean,
-                modifier = Modifier.weight(1f),
-                onClick = onToggleDocumentClean,
-            )
-            CaptureToolChip(
-                label = "Rotate",
-                icon = Icons.Rounded.RotateRight,
-                active = false,
-                onClick = onRotate,
-            )
-            CaptureToolChip(
-                label = "Retake",
-                icon = Icons.Rounded.CameraAlt,
-                active = false,
-                onClick = onRetake,
-            )
-        }
-
-        Box(
+        // Uniform grouped monochrome bottom toolbar matching Sketch
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (previewBitmap != null && !sending) palette.pearlBg else palette.pillSurface)
-                .clickable(enabled = previewBitmap != null && !sending, onClick = onSend),
-            contentAlignment = Alignment.Center,
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.card)
+                .border(0.85.dp, palette.hairline, RoundedCornerShape(18.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (sending) {
-                    CircularProgressIndicator(
-                        color = palette.textPrimary,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text("Sending...", color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Send,
-                        contentDescription = null,
-                        tint = if (previewBitmap != null) palette.pearlInk else palette.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Send to ${target.name}",
-                        color = if (previewBitmap != null) palette.pearlInk else palette.textMuted,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                CaptureToolChip(
+                    label = if (documentClean) "Clean: On" else "Clean",
+                    icon = Icons.Rounded.Contrast,
+                    active = documentClean,
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleDocumentClean,
+                )
+                CaptureToolChip(
+                    label = "Rotate",
+                    icon = Icons.Rounded.RotateRight,
+                    active = false,
+                    onClick = onRotate,
+                )
+                CaptureToolChip(
+                    label = "Retake",
+                    icon = Icons.Rounded.CameraAlt,
+                    active = false,
+                    onClick = onRetake,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (previewBitmap != null && !sending) palette.pearlBg else palette.pillSurface)
+                    .clickable(enabled = previewBitmap != null && !sending, onClick = onSend),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(
+                            color = palette.textPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text("Sending...", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Send,
+                            contentDescription = null,
+                            tint = if (previewBitmap != null) palette.pearlInk else palette.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Send to ${target.name}",
+                            color = if (previewBitmap != null) palette.pearlInk else palette.textMuted,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }

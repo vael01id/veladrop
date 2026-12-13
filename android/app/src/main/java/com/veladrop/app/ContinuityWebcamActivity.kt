@@ -25,6 +25,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,10 +49,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -58,7 +62,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -140,7 +147,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF0B0D11)),
+                        .background(Color(0xFF090B0F)),
                 ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -174,272 +181,213 @@ class ContinuityWebcamActivity : ComponentActivity() {
                         },
                     )
 
-                    // Top monochrome status bar
+                    // Minimalist flagship top live pill
+                    val isLive = liveStats?.streaming == true
+                    val liveSummary = liveStats?.let { s ->
+                        val hint = s.statusHint?.takeIf { it.isNotBlank() }
+                        hint ?: "${s.height}p · ${s.fps}fps"
+                    } ?: statusText
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
                             .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xCC0F1218))
-                            .border(1.dp, Color(0x29E2E8F0), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xD911141B))
+                            .border(0.9.dp, Color(0x2EE2E8F0), RoundedCornerShape(999.dp))
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (liveStats?.streaming == true) Color(0xFFF1F5F9)
-                                        else Color(0xFF64748B),
-                                    ),
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isLive) Color(0xFFF1F5F9) else Color(0xFF64748B)),
+                        )
+                        Text(
+                            text = targetName,
+                            color = Color(0xFFF1F5F9),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = liveSummary,
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x1AE2E8F0))
+                                .clickable { stopAndFinish() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = Color(0xFFF1F5F9),
+                                modifier = Modifier.size(15.dp),
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = "Vela Webcam · $targetName",
-                                    color = Color(0xFFF1F5F9),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                val sub = liveStats?.let { s ->
-                                    val hint = s.statusHint?.takeIf { it.isNotBlank() }
-                                    if (hint != null) {
-                                        "$hint · ${s.width}x${s.height}"
-                                    } else {
-                                        "${s.width}x${s.height} · ${s.fps} fps · ${if (s.facing == "front") "Front" else "Back"}"
-                                    }
-                                } ?: statusText
-                                Text(
-                                    text = sub,
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 11.sp,
-                                )
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val mirrorOn = liveStats?.mirrorH == true
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (mirrorOn) Color(0xFFF1F5F9) else Color(0x1AE2E8F0))
-                                    .clickable { streamer?.toggleMirror() }
-                                    .padding(horizontal = 7.dp, vertical = 5.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Flip,
-                                    contentDescription = "Flip horizontal",
-                                    tint = if (mirrorOn) Color(0xFF0B0D11) else Color(0xFFE2E8F0),
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            val is1080 = (liveStats?.height ?: reqHeight) >= 1080
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0x1AE2E8F0))
-                                    .clickable {
-                                        if (is1080) {
-                                            reqWidth = 1280
-                                            reqHeight = 720
-                                            reqFps = 30
-                                            streamer?.setQuality(1280, 720, 30)
-                                        } else {
-                                            reqWidth = 1920
-                                            reqHeight = 1080
-                                            reqFps = 30
-                                            streamer?.setQuality(1920, 1080, 30)
-                                        }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (is1080) "1080p" else "720p",
-                                    color = Color(0xFFE2E8F0),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0x22FFFFFF))
-                                    .clickable { stopAndFinish() },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close",
-                                    tint = Color(0xFFF1F5F9),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
                         }
                     }
 
-                    // Center status/error overlay while connecting or on failure
-                    if (liveStats?.streaming != true) {
+                    // Clean monochrome connecting / error card
+                    if (!isLive) {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .padding(horizontal = 24.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xD90F1218))
-                                .border(1.dp, Color(0x29E2E8F0), RoundedCornerShape(16.dp))
-                                .padding(horizontal = 24.dp, vertical = 18.dp),
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xE811141B))
+                                .border(0.9.dp, Color(0x2EE2E8F0), RoundedCornerShape(18.dp))
+                                .padding(horizontal = 22.dp, vertical = 18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (errorText == null) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(26.dp),
+                                    modifier = Modifier.size(24.dp),
                                     strokeWidth = 2.dp,
                                     color = Color(0xFFF1F5F9),
                                 )
-                                Spacer(Modifier.height(10.dp))
                             }
                             Text(
                                 text = errorText ?: statusText,
                                 color = Color(0xFFF1F5F9),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
                             )
                             if (errorText != null) {
-                                Spacer(Modifier.height(12.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0x26E2E8F0))
-                                        .clickable {
-                                            errorText = null
-                                            statusText = "Reconnecting..."
-                                            ensurePermissionAndStart()
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        text = "Retry",
-                                        color = Color(0xFFF1F5F9),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFFF1F5F9))
+                                            .clickable {
+                                                errorText = null
+                                                statusText = "Reconnecting..."
+                                                ensurePermissionAndStart()
+                                            }
+                                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = "Retry",
+                                            color = Color(0xFF090B0F),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFF181C26))
+                                            .border(0.8.dp, Color(0x1AE2E8F0), RoundedCornerShape(999.dp))
+                                            .clickable { stopAndFinish() }
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = "Close",
+                                            color = Color(0xFFF1F5F9),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Bottom monochrome control dock
+                    // Unified bottom camera dock (Flip, Mirror, Rotate, Quality, Torch, Stop)
+                    val mirrorOn = liveStats?.mirrorH == true
+                    val is1080 = (liveStats?.height ?: reqHeight) >= 1080
+                    val canTorch = liveStats?.torchAvailable == true
+                    val torchOn = liveStats?.torchOn == true
+
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 20.dp)
+                            .padding(horizontal = 14.dp, vertical = 18.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xD90F1218))
-                            .border(1.dp, Color(0x29E2E8F0), RoundedCornerShape(20.dp))
-                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                            .background(Color(0xE011141B))
+                            .border(0.9.dp, Color(0x2EE2E8F0), RoundedCornerShape(20.dp))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x1AE2E8F0))
-                                .clickable { streamer?.switchCamera() }
-                                .padding(horizontal = 11.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cameraswitch,
-                                contentDescription = "Switch camera",
-                                tint = Color(0xFFF1F5F9),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text("Flip", color = Color(0xFFF1F5F9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-
-                        val canTorch = liveStats?.torchAvailable == true
-                        val torchOn = liveStats?.torchOn == true
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    when {
-                                        torchOn -> Color(0xFFF1F5F9)
-                                        canTorch -> Color(0x1AE2E8F0)
-                                        else -> Color(0x0DE2E8F0)
-                                    },
-                                )
-                                .clickable(enabled = canTorch) { streamer?.toggleTorch() }
-                                .padding(horizontal = 11.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
-                                contentDescription = "Toggle torch",
-                                tint = when {
-                                    torchOn -> Color(0xFF0B0D11)
-                                    canTorch -> Color(0xFFF1F5F9)
-                                    else -> Color(0xFF64748B)
-                                },
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = "Torch",
-                                color = when {
-                                    torchOn -> Color(0xFF0B0D11)
-                                    canTorch -> Color(0xFFF1F5F9)
-                                    else -> Color(0xFF64748B)
-                                },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
+                        WebcamDockButton(
+                            icon = Icons.Rounded.Cameraswitch,
+                            label = "Flip",
+                            active = false,
+                            onClick = { streamer?.switchCamera() },
+                        )
+                        WebcamDockButton(
+                            icon = Icons.Rounded.Flip,
+                            label = "Mirror",
+                            active = mirrorOn,
+                            onClick = { streamer?.toggleMirror() },
+                        )
+                        WebcamDockButton(
+                            icon = Icons.AutoMirrored.Rounded.RotateRight,
+                            label = "Rotate",
+                            active = false,
+                            onClick = { streamer?.rotate90() },
+                        )
+                        WebcamDockButton(
+                            icon = Icons.Rounded.HighQuality,
+                            label = if (is1080) "1080p" else "720p",
+                            active = is1080,
+                            onClick = {
+                                if (is1080) {
+                                    reqWidth = 1280
+                                    reqHeight = 720
+                                    reqFps = 30
+                                    streamer?.setQuality(1280, 720, 30)
+                                } else {
+                                    reqWidth = 1920
+                                    reqHeight = 1080
+                                    reqFps = 30
+                                    streamer?.setQuality(1920, 1080, 30)
+                                }
+                            },
+                        )
+                        if (canTorch) {
+                            WebcamDockButton(
+                                icon = if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                                label = "Torch",
+                                active = torchOn,
+                                onClick = { streamer?.toggleTorch() },
                             )
                         }
-
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x1AE2E8F0))
-                                .clickable { streamer?.rotate90() }
-                                .padding(horizontal = 11.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.RotateRight,
-                                contentDescription = "Rotate",
-                                tint = Color(0xFFF1F5F9),
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text("Rotate", color = Color(0xFFF1F5F9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0xFFF1F5F9))
                                 .clickable { stopAndFinish() }
-                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                                .padding(horizontal = 13.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Stop,
                                 contentDescription = "Stop webcam",
-                                tint = Color(0xFF0B0D11),
-                                modifier = Modifier.size(18.dp),
+                                tint = Color(0xFF090B0F),
+                                modifier = Modifier.size(16.dp),
                             )
-                            Spacer(Modifier.width(5.dp))
-                            Text("Stop", color = Color(0xFF0B0D11), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Stop",
+                                color = Color(0xFF090B0F),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
@@ -450,6 +398,40 @@ class ContinuityWebcamActivity : ComponentActivity() {
             if (!isFinishing && !isDestroyed) {
                 ensurePermissionAndStart()
             }
+        }
+    }
+
+    @Composable
+    private fun WebcamDockButton(
+        icon: ImageVector,
+        label: String,
+        active: Boolean,
+        onClick: () -> Unit,
+    ) {
+        val bg = if (active) Color(0xFFF1F5F9) else Color(0xFF181C26)
+        val fg = if (active) Color(0xFF090B0F) else Color(0xFFF1F5F9)
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(bg)
+                .border(0.8.dp, Color(0x1AE2E8F0), RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                color = fg,
+                fontSize = 11.5.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            )
         }
     }
 

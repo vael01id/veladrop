@@ -89,9 +89,9 @@ fun ContinuitySketchScreen(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var densityScale by remember { mutableFloatStateOf(3f) }
 
-    val activeInkColor = if (useBlackInk) Color(0xFF111318) else Color(0xFFF5F7FA)
-    val previewSurfaceBg = if (useBlackInk) Color(0xFFF2F4F8) else Color(0xFF14171E)
-    val guideLineColor = if (useBlackInk) Color(0x2214171E) else Color(0x22FFFFFF)
+    val activeInkColor = if (useBlackInk) Color(0xFF090B0F) else Color(0xFFF1F5F9)
+    val previewSurfaceBg = if (useBlackInk) Color(0xFFF1F5F9) else Color(0xFF11141B)
+    val guideLineColor = if (useBlackInk) Color(0x22090B0F) else Color(0x22E2E8F0)
     val strokeWidthDp = when (strokeTier) {
         0 -> 3.0f
         2 -> 9.0f
@@ -108,7 +108,7 @@ fun ContinuitySketchScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Header
+        // Minimal Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -120,28 +120,28 @@ fun ContinuitySketchScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(32.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.pillSurface)
-                        .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(10.dp)),
+                        .background(palette.card)
+                        .border(0.8.dp, palette.hairline, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Draw,
                         contentDescription = null,
                         tint = palette.textPrimary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
                 Column {
                     Text(
-                        text = "Sketch & Signature",
+                        text = "Sketch",
                         color = palette.textPrimary,
-                        fontSize = 15.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Transparent PNG to ${target.name}",
+                        text = "To ${target.name}",
                         color = palette.textSecondary,
                         fontSize = 11.5.sp,
                     )
@@ -149,10 +149,10 @@ fun ContinuitySketchScreen(
             }
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(palette.pillSurface)
-                    .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(10.dp))
+                    .background(palette.card)
+                    .border(0.8.dp, palette.hairline, RoundedCornerShape(10.dp))
                     .clickable(onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) {
@@ -160,7 +160,7 @@ fun ContinuitySketchScreen(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Close",
                     tint = palette.textPrimary,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
         }
@@ -258,8 +258,8 @@ fun ContinuitySketchScreen(
 
             if (!hasInk) {
                 Text(
-                    text = "Sign or sketch here (exports transparent PNG)",
-                    color = if (useBlackInk) Color(0x6614171E) else Color(0x66F5F7FA),
+                    text = "Sign or sketch here",
+                    color = if (useBlackInk) Color(0x66090B0F) else Color(0x66F1F5F9),
                     fontSize = 12.5.sp,
                     modifier = Modifier.align(Alignment.Center),
                 )
@@ -270,124 +270,133 @@ fun ContinuitySketchScreen(
             Text(errorText, color = palette.error, fontSize = 12.sp)
         }
 
-        // Toolbar: Ink toggle + Stroke weight + Undo/Clear
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        // Uniform grouped monochrome bottom toolbar (Ink, Stroke, Undo, Clear + Send)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.card)
+                .border(0.85.dp, palette.hairline, RoundedCornerShape(18.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SketchPill(
-                    label = "Black Ink",
-                    active = useBlackInk,
-                    onClick = { useBlackInk = true },
-                )
-                SketchPill(
-                    label = "White Ink",
-                    active = !useBlackInk,
-                    onClick = { useBlackInk = false },
-                )
-            }
-
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                listOf(0 to 6.dp, 1 to 9.dp, 2 to 13.dp).forEach { (tier, dotSize) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SketchPill(
+                        label = "Black",
+                        active = useBlackInk,
+                        onClick = { useBlackInk = true },
+                    )
+                    SketchPill(
+                        label = "White",
+                        active = !useBlackInk,
+                        onClick = { useBlackInk = false },
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(0 to 6.dp, 1 to 9.dp, 2 to 13.dp).forEach { (tier, dotSize) ->
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (strokeTier == tier) palette.pearlBg else palette.pillSurface)
+                                .border(0.8.dp, palette.hairline, RoundedCornerShape(9.dp))
+                                .clickable { strokeTier = tier },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(dotSize)
+                                    .clip(CircleShape)
+                                    .background(if (strokeTier == tier) palette.pearlInk else palette.textPrimary),
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (strokeTier == tier) palette.pearlBg else palette.pillSurface)
-                            .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(9.dp))
-                            .clickable { strokeTier = tier },
+                            .background(palette.pillSurface)
+                            .border(0.8.dp, palette.hairline, RoundedCornerShape(9.dp))
+                            .clickable(enabled = strokes.isNotEmpty()) {
+                                if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex)
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(dotSize)
-                                .clip(CircleShape)
-                                .background(if (strokeTier == tier) palette.pearlInk else palette.textPrimary),
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = "Undo",
+                            tint = if (strokes.isNotEmpty()) palette.textPrimary else palette.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(palette.pillSurface)
+                            .border(0.8.dp, palette.hairline, RoundedCornerShape(9.dp))
+                            .clickable(enabled = strokes.isNotEmpty()) {
+                                strokes.clear()
+                                activePoints.clear()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Clear",
+                            tint = if (strokes.isNotEmpty()) palette.textPrimary else palette.textMuted,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(palette.pillSurface)
-                        .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(9.dp))
-                        .clickable(enabled = strokes.isNotEmpty()) {
-                            if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Undo,
-                        contentDescription = "Undo",
-                        tint = if (strokes.isNotEmpty()) palette.textPrimary else palette.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(palette.pillSurface)
-                        .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(9.dp))
-                        .clickable(enabled = strokes.isNotEmpty()) {
-                            strokes.clear()
-                            activePoints.clear()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Clear",
-                        tint = if (strokes.isNotEmpty()) palette.textPrimary else palette.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
             }
-        }
 
-        // Send button
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(46.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (hasInk && !sending) palette.pearlBg else palette.pillSurface)
-                .clickable(enabled = hasInk && !sending) {
-                    val png = exportTransparentSketchPng(strokes.toList(), canvasSize)
-                    if (png != null) onSendPng(png)
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (hasInk && !sending) palette.pearlBg else palette.pillSurface)
+                    .clickable(enabled = hasInk && !sending) {
+                        val png = exportTransparentSketchPng(strokes.toList(), canvasSize)
+                        if (png != null) onSendPng(png)
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                if (sending) {
-                    CircularProgressIndicator(
-                        color = palette.textPrimary,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text("Sending PNG...", color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Send,
-                        contentDescription = null,
-                        tint = if (hasInk) palette.pearlInk else palette.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Send PNG to ${target.name}",
-                        color = if (hasInk) palette.pearlInk else palette.textMuted,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(
+                            color = palette.textPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text("Sending...", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Send,
+                            contentDescription = null,
+                            tint = if (hasInk) palette.pearlInk else palette.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Send to ${target.name}",
+                            color = if (hasInk) palette.pearlInk else palette.textMuted,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }

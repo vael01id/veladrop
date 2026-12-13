@@ -22,6 +22,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Keyboard
@@ -99,6 +102,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -171,7 +175,9 @@ class RemoteDesktopActivity : ComponentActivity() {
 
     private var controlMode by mutableStateOf(RemoteControlMode.DIRECT_TOUCH)
     private var displayMode by mutableStateOf(RemoteDisplayMode.FIT)
-    private var dockExpanded by mutableStateOf(true)
+    private var dockExpanded by mutableStateOf(false)
+    private var pillOffsetX by mutableFloatStateOf(0f)
+    private var pillOffsetY by mutableFloatStateOf(0f)
     private var keyboardOpen by mutableStateOf(false)
     private var liveInputValue by mutableStateOf(TextFieldValue(LIVE_SENTINEL, TextRange(1)))
     private var stickyMods by mutableStateOf(0)
@@ -596,10 +602,10 @@ class RemoteDesktopActivity : ComponentActivity() {
 
     @Composable
     private fun RemoteDesktopRoot() {
-        val bg = Color(0xFF0B0D11)
-        val surfaceCard = Color(0xE812161E)
-        val borderStroke = Color(0x33D6DDE8)
-        val textPrimary = Color(0xFFF1F5FB)
+        val bg = Color(0xFF090B0F)
+        val surfaceCard = Color(0xEC11141B)
+        val borderStroke = Color(0x2EE2E8F0)
+        val textPrimary = Color(0xFFF1F5F9)
         val textSecondary = Color(0xFF94A3B8)
         val density = LocalDensity.current
 
@@ -1041,136 +1047,163 @@ class RemoteDesktopActivity : ComponentActivity() {
                 }
             }
 
-            // Floating Monochrome Control Dock (bottom-center when keyboard closed; always on top of TextureView)
+            // Draggable Floating Monochrome Edge Pill & Expandable Dock
             if (!keyboardOpen) {
-                Column(
+                BoxWithConstraints(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .fillMaxSize()
                         .safeDrawingPadding()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
                 ) {
-                    if (dockExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(surfaceCard)
-                                .border(1.dp, borderStroke, RoundedCornerShape(16.dp))
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            DockActionChip(
-                                icon = if (controlMode == RemoteControlMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
-                                label = if (controlMode == RemoteControlMode.TRACKPAD) "Trackpad" else "Touch",
-                                active = controlMode == RemoteControlMode.DIRECT_TOUCH,
-                                onClick = {
-                                    controlMode = if (controlMode == RemoteControlMode.TRACKPAD) {
-                                        RemoteControlMode.DIRECT_TOUCH
-                                    } else {
-                                        RemoteControlMode.TRACKPAD
-                                    }
-                                },
-                            )
-                            DockActionChip(
-                                icon = Icons.Rounded.Keyboard,
-                                label = "Keyboard",
-                                active = false,
-                                onClick = { keyboardOpen = true },
-                            )
-                            DockActionChip(
-                                icon = if (displayMode == RemoteDisplayMode.FIT) Icons.Rounded.AspectRatio else Icons.Rounded.Fullscreen,
-                                label = when (displayMode) {
-                                    RemoteDisplayMode.FIT -> "Fit"
-                                    RemoteDisplayMode.STRETCH -> "Full"
-                                    RemoteDisplayMode.FILL -> "Fill"
-                                },
-                                active = displayMode != RemoteDisplayMode.FIT,
-                                onClick = { cycleDisplayMode() },
-                            )
-                            if ((stats?.monitorCount ?: 1) > 1) {
+                    val maxDragX = (constraints.maxWidth * 0.38f).coerceAtLeast(48f)
+                    val maxDragUp = (constraints.maxHeight * 0.72f).coerceAtLeast(120f)
+                    val activeOffsetX = if (dockExpanded) 0f else pillOffsetX.coerceIn(-maxDragX, maxDragX)
+                    val activeOffsetY = if (dockExpanded) 0f else pillOffsetY.coerceIn(-maxDragUp, 0f)
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .offset { IntOffset(activeOffsetX.roundToInt(), activeOffsetY.roundToInt()) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (dockExpanded) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(surfaceCard)
+                                    .border(0.9.dp, borderStroke, RoundedCornerShape(16.dp))
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 DockActionChip(
-                                    icon = Icons.Rounded.DesktopWindows,
-                                    label = "M${(stats?.monitorIndex ?: 0) + 1}/${stats?.monitorCount ?: 1}",
-                                    active = false,
-                                    onClick = { cycleMonitor() },
-                                )
-                            }
-                            DockActionChip(
-                                icon = Icons.Rounded.Tune,
-                                label = (stats?.quality ?: "auto").replaceFirstChar { it.uppercase() },
-                                active = false,
-                                onClick = { cycleQuality() },
-                            )
-                            DockActionChip(
-                                icon = if (stats?.privacyOn == true) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                label = "Privacy",
-                                active = stats?.privacyOn == true,
-                                onClick = { remoteClient?.setPrivacy(!(stats?.privacyOn ?: false)) },
-                            )
-                            if (zoomScale > 1.05f) {
-                                DockActionChip(
-                                    icon = Icons.Rounded.ZoomOutMap,
-                                    label = "${"%.1f".format(zoomScale)}x",
-                                    active = true,
+                                    icon = if (controlMode == RemoteControlMode.TRACKPAD) Icons.Rounded.Mouse else Icons.Rounded.TouchApp,
+                                    label = if (controlMode == RemoteControlMode.TRACKPAD) "Trackpad" else "Touch",
+                                    active = controlMode == RemoteControlMode.DIRECT_TOUCH,
                                     onClick = {
-                                        zoomScale = 1f
-                                        panX = 0f
-                                        panY = 0f
+                                        controlMode = if (controlMode == RemoteControlMode.TRACKPAD) {
+                                            RemoteControlMode.DIRECT_TOUCH
+                                        } else {
+                                            RemoteControlMode.TRACKPAD
+                                        }
                                     },
                                 )
+                                DockActionChip(
+                                    icon = Icons.Rounded.Keyboard,
+                                    label = "Keyboard",
+                                    active = false,
+                                    onClick = { keyboardOpen = true },
+                                )
+                                DockActionChip(
+                                    icon = if (displayMode == RemoteDisplayMode.FIT) Icons.Rounded.AspectRatio else Icons.Rounded.Fullscreen,
+                                    label = when (displayMode) {
+                                        RemoteDisplayMode.FIT -> "Fit"
+                                        RemoteDisplayMode.STRETCH -> "Full"
+                                        RemoteDisplayMode.FILL -> "Fill"
+                                    },
+                                    active = displayMode != RemoteDisplayMode.FIT,
+                                    onClick = { cycleDisplayMode() },
+                                )
+                                if ((stats?.monitorCount ?: 1) > 1) {
+                                    DockActionChip(
+                                        icon = Icons.Rounded.DesktopWindows,
+                                        label = "M${(stats?.monitorIndex ?: 0) + 1}/${stats?.monitorCount ?: 1}",
+                                        active = false,
+                                        onClick = { cycleMonitor() },
+                                    )
+                                }
+                                DockActionChip(
+                                    icon = Icons.Rounded.Tune,
+                                    label = (stats?.quality ?: "auto").replaceFirstChar { it.uppercase() },
+                                    active = false,
+                                    onClick = { cycleQuality() },
+                                )
+                                DockActionChip(
+                                    icon = if (stats?.privacyOn == true) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    label = "Privacy",
+                                    active = stats?.privacyOn == true,
+                                    onClick = { remoteClient?.setPrivacy(!(stats?.privacyOn ?: false)) },
+                                )
+                                if (zoomScale > 1.05f) {
+                                    DockActionChip(
+                                        icon = Icons.Rounded.ZoomOutMap,
+                                        label = "${"%.1f".format(zoomScale)}x",
+                                        active = true,
+                                        onClick = {
+                                            zoomScale = 1f
+                                            panX = 0f
+                                            panY = 0f
+                                        },
+                                    )
+                                }
+                                DockActionChip(
+                                    icon = Icons.Rounded.PowerSettingsNew,
+                                    label = "Disconnect",
+                                    active = false,
+                                    emphasized = true,
+                                    onClick = { disconnectAndFinish() },
+                                )
                             }
-                            DockActionChip(
-                                icon = Icons.Rounded.PowerSettingsNew,
-                                label = "Disconnect",
-                                active = false,
-                                emphasized = true,
-                                onClick = { disconnectAndFinish() },
-                            )
                         }
-                    }
 
-                    // Compact status & collapse handle pill
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(surfaceCard)
-                            .border(1.dp, borderStroke, RoundedCornerShape(999.dp))
-                            .clickable { dockExpanded = !dockExpanded }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Box(
+                        // Single draggable floating edge pill (drag to reposition, tap to expand/collapse)
+                        Row(
                             modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (stats?.connected == true) Color(0xFFE2E8F0) else Color(0xFF64748B)),
-                        )
-                        Text(
-                            text = targetName,
-                            color = textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        stats?.let { st ->
-                            val routeLabel = if (st.route == "tailscale") "TS" else "LAN"
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(surfaceCard)
+                                .border(0.9.dp, borderStroke, RoundedCornerShape(999.dp))
+                                .pointerInput(dockExpanded, maxDragX, maxDragUp) {
+                                    if (dockExpanded) return@pointerInput
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        pillOffsetX = (pillOffsetX + dragAmount.x).coerceIn(-maxDragX, maxDragX)
+                                        pillOffsetY = (pillOffsetY + dragAmount.y).coerceIn(-maxDragUp, 0f)
+                                    }
+                                }
+                                .clickable { dockExpanded = !dockExpanded }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (!dockExpanded) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DragIndicator,
+                                    contentDescription = "Drag handle",
+                                    tint = Color(0xFF64748B),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(6.5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (stats?.connected == true) Color(0xFFF1F5F9) else Color(0xFF64748B)),
+                            )
                             Text(
-                                text = "$routeLabel · ${st.decodedFps.takeIf { it > 0 } ?: st.fps}fps",
-                                color = textSecondary,
-                                fontSize = 10.sp,
+                                text = targetName,
+                                color = textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            stats?.let { st ->
+                                val fpsVal = st.decodedFps.takeIf { it > 0 } ?: st.fps
+                                Text(
+                                    text = "${fpsVal}fps",
+                                    color = textSecondary,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Icon(
+                                imageVector = if (dockExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = "Toggle Controls",
+                                tint = textSecondary,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
-                        Icon(
-                            imageVector = if (dockExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                            contentDescription = "Toggle Controls",
-                            tint = textSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
                     }
                 }
             }
@@ -1192,7 +1225,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                         .fillMaxWidth()
                         .safeDrawingPadding()
                         .imePadding()
-                        .background(Color(0xF210141B))
+                        .background(Color(0xF511141B))
                         .border(0.8.dp, borderStroke)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1275,8 +1308,8 @@ class RemoteDesktopActivity : ComponentActivity() {
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF1A202B))
-                                .border(0.8.dp, borderStroke, RoundedCornerShape(10.dp))
+                                .background(Color(0xFF181C26))
+                                .border(0.8.dp, Color(0x1AE2E8F0), RoundedCornerShape(10.dp))
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                         ) {
                             Text(
@@ -1428,16 +1461,16 @@ class RemoteDesktopActivity : ComponentActivity() {
         onClick: () -> Unit,
     ) {
         val bg = when {
-            emphasized -> Color(0xFFE2E8F0)
-            active -> Color(0xFF283142)
-            else -> Color(0xFF171C26)
+            emphasized -> Color(0xFFF1F5F9)
+            active -> Color(0xFF232A38)
+            else -> Color(0xFF181C26)
         }
-        val fg = if (emphasized) Color(0xFF0B0D11) else Color(0xFFE2E8F0)
+        val fg = if (emphasized) Color(0xFF090B0F) else Color(0xFFF1F5F9)
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
                 .background(bg)
-                .border(0.8.dp, Color(0x29D6DDE8), RoundedCornerShape(10.dp))
+                .border(0.8.dp, Color(0x1AE2E8F0), RoundedCornerShape(10.dp))
                 .clickable(onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1454,13 +1487,13 @@ class RemoteDesktopActivity : ComponentActivity() {
         active: Boolean = false,
         onClick: () -> Unit,
     ) {
-        val bg = if (active) Color(0xFFE2E8F0) else Color(0xFF1B212D)
-        val fg = if (active) Color(0xFF0B0D11) else Color(0xFFE2E8F0)
+        val bg = if (active) Color(0xFFF1F5F9) else Color(0xFF181C26)
+        val fg = if (active) Color(0xFF090B0F) else Color(0xFFF1F5F9)
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(bg)
-                .border(0.8.dp, Color(0x28D6DDE8), RoundedCornerShape(8.dp))
+                .border(0.8.dp, Color(0x1AE2E8F0), RoundedCornerShape(8.dp))
                 .clickable(onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
@@ -1478,12 +1511,12 @@ class RemoteDesktopActivity : ComponentActivity() {
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(9.dp))
-                .background(Color(0xFF1B212D))
-                .border(0.8.dp, Color(0x28D6DDE8), RoundedCornerShape(9.dp))
+                .background(Color(0xFF181C26))
+                .border(0.8.dp, Color(0x1AE2E8F0), RoundedCornerShape(9.dp))
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(imageVector = icon, contentDescription = desc, tint = Color(0xFFE2E8F0), modifier = Modifier.size(17.dp))
+            Icon(imageVector = icon, contentDescription = desc, tint = Color(0xFFF1F5F9), modifier = Modifier.size(17.dp))
         }
     }
 
@@ -1493,13 +1526,13 @@ class RemoteDesktopActivity : ComponentActivity() {
         highlighted: Boolean,
         onClick: () -> Unit,
     ) {
-        val bg = if (highlighted) Color(0xFFE2E8F0) else Color(0xFF1B212D)
-        val fg = if (highlighted) Color(0xFF0B0D11) else Color(0xFFE2E8F0)
+        val bg = if (highlighted) Color(0xFFF1F5F9) else Color(0xFF181C26)
+        val fg = if (highlighted) Color(0xFF090B0F) else Color(0xFFF1F5F9)
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(bg)
-                .border(0.8.dp, Color(0x2ED6DDE8), RoundedCornerShape(999.dp))
+                .border(0.8.dp, Color(0x2EE2E8F0), RoundedCornerShape(999.dp))
                 .clickable(onClick = onClick)
                 .padding(horizontal = 18.dp, vertical = 9.dp),
         ) {
