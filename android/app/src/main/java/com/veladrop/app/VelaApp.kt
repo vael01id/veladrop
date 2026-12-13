@@ -221,6 +221,9 @@ class VelaApp : Application() {
             onRemoteTabHandoff = { fromId, fromName, payload ->
                 repository.updateRemoteTabHandoff(fromId, fromName, payload)
             },
+            onWirelessAdbDiscoverRequest = { fromId, mode, durationMs ->
+                handleWirelessAdbDiscoverRequest(fromId, mode, durationMs)
+            },
         )
 
         transferEngine = BeamTransferEngine(
@@ -318,6 +321,48 @@ class VelaApp : Application() {
                 .setContentIntent(pi)
                 .build()
             nm.notify(9412, notif)
+        }
+    }
+
+    @Volatile
+    private var wirelessAdbWatchJob: kotlinx.coroutines.Job? = null
+
+    fun handleWirelessAdbDiscoverRequest(
+        fromId: String,
+        mode: String,
+        durationMs: Long,
+    ) {
+        wirelessAdbWatchJob?.cancel()
+        wirelessAdbWatchJob = null
+        if (mode == "stop" || durationMs <= 0L) {
+            return
+        }
+        val allDevices = repository.devices.value
+        val targetPc = allDevices.firstOrNull { it.deviceId == fromId }
+            ?: allDevices.firstOrNull { it.paired && it.kind.equals("pc", ignoreCase = true) && it.online }
+            ?: allDevices.firstOrNull { it.paired && it.kind.equals("pc", ignoreCase = true) }
+            ?: return
+        val includePairing = mode == "pairing" || mode == "both"
+        val includeConnect = true
+        wirelessAdbWatchJob = appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.veladrop.app.net.WirelessAdbHelper.watchLocalAdbEndpoints(
+                context = this@VelaApp,
+                durationMs = durationMs.coerceIn(4_000L, 95_000L),
+                includePairing = includePairing,
+                includeConnect = includeConnect,
+                stopEarlyOnConnect = false,
+            ) { svc ->
+                appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    continuityClient.sendWirelessAdbHint(
+                        target = targetPc,
+                        ip = svc.ip,
+                        port = svc.port,
+                        fromId = config.deviceId,
+                        serviceKind = svc.serviceKind,
+                        instanceName = svc.instanceName,
+                    )
+                }
+            }
         }
     }
 

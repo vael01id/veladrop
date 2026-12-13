@@ -77,6 +77,7 @@ class LocalHttpReceiver(
     private val onContinuityCaptureRequest: (fromId: String, fromName: String, requestId: String, mode: String) -> Unit = { _, _, _, _ -> },
     private val onContinuityWebcamRequest: (fromId: String, fromName: String, payload: com.veladrop.app.protocol.WebcamRequestPayload) -> Unit = { _, _, _ -> },
     private val onRemoteTabHandoff: (fromId: String, fromName: String, payload: TabHandoffPayload) -> Unit = { _, _, _ -> },
+    private val onWirelessAdbDiscoverRequest: (fromId: String, mode: String, durationMs: Long) -> Unit = { _, _, _ -> },
 ) {
     private data class AuthResult(
         val authorized: Boolean,
@@ -499,6 +500,10 @@ class LocalHttpReceiver(
                     handleContinuityTab(isTls, headers, query, input, output)
                     return
                 }
+                method == "POST" && path == ProtocolConstants.PATH_CONTINUITY_ADB_DISCOVER -> {
+                    handleWirelessAdbDiscoverRequest(isTls, headers, query, input, output)
+                    return
+                }
                 else -> writeJson(output, 404, "Not Found", """{"ok":false,"error":"not found"}""")
             }
             }
@@ -624,6 +629,39 @@ class LocalHttpReceiver(
         val resolvedFromId = auth.senderId ?: parsed.fromId
         val resolvedFromName = auth.peer?.name ?: parsed.fromName.ifBlank { "PC" }
         onContinuityWebcamRequest(resolvedFromId, resolvedFromName, parsed)
+        writeJson(output, 200, "OK", """{"ok":true}""")
+    }
+
+    private fun handleWirelessAdbDiscoverRequest(
+        isTls: Boolean,
+        headers: Map<String, String>,
+        query: String,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val body = readBodyText(headers, input, 4_096L)
+        val parsed = runCatching {
+            json.decodeFromString<WirelessAdbDiscoverRequest>(body)
+        }.getOrNull() ?: WirelessAdbDiscoverRequest()
+        val senderId = headerAny(
+            headers,
+            ProtocolConstants.HEADER_SENDER_ID,
+            ProtocolConstants.HEADER_SENDER_ID_ALIAS,
+            "x-beam-sender-id",
+        ) ?: parsed.fromId.takeIf { it.isNotBlank() }
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
+            return
+        }
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output, config.httpsPort)
+            return
+        }
+        val resolvedFromId = auth.senderId ?: parsed.fromId
+        val mode = parsed.mode.trim().lowercase().ifBlank { "both" }
+        val durationMs = parsed.durationMs.coerceIn(0L, 95_000L)
+        onWirelessAdbDiscoverRequest(resolvedFromId, mode, durationMs)
         writeJson(output, 200, "OK", """{"ok":true}""")
     }
 

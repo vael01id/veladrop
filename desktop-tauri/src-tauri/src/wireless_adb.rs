@@ -1436,6 +1436,7 @@ impl WirelessAdbManager {
         let now = now_ms();
         let mut qr_match: Option<(String, String)> = None;
         let mut connect_added = false;
+        let mut has_disconnected_connect = false;
         let mut changed = false;
 
         {
@@ -1455,6 +1456,9 @@ impl WirelessAdbManager {
                         changed = true;
                         connect_added = true;
                     }
+                    if g.connected_devices.is_empty() {
+                        has_disconnected_connect = true;
+                    }
                 } else {
                     let prev = g.discovered_pairing.insert(key.clone(), ep);
                     if prev.is_none() {
@@ -1462,10 +1466,10 @@ impl WirelessAdbManager {
                     }
                     if !g.qr_pair_in_flight {
                         let matched_pass = g.qr_session.as_ref().and_then(|qr| {
+                            let inst_lc = svc.instance_name.to_ascii_lowercase();
+                            let qr_lc = qr.service_name.to_ascii_lowercase();
                             (now < qr.expires_at
-                                && svc
-                                    .instance_name
-                                    .eq_ignore_ascii_case(&qr.service_name))
+                                && (inst_lc == qr_lc || inst_lc.contains(&qr_lc)))
                             .then(|| qr.password.clone())
                         });
                         if let Some(pass) = matched_pass {
@@ -1485,7 +1489,7 @@ impl WirelessAdbManager {
             crate::core::spawn_bg(async move {
                 let _ = mgr.pair_with_code(&addr, &pass).await;
             });
-        } else if connect_added {
+        } else if connect_added || has_disconnected_connect {
             self.attempt_auto_connect_if_needed().await;
         }
     }

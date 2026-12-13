@@ -54,6 +54,7 @@ pub mod paths {
     pub const CONTINUITY_CAPTURE_UPLOAD: &str = "/continuity/capture/upload";
     pub const CONTINUITY_TAB: &str = "/continuity/tab";
     pub const CONTINUITY_ADB_HINT: &str = "/continuity/adb-hint";
+    pub const CONTINUITY_ADB_DISCOVER: &str = "/continuity/adb-discover";
     pub const CONTINUITY_WEBCAM_REQUEST: &str = "/continuity/webcam/request";
     pub const CONTINUITY_WEBCAM_CONTROL: &str = "/continuity/webcam/control";
     pub const CONTINUITY_REMOTE_START: &str = "/continuity/remote/start";

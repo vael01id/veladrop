@@ -442,7 +442,13 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
         });
         flashNotice(`Mirroring ${dev?.name || 'phone'} (GPU)`);
       } catch (err) {
-        flashNotice(err instanceof Error ? err.message : 'Mirror failed to start');
+        const msg =
+          typeof err === 'string' && err.trim()
+            ? err
+            : err instanceof Error && err.message
+              ? err.message
+              : 'Mirror failed to start';
+        flashNotice(msg);
       }
     },
     [flashNotice, state.phoneMirror?.active, state.wirelessAdb?.enabled]
@@ -454,7 +460,13 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
       await window.vela.mirrorSetScreenOff(next);
       flashNotice(next ? 'Phone screen turned off' : 'Phone screen restored');
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : 'Screen power toggle failed');
+      const msg =
+        typeof err === 'string' && err.trim()
+          ? err
+          : err instanceof Error && err.message
+            ? err.message
+            : 'Screen power toggle failed';
+      flashNotice(msg);
     }
   }, [flashNotice, state.phoneMirror?.screenOff]);
 

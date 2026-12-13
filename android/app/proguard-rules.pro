@@ -40,6 +40,8 @@
 -keep class com.veladrop.app.net.WebDropFilesResponse$** { *; }
 -keep class com.veladrop.app.net.WirelessAdbHintPayload { *; }
 -keep class com.veladrop.app.net.WirelessAdbHintPayload$** { *; }
+-keep class com.veladrop.app.net.WirelessAdbDiscoverRequest { *; }
+-keep class com.veladrop.app.net.WirelessAdbDiscoverRequest$** { *; }
 -keep class com.veladrop.app.net.TabHandoffPayload { *; }
 -keep class com.veladrop.app.net.TabHandoffPayload$** { *; }
 -keep class com.veladrop.app.net.RemoteTabHandoff { *; }

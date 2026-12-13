@@ -5677,20 +5677,93 @@ impl VelaCore {
         self.wireless_adb.snapshot()
     }
 
+    /// Asks paired Android phone(s) over authenticated Vela TLS to run a bounded on-device
+    /// `NsdManager` discovery for `_adb-tls-pairing._tcp.` / `_adb-tls-connect._tcp.` and push
+    /// discovered endpoints back via `/continuity/adb-hint`. Makes QR pairing and auto-connect
+    /// work reliably even on routers or Public Wi-Fi profiles that drop LAN multicast mDNS.
+    fn request_android_wireless_adb_discovery(&self, mode: &str, duration_ms: u64) {
+        let targets: Vec<DeviceRecord> = {
+            let g = self.state.read().unwrap();
+            let online: Vec<DeviceRecord> = g
+                .enriched_devices
+                .iter()
+                .filter(|d| {
+                    d.device.paired.unwrap_or(false)
+                        && d.device.kind == DeviceKind::Phone
+                        && d.device.online
+                })
+                .map(|d| d.device.clone())
+                .collect();
+            if !online.is_empty() {
+                online
+            } else {
+                g.enriched_devices
+                    .iter()
+                    .filter(|d| {
+                        d.device.paired.unwrap_or(false) && d.device.kind == DeviceKind::Phone
+                    })
+                    .map(|d| d.device.clone())
+                    .collect()
+            }
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let sender = self.sender.clone();
+        let from_id = self.config.device_id.clone();
+        let mode_str = mode.to_string();
+        spawn_bg(async move {
+            let payload = serde_json::json!({
+                "fromId": from_id,
+                "mode": mode_str,
+                "durationMs": duration_ms,
+            });
+            for target in targets {
+                let _ = sender
+                    .post_json_to_peer(
+                        &target,
+                        paths::CONTINUITY_ADB_DISCOVER,
+                        &payload,
+                        4_000,
+                        true,
+                    )
+                    .await;
+            }
+        });
+    }
+
     pub fn wireless_adb_start_qr(&self) -> Result<crate::wireless_adb::WirelessAdbQrSession, String> {
-        self.wireless_adb.start_qr_pairing()
+        let session = self.wireless_adb.start_qr_pairing()?;
+        self.request_android_wireless_adb_discovery("pairing", 75_000);
+        Ok(session)
     }
 
     pub fn wireless_adb_cancel_qr(&self) -> crate::wireless_adb::WirelessAdbSnapshot {
         self.wireless_adb.cancel_qr_pairing();
+        self.request_android_wireless_adb_discovery("stop", 0);
         self.wireless_adb.snapshot()
     }
 
     pub async fn wireless_adb_pair_code(&self, address: &str, code: &str) -> OkResult {
-        self.wireless_adb.pair_with_code(address, code).await
+        let res = self.wireless_adb.pair_with_code(address, code).await;
+        if res.ok {
+            self.request_android_wireless_adb_discovery("connect", 12_000);
+        }
+        res
     }
 
     pub async fn wireless_adb_connect(&self, address: Option<&str>) -> OkResult {
+        let explicit_empty = address.map(|a| a.trim().is_empty()).unwrap_or(true);
+        if explicit_empty && self.wireless_adb.snapshot().discovered_connect.is_empty() {
+            self.request_android_wireless_adb_discovery("connect", 8_000);
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let snap = self.wireless_adb.snapshot();
+                if !snap.connected_devices.is_empty() || !snap.discovered_connect.is_empty() {
+                    break;
+                }
+            }
+        }
         self.wireless_adb.connect_now(address).await
     }
 
@@ -5700,6 +5773,7 @@ impl VelaCore {
 
     pub fn wireless_adb_scan(&self) -> crate::wireless_adb::WirelessAdbSnapshot {
         self.wireless_adb.trigger_scan_now();
+        self.request_android_wireless_adb_discovery("connect", 8_000);
         self.wireless_adb.snapshot()
     }
 
@@ -5989,8 +6063,8 @@ impl VelaCore {
     ) -> Result<crate::phone_mirror::PhoneMirrorSnapshot, String> {
         let mut connected = self.wireless_adb.snapshot().connected_devices;
         if connected.is_empty() && opts.serial.is_none() {
-            // Try a quick auto-connect if Wireless ADB has discovered endpoints
-            let _ = self.wireless_adb.connect_now(None).await;
+            // Ask paired phone via TLS for its local Wireless ADB port (works on multicast-blocked Wi-Fi)
+            let _ = self.wireless_adb_connect(None).await;
             connected = self.wireless_adb.snapshot().connected_devices;
         }
         let mut resolved_opts = opts;

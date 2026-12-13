@@ -67,6 +67,7 @@ object ProtocolConstants {
     const val PATH_CONTINUITY_CAPTURE_UPLOAD = "/continuity/capture/upload"
     const val PATH_CONTINUITY_TAB = "/continuity/tab"
     const val PATH_CONTINUITY_ADB_HINT = "/continuity/adb-hint"
+    const val PATH_CONTINUITY_ADB_DISCOVER = "/continuity/adb-discover"
     const val PATH_CONTINUITY_WEBCAM_REQUEST = "/continuity/webcam/request"
     const val PATH_CONTINUITY_WEBCAM_CONTROL = "/continuity/webcam/control"
     const val PATH_CONTINUITY_REMOTE_START = "/continuity/remote/start"
