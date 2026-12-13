@@ -2,7 +2,14 @@ import type { ReactNode } from 'react';
 import type { EnrichedDevice, UpdateStateSnapshot } from '../../../shared/ipc';
 
 export type TrayView = 'main' | 'settings' | 'connect' | 'activity';
+export type SettingsCategory = 'general' | 'transfer' | 'continuity' | 'sound' | 'advanced';
 export type AppearancePref = 'auto' | 'dark' | 'light';
+
+export function isTimestampToday(ts: number): boolean {
+  const now = new Date();
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return ts >= startOfDay;
+}
 
 export interface NavRow {
   key: string;

@@ -1,0 +1,429 @@
+/* Section Headers */
+.tray-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.tray-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.tray-section-title {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  color: var(--t-subtle);
+  text-transform: uppercase;
+}
+
+/* Conditional Compact Banners (Update, Pair, Guest) */
+.tray-inline-banner,
+.tray-update-banner {
+  padding: 10px var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--t-surface);
+  border: 1px solid var(--t-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.tray-update-banner.is-busy {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.tray-banner-copy,
+.tray-update-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.tray-banner-title,
+.tray-update-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-banner-sub,
+.tray-update-hint {
+  font-size: 11px;
+  color: var(--t-muted);
+  margin-top: 2px;
+}
+
+.tray-banner-actions,
+.tray-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tray-update-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.tray-update-ver {
+  font-size: 11px;
+  color: var(--t-muted);
+}
+
+.tray-update-track,
+.tray-session-track {
+  width: 100%;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--t-elevated);
+  overflow: hidden;
+}
+
+.tray-update-fill,
+.tray-session-fill {
+  height: 100%;
+  background: var(--t-text);
+  border-radius: var(--radius-pill);
+  transition: width 160ms linear;
+}
+
+/* Tab Handoff Thin Dismissible Pill */
+.tray-handoff-pill {
+  height: 36px;
+  padding: 0 6px 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--t-surface);
+  border: 1px solid var(--t-hairline);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tray-handoff-main {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--t-text);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tray-handoff-icon,
+.tray-handoff-open {
+  color: var(--t-muted);
+  flex-shrink: 0;
+}
+
+.tray-handoff-prefix {
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tray-handoff-title {
+  color: var(--t-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* Unified Active Session Pill */
+.tray-session-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tray-session-pill {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--t-elevated);
+  border: 1px solid var(--t-hairline-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tray-session-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.tray-session-info {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.tray-session-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--t-text);
+  box-shadow: 0 0 8px rgba(241, 245, 249, 0.55);
+  flex-shrink: 0;
+}
+
+.tray-session-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-session-sub {
+  font-size: 11px;
+  color: var(--t-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tray-session-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Quick Actions Core Grid */
+.tray-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.tray-quick-card {
+  height: 74px;
+  padding: var(--space-3) var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--t-hairline);
+  background: var(--t-surface);
+  color: var(--t-text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.tray-quick-card:hover,
+.tray-quick-card.is-selected {
+  background: var(--t-elevated);
+  border-color: var(--t-hairline-strong);
+}
+
+.tray-quick-card:active {
+  transform: scale(0.98);
+}
+
+.tray-quick-card.is-primary-card {
+  background: var(--t-elevated);
+}
+
+.tray-quick-card-icon {
+  color: var(--t-text);
+  display: inline-flex;
+}
+
+.tray-quick-card-label {
+  font-size: 12px;
+  font-weight: 580;
+  letter-spacing: -0.01em;
+}
+
+.tray-downloads-row {
+  height: 36px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--t-hairline);
+  background: var(--t-surface);
+  color: var(--t-text);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.tray-downloads-row:hover,
+.tray-downloads-row.is-selected {
+  background: var(--t-elevated);
+  border-color: var(--t-hairline-strong);
+}
+
+.tray-downloads-label {
+  flex: 1;
+  font-size: 12.5px;
+  font-weight: 550;
+  text-align: left;
+}
+
+/* Continuity Hub 3x2 Icon Grid */
+.tray-edge-chip {
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--t-hairline);
+  background: var(--t-surface);
+  color: var(--t-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.tray-edge-chip:hover,
+.tray-edge-chip.is-live {
+  background: var(--t-elevated);
+  border-color: var(--t-hairline-strong);
+  color: var(--t-text);
+}
+
+.tray-continuity-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.tray-continuity-tile {
+  height: 62px;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--t-hairline);
+  background: var(--t-surface);
+  color: var(--t-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  position: relative;
+  transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.tray-continuity-tile:hover {
+  background: var(--t-elevated);
+  border-color: var(--t-hairline-strong);
+  color: var(--t-text);
+}
+
+.tray-continuity-tile.is-live {
+  background: var(--t-elevated);
+  border-color: var(--t-hairline-strong);
+  color: var(--t-text);
+}
+
+.tray-continuity-tile.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.tray-continuity-tile span {
+  font-size: 11.5px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.tray-tile-live-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--t-text);
+}
+
+/* Nearby Compact Strip */
+.tray-nearby-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tray-nearby-row {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--t-hairline);
+  background: var(--t-surface);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.tray-nearby-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.tray-nearby-name {
+  font-size: 12.5px;
+  font-weight: 580;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-nearby-sub {
+  font-size: 11px;
+  color: var(--t-muted);
+}
+
+.tray-nearby-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tray-empty-card {
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--t-hairline);
+  background: var(--t-surface);
+  color: var(--t-muted);
+  font-size: 12px;
+  text-align: center;
+  flex-shrink: 0;
+}

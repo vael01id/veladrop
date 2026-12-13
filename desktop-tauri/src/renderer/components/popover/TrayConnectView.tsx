@@ -61,45 +61,42 @@ export function TrayConnectView({
   );
   const displayUrl = activeUrl.replace(/\?pin=.+$/, '');
   const versionLabel =
-    normalizeVersionString(state.appVersion || state.updateState?.currentVersion) || '2.1';
+    normalizeVersionString(state.appVersion || state.updateState?.currentVersion) || '3.0.0';
 
   return (
     <>
       <header className="tray-header tray-sub-header">
         <button type="button" className="tray-back-btn" onClick={handleBack}>
-          <ArrowLeft size={16} strokeWidth={1.85} />
-          <span>Connect &amp; Web Drop</span>
+          <ArrowLeft size={15} strokeWidth={1.85} />
+          <span>Web Drop &amp; Pair</span>
         </button>
         <button type="button" className="tray-esc-btn" onClick={handleBack}>
           <kbd>Esc</kbd>
         </button>
       </header>
 
-      <main className="tray-body tray-settings-body">
-        <div className="tray-section-title tray-first-sec-title">WEB DROP (OFFLINE BROWSER)</div>
+      <main className="tray-body">
+        <div className="tray-section-title">Web Drop</div>
         <div className="tray-group-card">
           <div className="tray-group-row">
             <div className="tray-group-copy">
               <div className="tray-group-label">
                 {state.webDrop?.active && webDropCountdown
-                  ? `Session Active · ${webDropCountdown}`
-                  : 'Web Drop / QR'}
+                  ? `Session Live · ${webDropCountdown}`
+                  : 'Browser QR Drop'}
               </div>
               <div className="tray-group-sub">
                 {state.webDrop?.active && effectiveQrRoute === 'tailscale'
-                  ? 'Scan from any browser on your Tailscale network'
-                  : 'Scan from any phone browser on the same Wi-Fi'}
+                  ? 'Scan from any device on Tailscale'
+                  : 'Scan from any browser on the same Wi-Fi'}
               </div>
             </div>
             <MonochromeSwitch
               checked={Boolean(state.webDrop?.active)}
               label="Toggle Web Drop session"
               onToggle={() => {
-                if (state.webDrop?.active) {
-                  void window.vela.stopWebDrop();
-                } else {
-                  void window.vela.startWebDrop();
-                }
+                if (state.webDrop?.active) void window.vela.stopWebDrop();
+                else void window.vela.startWebDrop();
               }}
             />
           </div>
@@ -115,7 +112,7 @@ export function TrayConnectView({
                     />
                     {hasTailscale && (
                       <div
-                        className="tray-segmented tray-qr-route-toggle"
+                        className="tray-segmented"
                         role="radiogroup"
                         aria-label="Web Drop network route"
                       >
@@ -141,31 +138,32 @@ export function TrayConnectView({
                     )}
                   </div>
                 )}
+
                 <div className="tray-webdrop-meta">
-                  <div className="tray-webdrop-pin-row">
+                  <div className="tray-pin-box">
                     <span className="tray-group-sub">PIN</span>
                     <span className="tray-mono tray-pin-digits">{state.webDrop.pin}</span>
                   </div>
-                  <div className="tray-webdrop-url-row">
+                  <div className="tray-url-row">
                     <span className="tray-mono tray-url-text" title={activeUrl}>
                       {displayUrl}
                     </span>
                     <button
                       type="button"
                       className={`tray-icon-btn tray-icon-xs ${copiedWebDrop ? 'is-copied' : ''}`}
-                      title={`Copy ${effectiveQrRoute === 'tailscale' ? 'Tailscale' : 'LAN'} Web Drop URL`}
+                      title="Copy Web Drop link"
                       onClick={() => onCopyWebDropUrl(activeUrl)}
                     >
-                      {copiedWebDrop ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedWebDrop ? <Check size={12} /> : <Copy size={12} />}
                     </button>
                   </div>
                   <button
                     type="button"
-                    className="tray-pill-btn tray-share-btn"
+                    className="tray-pill-btn is-primary"
                     onClick={() => void window.vela.pickWebDropFiles()}
                   >
                     <Plus size={12} />
-                    <span>Share File to Browser</span>
+                    <span>Share File</span>
                   </button>
                 </div>
               </div>
@@ -174,12 +172,12 @@ export function TrayConnectView({
                 <div className="tray-webdrop-files">
                   <div className="tray-webdrop-files-head">
                     <span>
-                      Ready in browser · {state.webDrop.sharedFiles.length}{' '}
+                      Shared · {state.webDrop.sharedFiles.length}{' '}
                       {state.webDrop.sharedFiles.length === 1 ? 'file' : 'files'}
                     </span>
                     <button
                       type="button"
-                      className="tray-webdrop-clear-btn"
+                      className="tray-ghost-link"
                       onClick={() => {
                         state.webDrop?.sharedFiles.forEach((f) => {
                           void window.vela.removeWebDropFile(f.id);
@@ -194,13 +192,11 @@ export function TrayConnectView({
                       <span className="tray-webdrop-file-name" title={f.name}>
                         {f.name}
                       </span>
-                      <span className="tray-webdrop-file-size">
-                        {formatBytes(f.sizeBytes)}
-                      </span>
+                      <span className="tray-webdrop-file-size">{formatBytes(f.sizeBytes)}</span>
                       <button
                         type="button"
                         className="tray-icon-btn tray-icon-xs"
-                        title="Remove shared file"
+                        title="Remove file"
                         onClick={() => void window.vela.removeWebDropFile(f.id)}
                       >
                         <Trash2 size={12} />
@@ -213,27 +209,29 @@ export function TrayConnectView({
           )}
         </div>
 
-        <div className="tray-section-title tray-settings-sec-title">PAIR VIA IP / TAILSCALE</div>
+        <div className="tray-section-title">Pair via IP / Tailscale</div>
         <div className="tray-group-card">
-          <form className="tray-manual-form" onSubmit={onPairByIp}>
-            <input
-              ref={manualIpRef}
-              type="text"
-              className="tray-manual-input tray-mono"
-              placeholder="100.x.y.z or 192.168.x.x"
-              value={manualIp}
-              onChange={(e) => onManualIpChange(e.target.value)}
-              spellCheck={false}
-            />
-            <button
-              type="submit"
-              className="tray-pill-btn is-primary"
-              disabled={!manualIp.trim() || manualBusy}
-            >
-              {manualBusy ? 'Connecting...' : 'Connect'}
-            </button>
-          </form>
-          {manualStatus && <div className="tray-manual-status">{manualStatus}</div>}
+          <div className="tray-group-row is-stack">
+            <form className="tray-form-row" onSubmit={onPairByIp}>
+              <input
+                ref={manualIpRef}
+                type="text"
+                className="tray-input tray-mono"
+                placeholder="100.x.y.z or 192.168.x.x"
+                value={manualIp}
+                onChange={(e) => onManualIpChange(e.target.value)}
+                spellCheck={false}
+              />
+              <button
+                type="submit"
+                className="tray-pill-btn is-primary"
+                disabled={!manualIp.trim() || manualBusy}
+              >
+                {manualBusy ? 'Connecting...' : 'Connect'}
+              </button>
+            </form>
+            {manualStatus && <div className="tray-group-sub">{manualStatus}</div>}
+          </div>
         </div>
       </main>
 

@@ -1,4 +1,7 @@
 @import './styles/tokens-base.css';
 @import './styles/overlay-portal.css';
 @import './styles/overlay-islands.css';
-@import './styles/tray-popover.css';
+@import './styles/tray-shell.css';
+@import './styles/tray-main.css';
+@import './styles/tray-subpages.css';
+@import './styles/phone-mirror.css';

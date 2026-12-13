@@ -1,12 +1,18 @@
 import {
   Camera,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Clipboard,
   CornerDownLeft,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileScan,
   FlipHorizontal2,
   Folder,
   Globe,
+  History,
   Laptop,
   Monitor,
   MonitorSmartphone,
@@ -16,6 +22,7 @@ import {
   QrCode,
   RefreshCw,
   RotateCw,
+  Search,
   Settings,
   Smartphone,
   Square,
@@ -24,7 +31,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import type { RefObject } from 'react';
+import { type RefObject, useState } from 'react';
 import type {
   DesktopStateSnapshot,
   EnrichedDevice,
@@ -32,7 +39,13 @@ import type {
 } from '../../../shared/ipc';
 import { formatBytes } from '../../utils/format';
 import { MonochromeSwitch, VelaMark } from './PopoverPrimitives';
-import { type ActionMenuItem, type NavRow, type TrayView, formatVersionTag } from './popoverUtils';
+import {
+  type ActionMenuItem,
+  type NavRow,
+  type SettingsCategory,
+  type TrayView,
+  formatVersionTag,
+} from './popoverUtils';
 
 export interface TrayMainViewProps {
   state: DesktopStateSnapshot;
@@ -40,8 +53,13 @@ export interface TrayMainViewProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onClearSearch: () => void;
+  switcherOpen: boolean;
+  onToggleSwitcher: () => void;
+  onCloseSwitcher: () => void;
+  onRefreshDiscovery: () => void;
   openSubView: (view: TrayView) => void;
   onOpenSettings: () => void;
+  onOpenSettingsCategory: (cat: SettingsCategory) => void;
   incomingPair: DesktopStateSnapshot['pendingPairRequest'];
   incomingGuest: DesktopStateSnapshot['pendingGuestRequest'];
   activeTransferBanner: { label: string; pct: number; onCancel: () => void } | null;
@@ -53,7 +71,6 @@ export interface TrayMainViewProps {
   pairedOnline: EnrichedDevice[];
   pairedOffline: EnrichedDevice[];
   nearbyDevices: EnrichedDevice[];
-  queryNorm: string;
   navRows: NavRow[];
   selectedIdx: number;
   onSelectIdx: (idx: number) => void;
@@ -73,7 +90,6 @@ export interface TrayMainViewProps {
   onWebcamRotate: () => void;
   onWebcamMirror: () => void;
   onWebcamStop: () => void;
-  onWebcamRegister: () => void;
   onToggleMirrorPhone: (dev: EnrichedDevice | null) => void;
   onMirrorToggleScreenOff: () => void;
   onMirrorStop: () => void;
@@ -94,14 +110,24 @@ export interface TrayMainViewProps {
   executeNavRow: (row: NavRow | null) => void;
 }
 
+function deviceStatusLabel(dev: EnrichedDevice | null): string {
+  if (!dev || !dev.online) return 'Offline';
+  return dev.route === 'tailscale' ? 'Tailscale' : 'Connected';
+}
+
 export function TrayMainView({
   state,
   searchInputRef,
   searchQuery,
   onSearchChange,
   onClearSearch,
+  switcherOpen,
+  onToggleSwitcher,
+  onCloseSwitcher,
+  onRefreshDiscovery,
   openSubView,
   onOpenSettings,
+  onOpenSettingsCategory,
   incomingPair,
   incomingGuest,
   activeTransferBanner,
@@ -113,7 +139,6 @@ export function TrayMainView({
   pairedOnline,
   pairedOffline,
   nearbyDevices,
-  queryNorm,
   navRows,
   selectedIdx,
   onSelectIdx,
@@ -130,7 +155,6 @@ export function TrayMainView({
   onWebcamRotate,
   onWebcamMirror,
   onWebcamStop,
-  onWebcamRegister,
   onToggleMirrorPhone,
   onMirrorToggleScreenOff,
   onMirrorStop,
@@ -150,36 +174,237 @@ export function TrayMainView({
   activeNavRow,
   executeNavRow,
 }: TrayMainViewProps) {
+  const [offlineExpanded, setOfflineExpanded] = useState(false);
+
   const isLinux = (state.platform || '').toLowerCase() === 'linux';
   const latestTag = formatVersionTag(updateState?.latestVersion);
   const updatePct = Math.max(0, Math.min(100, Math.round(updateState?.downloadPct ?? 0)));
+
+  const activeDevice = effectiveTarget ?? pairedOnline[0] ?? pairedOffline[0] ?? null;
+  const activeStatus = deviceStatusLabel(activeDevice);
+  const activeIsOnline = Boolean(activeDevice?.online);
+
+  const continuityPhone =
+    pairedOnline.find((d) => d.kind === 'phone' && d.deviceId === portalTargetId) ??
+    pairedOnline.find((d) => d.kind === 'phone') ??
+    null;
+
+  const mirrorActive = Boolean(state.phoneMirror?.active);
+  const mirrorScreenOff = Boolean(state.phoneMirror?.screenOff);
+  const webcamActive = Boolean(state.webcam?.active);
+  const remoteActive = Boolean(state.remoteDesktop?.active);
+  const uc = state.universalControl;
+  const ucActive = Boolean(uc?.active);
+  const ucArmed = Boolean(uc?.enabled && uc.status === 'armed');
+
+  const hasAnySession = Boolean(
+    activeTransferBanner || webcamActive || mirrorActive || remoteActive || ucActive
+  );
+
+  const quickFilesIdx = navRows.findIndex((r) => r.key === 'quick:files');
+  const quickClipIdx = navRows.findIndex((r) => r.key === 'quick:clipboard');
+  const quickDlIdx = navRows.findIndex((r) => r.key === 'quick:downloads');
 
   return (
     <>
       <header className="tray-header">
         <div className="tray-brand-icon" title="Vela">
-          <VelaMark size={20} />
+          <VelaMark size={18} />
         </div>
-        <input
-          ref={searchInputRef}
-          type="text"
-          className="tray-search-input"
-          placeholder="Drop files or search devices..."
-          value={searchQuery}
-          onChange={(e) => onSearchChange(e.target.value)}
-          spellCheck={false}
-          aria-label="Drop files or search devices"
-        />
-        {searchQuery && (
+
+        <div className="tray-switcher-wrap">
           <button
             type="button"
-            className="tray-icon-btn"
-            title="Clear search"
-            onClick={onClearSearch}
+            className={`tray-switcher-btn ${switcherOpen ? 'is-open' : ''}`}
+            onClick={onToggleSwitcher}
+            aria-expanded={switcherOpen}
+            aria-label="Switch active device"
           >
-            <X size={14} />
+            <span className={`tray-switcher-dot ${activeIsOnline ? 'is-online' : ''}`} />
+            <span className="tray-switcher-name">
+              {activeDevice ? activeDevice.name : 'No Device'}
+            </span>
+            <span className="tray-switcher-status">{activeStatus}</span>
+            <ChevronDown size={13} className="tray-switcher-chev" />
           </button>
-        )}
+
+          {switcherOpen && (
+            <>
+              <div className="tray-switcher-backdrop" onClick={onCloseSwitcher} />
+              <div className="tray-switcher-popover" role="dialog" aria-label="Devices">
+                <div className="tray-switcher-search">
+                  <Search size={13} />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    placeholder="Filter devices..."
+                    value={searchQuery}
+                    onChange={(e) => onSearchChange(e.target.value)}
+                    spellCheck={false}
+                    autoFocus
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-icon-xs"
+                      onClick={onClearSearch}
+                      title="Clear filter"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="tray-switcher-list">
+                  {pairedOnline.length > 0 && (
+                    <>
+                      <div className="tray-switcher-group-label">Online</div>
+                      {pairedOnline.map((dev) => {
+                        const isTarget = dev.deviceId === portalTargetId;
+                        return (
+                          <button
+                            key={dev.deviceId}
+                            type="button"
+                            className={`tray-switcher-row ${isTarget ? 'is-active' : ''}`}
+                            onClick={() => {
+                              if (dev.deviceId !== state.activeTargetId) {
+                                void window.vela.setActiveTarget(dev.deviceId);
+                              }
+                              onCloseSwitcher();
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              onOpenContextMenu(dev.deviceId, -1);
+                            }}
+                          >
+                            {dev.kind === 'phone' ? (
+                              <Smartphone size={15} strokeWidth={1.75} />
+                            ) : (
+                              <Laptop size={15} strokeWidth={1.75} />
+                            )}
+                            <div className="tray-switcher-row-copy">
+                              <div className="tray-switcher-row-name">{dev.name}</div>
+                              <div className="tray-switcher-row-sub">
+                                {dev.route === 'tailscale' ? 'Tailscale' : 'Connected'}
+                              </div>
+                            </div>
+                            {isTarget && <Check size={14} />}
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
+
+                  {nearbyDevices.length > 0 && (
+                    <>
+                      <div className="tray-switcher-group-label">Nearby</div>
+                      {nearbyDevices.map((dev) => (
+                        <div key={dev.deviceId} className="tray-switcher-row">
+                          {dev.kind === 'phone' ? (
+                            <Smartphone size={15} strokeWidth={1.75} />
+                          ) : (
+                            <Laptop size={15} strokeWidth={1.75} />
+                          )}
+                          <div className="tray-switcher-row-copy">
+                            <div className="tray-switcher-row-name">{dev.name}</div>
+                            <div className="tray-switcher-row-sub">
+                              {dev.guestMode ? 'Guest Open' : 'Nearby'}
+                            </div>
+                          </div>
+                          <div className="tray-nearby-actions">
+                            {dev.guestMode && (
+                              <button
+                                type="button"
+                                className="tray-pill-btn"
+                                onClick={() => {
+                                  onCloseSwitcher();
+                                  onGuestSend(dev);
+                                }}
+                              >
+                                Guest
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="tray-pill-btn is-primary"
+                              onClick={() => {
+                                onCloseSwitcher();
+                                onPairNearby(dev);
+                              }}
+                            >
+                              Pair
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </>
+                  )}
+
+                  {pairedOffline.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className="tray-offline-toggle"
+                        onClick={() => setOfflineExpanded((v) => !v)}
+                      >
+                        <span>Offline ({pairedOffline.length})</span>
+                        {offlineExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      </button>
+                      {offlineExpanded &&
+                        pairedOffline.map((dev) => (
+                          <div
+                            key={dev.deviceId}
+                            className="tray-switcher-row is-offline"
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              onOpenContextMenu(dev.deviceId, -1);
+                            }}
+                          >
+                            {dev.kind === 'phone' ? (
+                              <Smartphone size={15} strokeWidth={1.75} />
+                            ) : (
+                              <Laptop size={15} strokeWidth={1.75} />
+                            )}
+                            <div className="tray-switcher-row-copy">
+                              <div className="tray-switcher-row-name">{dev.name}</div>
+                              <div className="tray-switcher-row-sub">Offline</div>
+                            </div>
+                          </div>
+                        ))}
+                    </>
+                  )}
+
+                  {pairedOnline.length === 0 &&
+                    pairedOffline.length === 0 &&
+                    nearbyDevices.length === 0 && (
+                      <div className="tray-empty-card">No devices found</div>
+                    )}
+                </div>
+
+                <div className="tray-switcher-foot">
+                  <button
+                    type="button"
+                    className="tray-ghost-link"
+                    onClick={() => {
+                      onRefreshDiscovery();
+                      onCloseSwitcher();
+                    }}
+                  >
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    className="tray-pill-btn"
+                    onClick={() => openSubView('connect')}
+                  >
+                    Pair QR / IP
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
         <div className="tray-header-icons">
           <button
             type="button"
@@ -187,7 +412,16 @@ export function TrayMainView({
             title="Web Drop / QR"
             onClick={() => openSubView('connect')}
           >
-            <QrCode size={16} />
+            <QrCode size={15} />
+          </button>
+          <button
+            type="button"
+            className="tray-icon-btn"
+            title="Recent Activity"
+            onClick={() => openSubView('activity')}
+          >
+            <History size={15} />
+            {state.history.length > 0 && <span className="tray-icon-dot" />}
           </button>
           <button
             type="button"
@@ -195,7 +429,7 @@ export function TrayMainView({
             title="Settings (Ctrl+,)"
             onClick={onOpenSettings}
           >
-            <Settings size={16} />
+            <Settings size={15} />
           </button>
           <span className="tray-header-sep" aria-hidden="true" />
           <button
@@ -205,13 +439,12 @@ export function TrayMainView({
             aria-label="Close"
             onClick={() => window.vela.hidePopover()}
           >
-            <X size={16} />
+            <X size={15} />
           </button>
         </div>
       </header>
 
       <main className="tray-body">
-        {/* Compact monochrome in-app update banner */}
         {showUpdateBanner && updateState && (
           <div
             className={`tray-update-banner ${updateState.status !== 'available' ? 'is-busy' : ''}`}
@@ -219,35 +452,32 @@ export function TrayMainView({
             aria-live="polite"
           >
             {updateState.status === 'available' ? (
-              <div className="tray-update-row-main">
+              <>
                 <div className="tray-update-copy">
                   <div className="tray-update-title">
-                    {latestTag ? `Vela ${latestTag} available` : 'Vela update available'}
+                    {latestTag ? `Vela ${latestTag} ready` : 'Update ready'}
                   </div>
-                  {isLinux && (
-                    <div className="tray-update-hint">Update via apt / dnf / AUR</div>
-                  )}
+                  {isLinux && <div className="tray-update-hint">Update via apt / dnf / AUR</div>}
                 </div>
                 <div className="tray-update-actions">
                   <button
                     type="button"
-                    className="tray-pill-btn is-primary tray-update-cta"
+                    className="tray-pill-btn is-primary"
                     disabled={updateInstallBusy}
                     onClick={onInstallUpdate}
                   >
-                    {isLinux ? 'AppImage' : 'Update & Restart'}
+                    {isLinux ? 'AppImage' : 'Update'}
                   </button>
                   <button
                     type="button"
-                    className="tray-icon-btn tray-icon-xs tray-update-dismiss"
-                    title="Dismiss update"
-                    aria-label="Dismiss update"
+                    className="tray-icon-btn tray-icon-xs"
+                    title="Dismiss"
                     onClick={onDismissUpdate}
                   >
                     <X size={12} />
                   </button>
                 </div>
-              </div>
+              </>
             ) : (
               <>
                 <div className="tray-update-progress-top">
@@ -255,14 +485,14 @@ export function TrayMainView({
                     {updateState.status === 'downloading'
                       ? `Downloading ${updatePct}%`
                       : updateState.status === 'verifying'
-                        ? 'Verifying SHA-256...'
-                        : 'Launching installer...'}
+                        ? 'Verifying update...'
+                        : 'Restarting...'}
                   </span>
                   {latestTag && <span className="tray-update-ver tray-mono">{latestTag}</span>}
                 </div>
                 <div className="tray-update-track">
                   <div
-                    className={`tray-update-fill ${updateState.status === 'verifying' ? 'is-verifying' : ''}`}
+                    className="tray-update-fill"
                     style={{
                       width:
                         updateState.status === 'downloading'
@@ -276,13 +506,12 @@ export function TrayMainView({
           </div>
         )}
 
-        {/* Pending incoming pair or guest request */}
         {incomingPair && (
           <div className="tray-inline-banner">
             <div className="tray-banner-copy">
-              <div className="tray-banner-title">Pair with {incomingPair.peerName}?</div>
+              <div className="tray-banner-title">Pair {incomingPair.peerName}?</div>
               <div className="tray-banner-sub">
-                Verify code <span className="tray-mono">{incomingPair.code}</span>
+                Code <span className="tray-mono">{incomingPair.code}</span>
               </div>
             </div>
             <div className="tray-banner-actions">
@@ -307,7 +536,7 @@ export function TrayMainView({
         {incomingGuest && (
           <div className="tray-inline-banner">
             <div className="tray-banner-copy">
-              <div className="tray-banner-title">Guest file from {incomingGuest.fromName}</div>
+              <div className="tray-banner-title">File from {incomingGuest.fromName}</div>
               <div className="tray-banner-sub">
                 {incomingGuest.fileName} · {formatBytes(incomingGuest.fileSize)}
               </div>
@@ -335,33 +564,8 @@ export function TrayMainView({
           </div>
         )}
 
-        {/* Active Transfer Banner */}
-        {activeTransferBanner && (
-          <div className="tray-transfer-banner">
-            <div className="tray-transfer-top">
-              <span className="tray-transfer-label">{activeTransferBanner.label}</span>
-              <span className="tray-transfer-pct">{activeTransferBanner.pct}%</span>
-              <button
-                type="button"
-                className="tray-icon-btn tray-icon-xs"
-                title="Cancel transfer"
-                onClick={activeTransferBanner.onCancel}
-              >
-                <X size={12} />
-              </button>
-            </div>
-            <div className="tray-transfer-track">
-              <div
-                className="tray-transfer-fill"
-                style={{ width: `${Math.max(4, Math.min(100, activeTransferBanner.pct))}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* 1-Line Browser Tab Handoff Banner ("Continue on...") */}
         {state.tabHandoff?.enabled && state.tabHandoff.remoteTab && (
-          <div className="tray-handoff-row" role="region" aria-label="Continue on tab handoff">
+          <div className="tray-handoff-pill" role="region" aria-label="Continue on tab handoff">
             <button
               type="button"
               className="tray-handoff-main"
@@ -372,9 +576,6 @@ export function TrayMainView({
               <span className="tray-handoff-prefix">
                 Continue on {state.tabHandoff.remoteTab.fromName}
               </span>
-              <span className="tray-handoff-sep" aria-hidden="true">
-                ·
-              </span>
               <span className="tray-handoff-title">
                 {state.tabHandoff.remoteTab.title || state.tabHandoff.remoteTab.host}
               </span>
@@ -382,8 +583,8 @@ export function TrayMainView({
             </button>
             <button
               type="button"
-              className="tray-icon-btn tray-icon-xs tray-handoff-dismiss"
-              title="Dismiss tab handoff"
+              className="tray-icon-btn tray-icon-xs"
+              title="Dismiss"
               aria-label="Dismiss tab handoff"
               onClick={() => void window.vela.dismissTabHandoff()}
             >
@@ -392,132 +593,337 @@ export function TrayMainView({
           </div>
         )}
 
-        {/* DEVICES SECTION */}
+        {hasAnySession && (
+          <div className="tray-session-stack" role="status" aria-live="polite">
+            {activeTransferBanner && (
+              <div className="tray-session-pill">
+                <div className="tray-session-top">
+                  <div className="tray-session-info">
+                    <span className="tray-session-dot" />
+                    <span className="tray-session-label">{activeTransferBanner.label}</span>
+                  </div>
+                  <div className="tray-session-actions">
+                    <span className="tray-session-sub">{activeTransferBanner.pct}%</span>
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-icon-xs"
+                      title="Cancel transfer"
+                      onClick={activeTransferBanner.onCancel}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div className="tray-session-track">
+                  <div
+                    className="tray-session-fill"
+                    style={{ width: `${Math.max(4, Math.min(100, activeTransferBanner.pct))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {mirrorActive && state.phoneMirror && (
+              <div className="tray-session-pill">
+                <div className="tray-session-top">
+                  <div className="tray-session-info">
+                    <span className="tray-session-dot" />
+                    <span className="tray-session-label">
+                      Mirroring {state.phoneMirror.deviceName || continuityPhone?.name || 'Phone'}
+                    </span>
+                  </div>
+                  <div className="tray-session-actions">
+                    <button
+                      type="button"
+                      className={`tray-icon-btn tray-icon-xs ${mirrorScreenOff ? 'is-active' : ''}`}
+                      title={mirrorScreenOff ? 'Screen On' : 'Screen Off'}
+                      onClick={onMirrorToggleScreenOff}
+                    >
+                      {mirrorScreenOff ? <Sun size={12} /> : <Moon size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-icon-xs"
+                      title="Stop Mirror"
+                      onClick={onMirrorStop}
+                    >
+                      <Square size={11} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {webcamActive && state.webcam && (
+              <div className="tray-session-pill">
+                <div className="tray-session-top">
+                  <div className="tray-session-info">
+                    <span className="tray-session-dot" />
+                    <span className="tray-session-label">
+                      Vela Camera · {state.webcam.status === 'streaming' ? 'Live' : 'Connecting'}
+                    </span>
+                  </div>
+                  <div className="tray-session-actions">
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-icon-xs"
+                      title="Switch Camera"
+                      onClick={onWebcamSwitchCamera}
+                    >
+                      <RefreshCw size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-icon-xs"
+                      title="Rotate"
+                      onClick={onWebcamRotate}
+                    >
+                      <RotateCw size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`tray-icon-btn tray-icon-xs ${state.webcam.mirrorH ? 'is-active' : ''}`}
+                      title="Flip"
+                      onClick={onWebcamMirror}
+                    >
+                      <FlipHorizontal2 size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-icon-xs"
+                      title="Stop Webcam"
+                      onClick={onWebcamStop}
+                    >
+                      <Square size={11} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {remoteActive && state.remoteDesktop && (
+              <div className="tray-session-pill">
+                <div className="tray-session-top">
+                  <div className="tray-session-info">
+                    <span className="tray-session-dot" />
+                    <span className="tray-session-label">
+                      Remote PC · {state.remoteDesktop.peerName || 'Phone'}
+                    </span>
+                  </div>
+                  <div className="tray-session-actions">
+                    <button
+                      type="button"
+                      className={`tray-icon-btn tray-icon-xs ${state.remoteDesktop.privacyOn ? 'is-active' : ''}`}
+                      title={state.remoteDesktop.privacyOn ? 'Wake Display' : 'Screen Privacy'}
+                      onClick={onRemoteDesktopTogglePrivacy}
+                    >
+                      {state.remoteDesktop.privacyOn ? <Eye size={12} /> : <EyeOff size={12} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-icon-xs"
+                      title="Disconnect"
+                      onClick={onRemoteDesktopStop}
+                    >
+                      <Square size={11} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {ucActive && (
+              <div className="tray-session-pill">
+                <div className="tray-session-top">
+                  <div className="tray-session-info">
+                    <span className="tray-session-dot" />
+                    <span className="tray-session-label">Controlling Phone</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="tray-pill-btn is-primary"
+                    onClick={onToggleUniversalControlQuick}
+                  >
+                    Release
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <section className="tray-section">
-          <div className="tray-section-title">DEVICES</div>
-          {pairedOnline.length === 0 && pairedOffline.length === 0 ? (
-            <div className="tray-empty-row">
-              {queryNorm
-                ? 'No matching paired devices'
-                : 'No paired devices yet. Pair below or press Ctrl+K'}
+          <div className="tray-section-head">
+            <span className="tray-section-title">Quick Actions</span>
+          </div>
+          <div className="tray-quick-grid">
+            <button
+              ref={registerRowRef('quick:files')}
+              type="button"
+              className={`tray-quick-card is-primary-card ${selectedIdx === quickFilesIdx ? 'is-selected' : ''}`}
+              onMouseEnter={() => quickFilesIdx >= 0 && onSelectIdx(quickFilesIdx)}
+              onClick={() => onSendFiles(effectiveTarget)}
+            >
+              <span className="tray-quick-card-icon">
+                <Upload size={17} strokeWidth={1.75} />
+              </span>
+              <span className="tray-quick-card-label">Send Files</span>
+            </button>
+
+            <button
+              ref={registerRowRef('quick:clipboard')}
+              type="button"
+              className={`tray-quick-card ${selectedIdx === quickClipIdx ? 'is-selected' : ''}`}
+              title="Send Clipboard (Ctrl+Shift+V)"
+              onMouseEnter={() => quickClipIdx >= 0 && onSelectIdx(quickClipIdx)}
+              onClick={() => onSendClipboard(effectiveTarget)}
+            >
+              <span className="tray-quick-card-icon">
+                <Clipboard size={17} strokeWidth={1.75} />
+              </span>
+              <span className="tray-quick-card-label">Clipboard</span>
+            </button>
+
+            <button
+              type="button"
+              className={`tray-quick-card ${state.webDrop?.active ? 'is-selected' : ''}`}
+              onClick={() => openSubView('connect')}
+            >
+              <span className="tray-quick-card-icon">
+                <QrCode size={17} strokeWidth={1.75} />
+              </span>
+              <span className="tray-quick-card-label">Drop / QR</span>
+            </button>
+          </div>
+
+          <button
+            ref={registerRowRef('quick:downloads')}
+            type="button"
+            className={`tray-downloads-row ${selectedIdx === quickDlIdx ? 'is-selected' : ''}`}
+            onMouseEnter={() => quickDlIdx >= 0 && onSelectIdx(quickDlIdx)}
+            onClick={() => void window.vela.openDropFolder()}
+          >
+            <Folder size={14} strokeWidth={1.75} />
+            <span className="tray-downloads-label">Open Downloads</span>
+            <span className="tray-keycaps">
+              <kbd>Ctrl</kbd>
+              <kbd>D</kbd>
+            </span>
+          </button>
+        </section>
+
+        <section className="tray-section">
+          <div className="tray-section-head">
+            <span className="tray-section-title">Continuity</span>
+            {continuityPhone && (
+              <button
+                type="button"
+                className={`tray-edge-chip ${ucActive || ucArmed ? 'is-live' : ''}`}
+                onClick={onToggleUniversalControlQuick}
+              >
+                <MousePointer2 size={11} />
+                <span>{ucActive ? 'Controlling' : ucArmed ? 'Edge Armed' : 'Edge Ctrl'}</span>
+              </button>
+            )}
+          </div>
+
+          {continuityPhone ? (
+            <div className="tray-continuity-grid">
+              <button
+                type="button"
+                className={`tray-continuity-tile ${mirrorActive ? 'is-live' : ''}`}
+                onClick={() => onToggleMirrorPhone(continuityPhone)}
+              >
+                {mirrorActive && <span className="tray-tile-live-dot" />}
+                <MonitorSmartphone size={16} strokeWidth={1.7} />
+                <span>Mirror</span>
+              </button>
+
+              <button
+                type="button"
+                className={`tray-continuity-tile ${remoteActive ? 'is-live' : ''}`}
+                onClick={() => {
+                  if (remoteActive) onRemoteDesktopStop();
+                  else onOpenSettingsCategory('continuity');
+                }}
+              >
+                {remoteActive && <span className="tray-tile-live-dot" />}
+                <Monitor size={16} strokeWidth={1.7} />
+                <span>{remoteActive ? 'Remote Live' : 'Remote PC'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`tray-continuity-tile ${webcamActive ? 'is-live' : ''}`}
+                onClick={() => onToggleWebcam(continuityPhone)}
+              >
+                {webcamActive && <span className="tray-tile-live-dot" />}
+                <Video size={16} strokeWidth={1.7} />
+                <span>Webcam</span>
+              </button>
+
+              <button
+                type="button"
+                className="tray-continuity-tile"
+                onClick={() => onRequestContinuityCapture(continuityPhone, 'photo')}
+              >
+                <Camera size={16} strokeWidth={1.7} />
+                <span>Snap Photo</span>
+              </button>
+
+              <button
+                type="button"
+                className="tray-continuity-tile"
+                onClick={() => onRequestContinuityCapture(continuityPhone, 'document')}
+              >
+                <FileScan size={16} strokeWidth={1.7} />
+                <span>Scan Doc</span>
+              </button>
+
+              <button
+                type="button"
+                className="tray-continuity-tile"
+                onClick={() => onRequestContinuityCapture(continuityPhone, 'sketch')}
+              >
+                <PenTool size={16} strokeWidth={1.7} />
+                <span>Sketch</span>
+              </button>
             </div>
           ) : (
-            <div className="tray-list">
-              {pairedOnline.map((dev) => {
-                const rowKey = `paired:${dev.deviceId}`;
-                const idx = navRows.findIndex((r) => r.key === rowKey);
-                const isSelected = idx === selectedIdx;
-                const isPortal = dev.deviceId === portalTargetId;
-                const routeLabel = dev.route === 'tailscale' ? 'Tailscale' : 'LAN';
-
-                return (
-                  <div
-                    key={dev.deviceId}
-                    ref={registerRowRef(rowKey)}
-                    role="button"
-                    tabIndex={0}
-                    className={`tray-row tray-device-row ${isSelected ? 'is-selected' : ''}`}
-                    onClick={() => {
-                      if (idx >= 0) onSelectIdx(idx);
-                      if (dev.deviceId !== state.activeTargetId) {
-                        void window.vela.setActiveTarget(dev.deviceId);
-                      }
-                    }}
-                    onDoubleClick={() => void onSendFiles(dev)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      onOpenContextMenu(dev.deviceId, idx);
-                    }}
-                  >
-                    <span className="tray-row-icon">
-                      {dev.kind === 'phone' ? (
-                        <Smartphone size={17} strokeWidth={1.7} />
-                      ) : (
-                        <Laptop size={17} strokeWidth={1.7} />
-                      )}
-                    </span>
-                    <div className="tray-row-copy">
-                      <div className="tray-row-name">{dev.name}</div>
-                      <div className="tray-row-meta">
-                        <span className="tray-online-dot" />
-                        <span>{routeLabel}</span>
-                      </div>
-                    </div>
-                    {isPortal && <span className="tray-portal-badge">Portal</span>}
-                  </div>
-                );
-              })}
-
-              {pairedOffline.map((dev) => (
-                <div
-                  key={dev.deviceId}
-                  className="tray-row tray-device-row is-offline"
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    onOpenContextMenu(dev.deviceId, -1);
-                  }}
-                >
-                  <span className="tray-row-icon">
-                    {dev.kind === 'phone' ? (
-                      <Smartphone size={17} strokeWidth={1.7} />
-                    ) : (
-                      <Laptop size={17} strokeWidth={1.7} />
-                    )}
-                  </span>
-                  <div className="tray-row-copy">
-                    <div className="tray-row-name">{dev.name}</div>
-                  </div>
-                  <span className="tray-offline-label">Offline</span>
-                </div>
-              ))}
+            <div className="tray-empty-card">
+              Connect a paired phone to use Mirror, Webcam, and Capture.
             </div>
           )}
         </section>
 
-        {/* NEARBY SECTION (only rendered when unpaired nearby devices exist) */}
         {nearbyDevices.length > 0 && (
           <section className="tray-section">
-            <div className="tray-section-title">NEARBY</div>
-            <div className="tray-list">
+            <div className="tray-section-head">
+              <span className="tray-section-title">Nearby</span>
+            </div>
+            <div className="tray-nearby-list">
               {nearbyDevices.map((dev) => {
                 const rowKey = `nearby:${dev.deviceId}`;
                 const idx = navRows.findIndex((r) => r.key === rowKey);
-                const isSelected = idx === selectedIdx;
-
                 return (
                   <div
                     key={dev.deviceId}
                     ref={registerRowRef(rowKey)}
-                    role="button"
-                    tabIndex={0}
-                    className={`tray-row tray-device-row ${isSelected ? 'is-selected' : ''}`}
-                    onClick={() => {
-                      if (idx >= 0) onSelectIdx(idx);
-                    }}
-                    onDoubleClick={() => void onPairNearby(dev)}
+                    className="tray-nearby-row"
                     onContextMenu={(e) => {
                       e.preventDefault();
                       onOpenContextMenu(dev.deviceId, idx);
                     }}
                   >
-                    <span className="tray-row-icon">
-                      {dev.kind === 'phone' ? (
-                        <Smartphone size={17} strokeWidth={1.7} />
-                      ) : (
-                        <Laptop size={17} strokeWidth={1.7} />
-                      )}
-                    </span>
-                    <div className="tray-row-copy">
-                      <div className="tray-row-name">{dev.name}</div>
-                      <div className="tray-row-meta">
-                        {dev.guestMode ? (
-                          <>
-                            <span className="tray-online-dot" />
-                            <span>Guest</span>
-                          </>
-                        ) : (
-                          <span>Nearby</span>
-                        )}
+                    {dev.kind === 'phone' ? (
+                      <Smartphone size={15} strokeWidth={1.75} />
+                    ) : (
+                      <Laptop size={15} strokeWidth={1.75} />
+                    )}
+                    <div className="tray-nearby-copy">
+                      <div className="tray-nearby-name">{dev.name}</div>
+                      <div className="tray-nearby-sub">
+                        {dev.guestMode ? 'Guest Open' : 'Ready to pair'}
                       </div>
                     </div>
                     <div className="tray-nearby-actions">
@@ -525,21 +931,15 @@ export function TrayMainView({
                         <button
                           type="button"
                           className="tray-pill-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onGuestSend(dev);
-                          }}
+                          onClick={() => onGuestSend(dev)}
                         >
                           Guest
                         </button>
                       )}
                       <button
                         type="button"
-                        className="tray-pill-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void onPairNearby(dev);
-                        }}
+                        className="tray-pill-btn is-primary"
+                        onClick={() => onPairNearby(dev)}
                       >
                         Pair
                       </button>
@@ -550,316 +950,10 @@ export function TrayMainView({
             </div>
           </section>
         )}
-
-        {/* CONTINUITY HUB v3.0 SECTION (only when an online paired phone is available) */}
-        {(() => {
-          const continuityPhone =
-            pairedOnline.find((d) => d.kind === 'phone' && d.deviceId === portalTargetId) ??
-            pairedOnline.find((d) => d.kind === 'phone') ??
-            null;
-          if (!continuityPhone) return null;
-          const mirrorActive = Boolean(state.phoneMirror?.active);
-          const mirrorScreenOff = Boolean(state.phoneMirror?.screenOff);
-          const uc = state.universalControl;
-          const ucArmedOrActive = Boolean(uc?.enabled && (uc.status === 'armed' || uc.status === 'active'));
-          const adbReady = (state.wirelessAdb?.connectedDevices?.length ?? 0) > 0;
-          return (
-            <section className="tray-section">
-              <div className="tray-section-head">
-                <div className="tray-section-title">CONTINUITY · {continuityPhone.name}</div>
-                {adbReady && <span className="tray-continuity-pill">ADB Ready</span>}
-              </div>
-              <div className="tray-continuity-grid">
-                <button
-                  type="button"
-                  className="tray-continuity-tile"
-                  onClick={() => onRequestContinuityCapture(continuityPhone, 'photo')}
-                >
-                  <Camera size={14} strokeWidth={1.75} />
-                  <span>Snap Photo</span>
-                </button>
-                <button
-                  type="button"
-                  className="tray-continuity-tile"
-                  onClick={() => onRequestContinuityCapture(continuityPhone, 'document')}
-                >
-                  <FileScan size={14} strokeWidth={1.75} />
-                  <span>Scan Doc</span>
-                </button>
-                <button
-                  type="button"
-                  className="tray-continuity-tile"
-                  onClick={() => onRequestContinuityCapture(continuityPhone, 'sketch')}
-                >
-                  <PenTool size={14} strokeWidth={1.75} />
-                  <span>Sketch</span>
-                </button>
-                <button
-                  type="button"
-                  className={`tray-continuity-tile ${state.webcam?.active ? 'is-live' : ''}`}
-                  onClick={() => onToggleWebcam(continuityPhone)}
-                >
-                  <Video size={14} strokeWidth={1.75} />
-                  <span>{state.webcam?.active ? 'Live Cam' : 'Webcam'}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`tray-continuity-tile ${mirrorActive ? 'is-live' : ''}`}
-                  title={adbReady ? 'Mirror & control phone screen' : 'Requires Wireless ADB in Settings'}
-                  onClick={() => onToggleMirrorPhone(continuityPhone)}
-                >
-                  <MonitorSmartphone size={14} strokeWidth={1.75} />
-                  <span>{mirrorActive ? 'Mirroring' : 'Mirror'}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`tray-continuity-tile ${ucArmedOrActive ? 'is-live' : ''}`}
-                  title={
-                    uc?.active
-                      ? 'Controlling phone (click to return to PC)'
-                      : uc?.enabled
-                        ? `Edge Control (${uc.edge}) - click to engage`
-                        : 'Configure PC to Phone cursor control'
-                  }
-                  onClick={onToggleUniversalControlQuick}
-                >
-                  <MousePointer2 size={14} strokeWidth={1.75} />
-                  <span>{uc?.active ? 'Controlling' : uc?.status === 'armed' ? 'Edge Armed' : 'Edge Ctrl'}</span>
-                </button>
-              </div>
-              {mirrorActive && state.phoneMirror && (
-                <div className="tray-webcam-card" role="status" aria-live="polite">
-                  <div className="tray-webcam-meta">
-                    <span className="tray-webcam-dot" aria-hidden="true" />
-                    <div className="tray-webcam-copy">
-                      <div className="tray-webcam-title">
-                        Phone Mirror · {state.phoneMirror.deviceName || continuityPhone.name}
-                      </div>
-                      <div className="tray-webcam-sub">
-                        {state.phoneMirror.codec.toUpperCase()} · {state.phoneMirror.fps} fps
-                        {mirrorScreenOff ? ' · Screen Off' : ''}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="tray-webcam-actions">
-                    <button
-                      type="button"
-                      className={`tray-icon-btn ${mirrorScreenOff ? 'is-active' : ''}`}
-                      title={mirrorScreenOff ? 'Turn phone screen ON' : 'Turn phone screen OFF'}
-                      onClick={onMirrorToggleScreenOff}
-                    >
-                      {mirrorScreenOff ? <Sun size={13} /> : <Moon size={13} />}
-                    </button>
-                    <button
-                      type="button"
-                      className="tray-icon-btn tray-webcam-stop"
-                      title="Stop Phone Mirror"
-                      onClick={onMirrorStop}
-                    >
-                      <Square size={12} />
-                    </button>
-                  </div>
-                </div>
-              )}
-              {uc?.enabled && (
-                <div className="tray-uc-status-strip">
-                  <span className="tray-uc-status-copy">
-                    {uc.active
-                      ? 'Controlling phone · Press Ctrl+Esc to return'
-                      : uc.status === 'armed'
-                        ? `Edge Control armed (${uc.edge} edge)`
-                        : uc.statusDetail || 'Waiting for Wireless ADB'}
-                  </span>
-                  {uc.active && (
-                    <button
-                      type="button"
-                      className="tray-pill-btn is-primary"
-                      onClick={onToggleUniversalControlQuick}
-                    >
-                      Release
-                    </button>
-                  )}
-                </div>
-              )}
-              {state.webcam?.active && (
-                <div className="tray-webcam-card" role="status" aria-live="polite">
-                  <div className="tray-webcam-meta">
-                    <span className="tray-webcam-dot" aria-hidden="true" />
-                    <div className="tray-webcam-copy">
-                      <div className="tray-webcam-title">
-                        Vela Camera · {state.webcam.status === 'streaming' ? 'Live' : 'Connecting...'}
-                      </div>
-                      <div className="tray-webcam-sub">
-                        {state.webcam.width}x{state.webcam.height} ·{' '}
-                        {state.webcam.decodedFps > 0 ? `${state.webcam.decodedFps} fps` : `${state.webcam.fps} fps`} ·{' '}
-                        {state.webcam.facing === 'front' ? 'Front' : 'Back'}
-                        {state.webcam.hwDecode ? ' · GPU' : ''}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="tray-webcam-actions">
-                    <button
-                      type="button"
-                      className="tray-icon-btn"
-                      title="Switch Front / Back Camera"
-                      onClick={onWebcamSwitchCamera}
-                    >
-                      <RefreshCw size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="tray-icon-btn"
-                      title="Rotate 90 deg"
-                      onClick={onWebcamRotate}
-                    >
-                      <RotateCw size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className={`tray-icon-btn ${state.webcam.mirrorH ? 'is-active' : ''}`}
-                      title="Flip Horizontal (Mirror)"
-                      onClick={onWebcamMirror}
-                    >
-                      <FlipHorizontal2 size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="tray-icon-btn tray-webcam-stop"
-                      title="Stop Virtual Webcam"
-                      onClick={onWebcamStop}
-                    >
-                      <Square size={12} />
-                    </button>
-                  </div>
-                </div>
-              )}
-              {state.remoteDesktop?.active && (
-                <div className="tray-webcam-live-bar">
-                  <div className="tray-webcam-live-meta">
-                    <span className="tray-webcam-dot" />
-                    <div className="tray-webcam-live-text">
-                      <div className="tray-webcam-live-title">
-                        Remote Desktop · {state.remoteDesktop.peerName || 'Phone'}
-                      </div>
-                      <div className="tray-webcam-live-sub">
-                        {state.remoteDesktop.width > 0
-                          ? `${state.remoteDesktop.width}x${state.remoteDesktop.height} · ${state.remoteDesktop.encodedFps || state.remoteDesktop.fps}fps`
-                          : 'Connecting'}
-                        {' · '}
-                        {state.remoteDesktop.route === 'tailscale' ? 'Tailscale' : 'LAN'}
-                        {state.remoteDesktop.hwEncode ? ' · GPU' : ''}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="tray-webcam-actions">
-                    <button
-                      type="button"
-                      className={`tray-icon-btn ${state.remoteDesktop.privacyOn ? 'is-active' : ''}`}
-                      title={state.remoteDesktop.privacyOn ? 'Wake PC Display' : 'Screen Privacy (Monitor Off)'}
-                      onClick={onRemoteDesktopTogglePrivacy}
-                    >
-                      <Monitor size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="tray-icon-btn tray-webcam-stop"
-                      title="Disconnect Remote Desktop"
-                      onClick={onRemoteDesktopStop}
-                    >
-                      <Square size={12} />
-                    </button>
-                  </div>
-                </div>
-              )}
-              {!state.webcam?.active && state.webcam && !state.webcam.driverRegistered && (
-                <div className="tray-webcam-reg-row">
-                  <span className="tray-webcam-reg-text">
-                    Virtual Camera not registered
-                  </span>
-                  <button
-                    type="button"
-                    className="tray-pill-btn"
-                    onClick={onWebcamRegister}
-                  >
-                    {state.webcam.backend === 'v4l2loopback' ? 'Load v4l2loopback' : 'Register (1x Admin)'}
-                  </button>
-                </div>
-              )}
-            </section>
-          );
-        })()}
-
-        {/* QUICK ACTIONS SECTION */}
-        <section className="tray-section">
-          <div className="tray-section-title">QUICK ACTIONS</div>
-          <div className="tray-list">
-            {(
-              [
-                {
-                  key: 'quick:files',
-                  icon: <Upload size={15} strokeWidth={1.75} />,
-                  label: 'Choose Files to Send',
-                  right: (
-                    <span className="tray-quick-target">
-                      {effectiveTarget?.name || 'No device'}
-                    </span>
-                  ),
-                  onClick: () => void onSendFiles(effectiveTarget),
-                },
-                {
-                  key: 'quick:clipboard',
-                  icon: <Clipboard size={15} strokeWidth={1.75} />,
-                  label: 'Send Clipboard',
-                  right: (
-                    <span className="tray-keycaps">
-                      <kbd>Ctrl</kbd>
-                      <kbd aria-label="Shift">⇧</kbd>
-                      <kbd>V</kbd>
-                    </span>
-                  ),
-                  onClick: () => void onSendClipboard(effectiveTarget),
-                },
-                {
-                  key: 'quick:downloads',
-                  icon: <Folder size={15} strokeWidth={1.75} />,
-                  label: 'Open Downloads',
-                  right: (
-                    <span className="tray-keycaps">
-                      <kbd>Ctrl</kbd>
-                      <kbd>D</kbd>
-                    </span>
-                  ),
-                  onClick: () => void window.vela.openDropFolder(),
-                },
-              ] as const
-            ).map((item) => {
-              const idx = navRows.findIndex((r) => r.key === item.key);
-              const isSelected = idx === selectedIdx;
-              return (
-                <button
-                  key={item.key}
-                  ref={registerRowRef(item.key)}
-                  type="button"
-                  className={`tray-row tray-quick-row ${isSelected ? 'is-selected' : ''}`}
-                  onMouseEnter={() => {
-                    if (idx >= 0) onSelectIdx(idx);
-                  }}
-                  onClick={item.onClick}
-                >
-                  <span className="tray-row-icon">{item.icon}</span>
-                  <span className="tray-quick-label">{item.label}</span>
-                  <span className="tray-quick-right">{item.right}</span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
       </main>
 
-      {/* Subtle status toast */}
       {notice && <div className="tray-toast">{notice}</div>}
 
-      {/* Contextual Actions [Ctrl K] Popover */}
       {actionsOpen && (
         <>
           <div className="tray-menu-backdrop" onClick={onCloseActions} />
@@ -887,7 +981,6 @@ export function TrayMainView({
         </>
       )}
 
-      {/* PINNED MAIN FOOTER */}
       <footer className="tray-footer">
         <div className="tray-footer-left">
           <span className="tray-footer-guest-label">
@@ -897,9 +990,7 @@ export function TrayMainView({
             size="sm"
             checked={guestActive}
             label="Everyone for 10 minutes"
-            onToggle={() => {
-              void window.vela.setGuestMode(!guestActive);
-            }}
+            onToggle={() => void window.vela.setGuestMode(!guestActive)}
           />
         </div>
 
@@ -910,7 +1001,7 @@ export function TrayMainView({
             onClick={() => executeNavRow(activeNavRow)}
           >
             <span className="tray-footer-cmd-primary">Send</span>
-            <kbd className="tray-kbd-sm">
+            <kbd>
               <CornerDownLeft size={10} strokeWidth={2.2} />
             </kbd>
           </button>

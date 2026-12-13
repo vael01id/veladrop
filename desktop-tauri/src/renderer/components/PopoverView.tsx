@@ -25,9 +25,11 @@ import {
   type ActionMenuItem,
   type AppearancePref,
   type NavRow,
+  type SettingsCategory,
   type TrayView,
   formatCountdown,
   normalizeFsPath,
+  normalizeVersionString,
   readStoredAppearance,
   readUrlQueryParam,
   shouldShowUpdateBanner,
@@ -59,6 +61,8 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     return 'main';
   });
   const [returnView, setReturnView] = useState<TrayView>('main');
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>('general');
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState<boolean>(() => initialQueryView === 'actions');
   const [actionIdx, setActionIdx] = useState(0);
   const [actionTargetId, setActionTargetId] = useState<string | null>(null);
@@ -199,18 +203,16 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   }, [pairedOnline, state.activeTargetId]);
 
   const navRows: NavRow[] = useMemo(() => {
-    const rows: NavRow[] = [];
-    for (const dev of pairedOnline) {
-      rows.push({ key: `paired:${dev.deviceId}`, kind: 'paired-online', device: dev });
-    }
+    const rows: NavRow[] = [
+      { key: 'quick:files', kind: 'quick-files' },
+      { key: 'quick:clipboard', kind: 'quick-clipboard' },
+      { key: 'quick:downloads', kind: 'quick-downloads' },
+    ];
     for (const dev of nearbyDevices) {
       rows.push({ key: `nearby:${dev.deviceId}`, kind: 'nearby', device: dev });
     }
-    rows.push({ key: 'quick:files', kind: 'quick-files' });
-    rows.push({ key: 'quick:clipboard', kind: 'quick-clipboard' });
-    rows.push({ key: 'quick:downloads', kind: 'quick-downloads' });
     return rows;
-  }, [nearbyDevices, pairedOnline]);
+  }, [nearbyDevices]);
 
   useEffect(() => {
     if (selectedIdx >= navRows.length) {
@@ -246,12 +248,22 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
   const openSubView = useCallback(
     (targetView: TrayView) => {
       setActionsOpen(false);
+      setSwitcherOpen(false);
       setActionTargetId(null);
       setReturnView(view);
       setView(targetView);
     },
     [view]
   );
+
+  const openSettingsCategory = useCallback((cat: SettingsCategory) => {
+    setActionsOpen(false);
+    setSwitcherOpen(false);
+    setActionTargetId(null);
+    setReturnView('main');
+    setSettingsCategory(cat);
+    setView('settings');
+  }, []);
 
   const handleBack = useCallback(() => {
     setActionsOpen(false);
@@ -408,11 +420,6 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     flashNotice('Virtual webcam stopped');
   }, [flashNotice]);
 
-  const handleWebcamRegister = useCallback(async () => {
-    const res = await window.vela.webcamRegisterDriver();
-    flashNotice(res.ok ? 'Virtual camera registered' : res.error || 'Registration failed');
-  }, [flashNotice]);
-
   const handleToggleMirrorPhone = useCallback(
     async (dev: EnrichedDevice | null) => {
       if (state.phoneMirror?.active) {
@@ -421,10 +428,8 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
         return;
       }
       if (!state.wirelessAdb?.enabled) {
-        setActionsOpen(false);
-        setReturnView('main');
-        setView('settings');
-        flashNotice('Enable Wireless ADB in Settings to mirror phone');
+        openSettingsCategory('advanced');
+        flashNotice('Enable Wireless ADB in Settings -> Advanced');
         return;
       }
       try {
@@ -477,10 +482,8 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
       return;
     }
     if (!uc?.enabled) {
-      setActionsOpen(false);
-      setReturnView('main');
-      setView('settings');
-      flashNotice('Enable Universal Control in Settings');
+      openSettingsCategory('continuity');
+      flashNotice('Enable Edge Control in Settings -> Continuity');
       return;
     }
     if (uc.status === 'armed') {
@@ -491,12 +494,10 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
         flashNotice(err instanceof Error ? err.message : 'Universal Control unavailable');
       }
     } else {
-      setActionsOpen(false);
-      setReturnView('main');
-      setView('settings');
+      openSettingsCategory('advanced');
       flashNotice(uc.statusDetail || 'Connect Wireless ADB first');
     }
-  }, [flashNotice, state.universalControl]);
+  }, [flashNotice, openSettingsCategory, state.universalControl]);
 
   const handlePairByIp = useCallback(
     async (e?: FormEvent) => {
@@ -803,6 +804,10 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           setActionTargetId(null);
           return;
         }
+        if (switcherOpen) {
+          setSwitcherOpen(false);
+          return;
+        }
         if (view !== 'main') {
           handleBack();
           return;
@@ -828,9 +833,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
 
       if (mod && key === ',') {
         e.preventDefault();
-        setActionsOpen(false);
-        setReturnView('main');
-        setView('settings');
+        openSettingsCategory('general');
         return;
       }
 
@@ -903,7 +906,9 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     handleBack,
     handleSendClipboard,
     navRows,
+    openSettingsCategory,
     searchQuery,
+    switcherOpen,
     view,
   ]);
 
@@ -1172,12 +1177,16 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
             setSelectedIdx(0);
           }}
           onClearSearch={() => setSearchQuery('')}
-          openSubView={openSubView}
-          onOpenSettings={() => {
-            setActionsOpen(false);
-            setReturnView('main');
-            setView('settings');
+          switcherOpen={switcherOpen}
+          onToggleSwitcher={() => setSwitcherOpen((v) => !v)}
+          onCloseSwitcher={() => setSwitcherOpen(false)}
+          onRefreshDiscovery={() => {
+            window.vela.refreshDiscovery();
+            flashNotice('Scanning local network...');
           }}
+          openSubView={openSubView}
+          onOpenSettings={() => openSettingsCategory('general')}
+          onOpenSettingsCategory={openSettingsCategory}
           incomingPair={incomingPair}
           incomingGuest={incomingGuest}
           activeTransferBanner={activeTransferBanner}
@@ -1189,7 +1198,6 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           pairedOnline={pairedOnline}
           pairedOffline={pairedOffline}
           nearbyDevices={nearbyDevices}
-          queryNorm={queryNorm}
           navRows={navRows}
           selectedIdx={selectedIdx}
           onSelectIdx={setSelectedIdx}
@@ -1206,7 +1214,6 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onWebcamRotate={() => void handleWebcamRotate()}
           onWebcamMirror={() => void handleWebcamMirror()}
           onWebcamStop={() => void handleWebcamStop()}
-          onWebcamRegister={() => void handleWebcamRegister()}
           onToggleMirrorPhone={(dev) => void handleToggleMirrorPhone(dev)}
           onMirrorToggleScreenOff={() => void handleMirrorToggleScreenOff()}
           onMirrorStop={() => void handleMirrorStop()}
@@ -1215,6 +1222,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onRemoteDesktopStop={() => void handleRemoteDesktopStop()}
           onOpenContextMenu={(deviceId, idx) => {
             if (idx >= 0) setSelectedIdx(idx);
+            setSwitcherOpen(false);
             setActionTargetId(deviceId);
             setActionIdx(0);
             setActionsOpen(true);
@@ -1228,6 +1236,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
             setActionTargetId(null);
           }}
           onToggleActions={() => {
+            setSwitcherOpen(false);
             setActionsOpen((prev) => {
               const next = !prev;
               if (next) setActionIdx(0);
@@ -1246,6 +1255,8 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
       {view === 'settings' && (
         <TraySettingsView
           state={state}
+          category={settingsCategory}
+          onSelectCategory={setSettingsCategory}
           handleBack={handleBack}
           effectiveDropDir={effectiveDropDir}
           isCustomDropDir={isCustomDropDir}
@@ -1274,6 +1285,13 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onToggleSoundEnabled={() => void handleToggleSoundEnabled()}
           onChangeSoundVolume={(v) => void handleChangeSoundVolume(v)}
           onToggleClipboardSoundEnabled={() => void handleToggleClipboardSoundEnabled()}
+          manualIp={manualIp}
+          onManualIpChange={setManualIp}
+          manualBusy={manualBusy}
+          manualStatus={manualStatus}
+          onPairByIp={(e) => void handlePairByIp(e)}
+          onRemoteDesktopTogglePrivacy={() => void handleRemoteDesktopTogglePrivacy()}
+          onRemoteDesktopStop={() => void handleRemoteDesktopStop()}
         />
       )}
 
@@ -1297,6 +1315,9 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
         <TrayActivityView
           history={state.history}
           copiedId={copiedId}
+          versionLabel={
+            normalizeVersionString(state.appVersion || effectiveUpdateState?.currentVersion) || '3.0.0'
+          }
           handleBack={handleBack}
           onCopyHistory={(item) => void handleCopyHistory(item)}
         />

@@ -1,13 +1,24 @@
-import { ArrowLeft, Check, ChevronRight, Copy, RefreshCw } from 'lucide-react';
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Bell,
+  Check,
+  ChevronRight,
+  Copy,
+  Eye,
+  EyeOff,
+  Monitor,
+  RefreshCw,
+} from 'lucide-react';
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopStateSnapshot, UpdateStateSnapshot } from '../../../shared/ipc';
 import { clampSoundVolume, playCelestialSfx } from '../../utils/sfxPlayer';
 import { MonochromeSwitch, VelaMark } from './PopoverPrimitives';
-import { WirelessAdbSettingsSection } from './WirelessAdbSettingsSection';
-import { WebcamSettingsSection } from './WebcamSettingsSection';
 import { UniversalControlSettingsSection } from './UniversalControlSettingsSection';
+import { WebcamSettingsSection } from './WebcamSettingsSection';
+import { WirelessAdbSettingsSection } from './WirelessAdbSettingsSection';
 import {
   type AppearancePref,
+  type SettingsCategory,
   formatCompactDropDir,
   formatVersionTag,
   normalizeVersionString,
@@ -15,6 +26,8 @@ import {
 
 export interface TraySettingsViewProps {
   state: DesktopStateSnapshot;
+  category: SettingsCategory;
+  onSelectCategory: (cat: SettingsCategory) => void;
   handleBack: () => void;
   effectiveDropDir: string;
   isCustomDropDir: boolean;
@@ -43,10 +56,27 @@ export interface TraySettingsViewProps {
   onToggleSoundEnabled: () => void;
   onChangeSoundVolume: (volume: number) => void;
   onToggleClipboardSoundEnabled: () => void;
+  manualIp: string;
+  onManualIpChange: (value: string) => void;
+  manualBusy: boolean;
+  manualStatus: string | null;
+  onPairByIp: (e?: FormEvent) => void;
+  onRemoteDesktopTogglePrivacy: () => void;
+  onRemoteDesktopStop: () => void;
 }
+
+const CATEGORIES: { id: SettingsCategory; label: string }[] = [
+  { id: 'general', label: 'General' },
+  { id: 'transfer', label: 'Transfer' },
+  { id: 'continuity', label: 'Continuity' },
+  { id: 'sound', label: 'Sound' },
+  { id: 'advanced', label: 'Advanced' },
+];
 
 export function TraySettingsView({
   state,
+  category,
+  onSelectCategory,
   handleBack,
   effectiveDropDir,
   isCustomDropDir,
@@ -75,6 +105,13 @@ export function TraySettingsView({
   onToggleSoundEnabled,
   onChangeSoundVolume,
   onToggleClipboardSoundEnabled,
+  manualIp,
+  onManualIpChange,
+  manualBusy,
+  manualStatus,
+  onPairByIp,
+  onRemoteDesktopTogglePrivacy,
+  onRemoteDesktopStop,
 }: TraySettingsViewProps) {
   const normalizedSoundVolume = clampSoundVolume(soundVolume);
   const [draftVolume, setDraftVolume] = useState(normalizedSoundVolume);
@@ -87,19 +124,13 @@ export function TraySettingsView({
   const pendingVolumeRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!isDraggingVolumeRef.current) {
-      setDraftVolume(normalizedSoundVolume);
-    }
+    if (!isDraggingVolumeRef.current) setDraftVolume(normalizedSoundVolume);
   }, [normalizedSoundVolume]);
 
   useEffect(() => {
     return () => {
-      if (volumeCommitTimerRef.current !== null) {
-        window.clearTimeout(volumeCommitTimerRef.current);
-      }
-      if (volumePreviewTimerRef.current !== null) {
-        window.clearTimeout(volumePreviewTimerRef.current);
-      }
+      if (volumeCommitTimerRef.current !== null) window.clearTimeout(volumeCommitTimerRef.current);
+      if (volumePreviewTimerRef.current !== null) window.clearTimeout(volumePreviewTimerRef.current);
     };
   }, []);
 
@@ -107,9 +138,7 @@ export function TraySettingsView({
     (vol: number) => {
       if (!soundEnabled || vol <= 0) return;
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (lastPreviewRef.current.value === vol && now - lastPreviewRef.current.at < 140) {
-        return;
-      }
+      if (lastPreviewRef.current.value === vol && now - lastPreviewRef.current.at < 140) return;
       lastPreviewRef.current = { value: vol, at: now };
       playCelestialSfx('incoming_arrive', { enabled: true, volume: vol });
     },
@@ -129,9 +158,7 @@ export function TraySettingsView({
       }
       pendingVolumeRef.current = null;
       onChangeSoundVolume(clamped);
-      if (playPreview) {
-        playVolumePreview(clamped);
-      }
+      if (playPreview) playVolumePreview(clamped);
     },
     [onChangeSoundVolume, playVolumePreview]
   );
@@ -142,19 +169,13 @@ export function TraySettingsView({
       setDraftVolume(next);
       pendingVolumeRef.current = next;
 
-      if (volumeCommitTimerRef.current !== null) {
-        window.clearTimeout(volumeCommitTimerRef.current);
-      }
+      if (volumeCommitTimerRef.current !== null) window.clearTimeout(volumeCommitTimerRef.current);
       volumeCommitTimerRef.current = window.setTimeout(() => {
         volumeCommitTimerRef.current = null;
-        if (pendingVolumeRef.current !== null) {
-          onChangeSoundVolume(pendingVolumeRef.current);
-        }
+        if (pendingVolumeRef.current !== null) onChangeSoundVolume(pendingVolumeRef.current);
       }, 120);
 
-      if (volumePreviewTimerRef.current !== null) {
-        window.clearTimeout(volumePreviewTimerRef.current);
-      }
+      if (volumePreviewTimerRef.current !== null) window.clearTimeout(volumePreviewTimerRef.current);
       volumePreviewTimerRef.current = window.setTimeout(() => {
         volumePreviewTimerRef.current = null;
         playVolumePreview(next);
@@ -167,9 +188,10 @@ export function TraySettingsView({
     isDraggingVolumeRef.current = false;
     flushVolumeChange(pendingVolumeRef.current ?? draftVolume, true);
   }, [draftVolume, flushVolumeChange]);
-  const currentVersionRaw = state.appVersion || updateState?.currentVersion || '2.2.0';
-  const currentVersionClean = normalizeVersionString(currentVersionRaw) || '2.1';
-  const currentVersionTag = formatVersionTag(currentVersionRaw) || 'v2.1';
+
+  const currentVersionRaw = state.appVersion || updateState?.currentVersion || '3.0.0';
+  const currentVersionClean = normalizeVersionString(currentVersionRaw) || '3.0.0';
+  const currentVersionTag = formatVersionTag(currentVersionRaw) || 'v3.0.0';
   const latestVersionTag = formatVersionTag(updateState?.latestVersion);
   const isLinux = (state.platform || '').toLowerCase() === 'linux';
   const status = updateState?.status ?? 'idle';
@@ -186,9 +208,9 @@ export function TraySettingsView({
       return latestVersionTag ? `${latestVersionTag} available` : 'Update available';
     }
     if (status === 'downloading') return `Downloading ${updatePct}%`;
-    if (status === 'verifying') return 'Verifying SHA-256...';
-    if (status === 'ready_to_install') return 'Launching installer...';
-    if (status === 'error') return `Error: ${updateState?.error || 'Update check failed'}`;
+    if (status === 'verifying') return 'Verifying update...';
+    if (status === 'ready_to_install') return 'Restarting...';
+    if (status === 'error') return updateState?.error || 'Update check failed';
     return 'Not checked yet';
   })();
 
@@ -220,11 +242,13 @@ export function TraySettingsView({
     }
   }, [regenBusy]);
 
+  const activeNotifCount = state.mirroredNotifications?.length ?? 0;
+
   return (
     <>
       <header className="tray-header tray-sub-header">
         <button type="button" className="tray-back-btn" onClick={handleBack}>
-          <ArrowLeft size={16} strokeWidth={1.85} />
+          <ArrowLeft size={15} strokeWidth={1.85} />
           <span>Settings</span>
         </button>
         <button type="button" className="tray-esc-btn" onClick={handleBack}>
@@ -232,379 +256,525 @@ export function TraySettingsView({
         </button>
       </header>
 
-      <main className="tray-body tray-settings-body">
-        <div className="tray-group-card">
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Auto Clipboard</div>
-              <div className="tray-group-sub">Sync copied text &amp; images</div>
-            </div>
-            <MonochromeSwitch
-              checked={state.autoClipboardSync}
-              label="Auto Clipboard"
-              onToggle={() => void window.vela.setAutoClipboardSync(!state.autoClipboardSync)}
-            />
-          </div>
-
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Auto-Open Folder</div>
-            </div>
-            <MonochromeSwitch
-              checked={state.autoOpenReceived}
-              label="Auto-Open Folder"
-              onToggle={() => void window.vela.setAutoOpenReceived(!state.autoOpenReceived)}
-            />
-          </div>
-
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Sort by Category</div>
-            </div>
-            <MonochromeSwitch
-              checked={state.sortByCategory}
-              label="Sort by Category"
-              onToggle={() => void window.vela.setSortByCategory(!state.sortByCategory)}
-            />
-          </div>
-
-          <div className="tray-group-row tray-save-folder-row">
-            <button
-              type="button"
-              className="tray-save-folder-trigger"
-              title={effectiveDropDir || 'Downloads\\Vela'}
-              disabled={dropDirBusy}
-              onClick={onPickDropDir}
-            >
-              <div className="tray-group-label">Save Folder</div>
-              <div className="tray-group-sub tray-mono tray-save-folder-path">
-                {formatCompactDropDir(effectiveDropDir)}
-              </div>
-              {dropDirError && <div className="tray-inline-error">{dropDirError}</div>}
-            </button>
-            <div className="tray-save-folder-actions">
-              {isCustomDropDir && (
-                <button
-                  type="button"
-                  className="tray-ghost-link"
-                  disabled={dropDirBusy}
-                  onClick={onResetDropDir}
-                >
-                  Reset
-                </button>
-              )}
-              <button
-                type="button"
-                className="tray-pill-btn"
-                disabled={dropDirBusy}
-                onClick={onPickDropDir}
-              >
-                Change
-              </button>
-            </div>
-          </div>
-
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">BLE Proximity</div>
-            </div>
-            <MonochromeSwitch
-              checked={state.bleProximityEnabled}
-              disabled={state.bleStatus === 'unavailable'}
-              label="BLE Proximity"
-              onToggle={() =>
-                void window.vela.setBleProximityEnabled(!state.bleProximityEnabled)
-              }
-            />
-          </div>
-
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Start on Login</div>
-            </div>
-            <MonochromeSwitch
-              checked={state.startOnLogin}
-              label="Start on Login"
-              onToggle={() => void window.vela.setStartOnLogin(!state.startOnLogin)}
-            />
-          </div>
-
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Appearance</div>
-            </div>
-            <div className="tray-segmented" role="radiogroup" aria-label="Appearance">
-              {(['auto', 'dark', 'light'] as const).map((opt) => (
-                <button
-                  key={opt}
-                  type="button"
-                  role="radio"
-                  aria-checked={appearance === opt}
-                  className={`tray-seg-btn ${appearance === opt ? 'is-active' : ''}`}
-                  onClick={() => onSetAppearance(opt)}
-                >
-                  {opt === 'auto' ? 'Auto' : opt === 'dark' ? 'Dark' : 'Light'}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="tray-section-title tray-settings-sec-title">AUDIO</div>
-        <div className="tray-group-card">
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Portal Sounds</div>
-            </div>
-            <MonochromeSwitch
-              checked={soundEnabled}
-              label="Portal Sounds"
-              onToggle={onToggleSoundEnabled}
-            />
-          </div>
-
-          <div className={`tray-group-row tray-audio-volume-row ${!soundEnabled ? 'is-disabled' : ''}`}>
-            <div className="tray-audio-volume-head">
-              <label className="tray-group-label" htmlFor="vela-sound-volume">
-                Volume
-              </label>
-              <span className="tray-mono tray-audio-volume-val">{draftVolume}%</span>
-            </div>
-            <input
-              id="vela-sound-volume"
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={draftVolume}
-              disabled={!soundEnabled}
-              aria-label="Portal Sounds Volume"
-              className="tray-range"
-              style={{ '--slider-pct': `${draftVolume}%` } as CSSProperties}
-              onPointerDown={() => {
-                isDraggingVolumeRef.current = true;
-              }}
-              onChange={(e) => handleVolumeInput(Number(e.target.value))}
-              onPointerUp={handleVolumeCommit}
-              onKeyUp={(e) => {
-                if (
-                  e.key === 'ArrowLeft' ||
-                  e.key === 'ArrowRight' ||
-                  e.key === 'ArrowUp' ||
-                  e.key === 'ArrowDown' ||
-                  e.key === 'Home' ||
-                  e.key === 'End' ||
-                  e.key === 'PageUp' ||
-                  e.key === 'PageDown'
-                ) {
-                  handleVolumeCommit();
-                }
-              }}
-              onBlur={() => {
-                if (isDraggingVolumeRef.current || pendingVolumeRef.current !== null) {
-                  handleVolumeCommit();
-                }
-              }}
-            />
-          </div>
-
-          <div className={`tray-group-row tray-audio-sub-row ${!soundEnabled ? 'is-disabled' : ''}`}>
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Clipboard Sync Sound</div>
-              <div className="tray-group-sub">Soft tick on clipboard sync</div>
-            </div>
-            <MonochromeSwitch
-              checked={clipboardSoundEnabled}
-              disabled={!soundEnabled}
-              label="Clipboard Sync Sound"
-              onToggle={onToggleClipboardSoundEnabled}
-            />
-          </div>
-        </div>
-
-        <div className="tray-section-title tray-settings-sec-title">THIS DEVICE</div>
-        <div className="tray-group-card">
-          <div className="tray-group-row">
-            <span className="tray-group-label">Device</span>
-            <span className="tray-group-val">{state.selfDevice.name}</span>
-          </div>
-
-          <div className="tray-group-row">
-            <span className="tray-group-label">{primaryIpLabel}</span>
-            <div className="tray-ip-wrap">
-              <span className="tray-mono tray-ip-val">{primaryIpValue}</span>
-              <button
-                type="button"
-                className={`tray-icon-btn tray-icon-xs ${copiedIp ? 'is-copied' : ''}`}
-                title={`Copy ${primaryIpLabel}`}
-                onClick={onCopyLocalIp}
-              >
-                {copiedIp ? <Check size={13} /> : <Copy size={13} />}
-              </button>
-            </div>
-          </div>
-
+      <nav className="tray-tabs-bar" role="tablist" aria-label="Settings categories">
+        {CATEGORIES.map((tab) => (
           <button
+            key={tab.id}
             type="button"
-            className="tray-group-row is-clickable"
-            onClick={onOpenConnect}
+            role="tab"
+            aria-selected={category === tab.id}
+            className={`tray-tab-btn ${category === tab.id ? 'is-active' : ''}`}
+            onClick={() => onSelectCategory(tab.id)}
           >
-            <span className="tray-group-label">Connect Manually</span>
-            <span className="tray-group-link">
-              <span>QR / IP</span>
-              <ChevronRight size={14} />
-            </span>
+            {tab.label}
           </button>
-        </div>
+        ))}
+      </nav>
 
-        <div className="tray-section-title tray-settings-sec-title">BROWSER TAB HANDOFF</div>
-        <div className="tray-group-card">
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Real-Time Tab Handoff</div>
-              <div className="tray-group-sub">
-                Sync active Chrome, Edge, or Firefox tab over localhost
+      <main className="tray-body">
+        {category === 'general' && (
+          <>
+            <div className="tray-group-card">
+              <div className="tray-group-row">
+                <span className="tray-group-label">Device Name</span>
+                <span className="tray-group-val">{state.selfDevice.name}</span>
               </div>
-            </div>
-            <MonochromeSwitch
-              checked={tabHandoffEnabled}
-              label="Real-Time Tab Handoff"
-              onToggle={() => void window.vela.setTabHandoffEnabled(!tabHandoffEnabled)}
-            />
-          </div>
 
-          {tabHandoffEnabled && (
-            <div className="tray-group-row tray-handoff-settings-row">
-              <div className="tray-handoff-token-top">
-                <div className="tray-group-copy">
-                  <div className="tray-group-label">Extension Auth Token</div>
-                  <div className="tray-group-sub tray-mono">{maskedExtToken}</div>
-                </div>
-                <div className="tray-handoff-token-actions">
+              <div className="tray-group-row">
+                <button
+                  type="button"
+                  className="tray-save-trigger"
+                  title={effectiveDropDir || 'Downloads\\Vela'}
+                  disabled={dropDirBusy}
+                  onClick={onPickDropDir}
+                >
+                  <span className="tray-group-label">Save Folder</span>
+                  <span className="tray-group-sub tray-mono">
+                    {formatCompactDropDir(effectiveDropDir)}
+                  </span>
+                  {dropDirError && <span className="tray-inline-error">{dropDirError}</span>}
+                </button>
+                <div className="tray-save-actions">
+                  {isCustomDropDir && (
+                    <button
+                      type="button"
+                      className="tray-ghost-link"
+                      disabled={dropDirBusy}
+                      onClick={onResetDropDir}
+                    >
+                      Reset
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="tray-pill-btn"
+                    disabled={dropDirBusy}
+                    onClick={onPickDropDir}
+                  >
+                    Change
+                  </button>
+                </div>
+              </div>
+
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Sort by Category</div>
+                  <div className="tray-group-sub">Group downloads into folders</div>
+                </div>
+                <MonochromeSwitch
+                  checked={state.sortByCategory}
+                  label="Sort by Category"
+                  onToggle={() => void window.vela.setSortByCategory(!state.sortByCategory)}
+                />
+              </div>
+
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Start on Login</div>
+                </div>
+                <MonochromeSwitch
+                  checked={state.startOnLogin}
+                  label="Start on Login"
+                  onToggle={() => void window.vela.setStartOnLogin(!state.startOnLogin)}
+                />
+              </div>
+
+              <div className="tray-group-row">
+                <span className="tray-group-label">Appearance</span>
+                <div className="tray-segmented" role="radiogroup" aria-label="Appearance">
+                  {(['auto', 'dark', 'light'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      role="radio"
+                      aria-checked={appearance === opt}
+                      className={`tray-seg-btn ${appearance === opt ? 'is-active' : ''}`}
+                      onClick={() => onSetAppearance(opt)}
+                    >
+                      {opt === 'auto' ? 'Auto' : opt === 'dark' ? 'Dark' : 'Light'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="tray-section-title">Updates</div>
+            <div className="tray-group-card">
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Auto-Check Updates</div>
+                  <div className="tray-group-sub">Turn off for 100% offline mode</div>
+                </div>
+                <MonochromeSwitch
+                  checked={autoCheckUpdates}
+                  label="Automatic Update Checks"
+                  onToggle={onToggleAutoCheckUpdates}
+                />
+              </div>
+
+              <div className="tray-group-row is-stack">
+                <div className="tray-slider-head">
+                  <div className="tray-group-copy">
+                    <div className="tray-group-head-inline">
+                      <span className="tray-group-label">Vela</span>
+                      <span className="tray-badge tray-mono">{currentVersionTag}</span>
+                    </div>
+                    <div className={status === 'error' ? 'tray-inline-error' : 'tray-group-sub'}>
+                      {statusText}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="tray-pill-btn"
+                    disabled={checkDisabled}
+                    onClick={onCheckForUpdates}
+                  >
+                    {isChecking ? 'Checking...' : 'Check'}
+                  </button>
+                </div>
+
+                {isInstalling && (
+                  <div className="tray-update-track">
+                    <div
+                      className="tray-update-fill"
+                      style={{
+                        width: status === 'downloading' ? `${Math.max(4, updatePct)}%` : '100%',
+                      }}
+                    />
+                  </div>
+                )}
+
+                {status === 'available' && (
+                  <div className="tray-row-actions">
+                    <button
+                      type="button"
+                      className="tray-pill-btn is-primary"
+                      disabled={updateInstallBusy}
+                      onClick={onInstallUpdate}
+                    >
+                      {isLinux ? 'AppImage' : 'Update & Restart'}
+                    </button>
+                    {(updateState?.releaseUrl || updateState?.assetUrl) && (
+                      <button
+                        type="button"
+                        className="tray-ghost-link"
+                        onClick={onOpenRelease}
+                      >
+                        Release Notes
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {category === 'transfer' && (
+          <>
+            <div className="tray-group-card">
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Auto Clipboard</div>
+                  <div className="tray-group-sub">Sync copied text and images</div>
+                </div>
+                <MonochromeSwitch
+                  checked={state.autoClipboardSync}
+                  label="Auto Clipboard"
+                  onToggle={() => void window.vela.setAutoClipboardSync(!state.autoClipboardSync)}
+                />
+              </div>
+
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Auto-Open Folder</div>
+                  <div className="tray-group-sub">Open save folder when transfer completes</div>
+                </div>
+                <MonochromeSwitch
+                  checked={state.autoOpenReceived}
+                  label="Auto-Open Folder"
+                  onToggle={() => void window.vela.setAutoOpenReceived(!state.autoOpenReceived)}
+                />
+              </div>
+
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Proximity Target</div>
+                  <div className="tray-group-sub">Auto-select nearest paired device</div>
+                </div>
+                <MonochromeSwitch
+                  checked={state.bleProximityEnabled}
+                  disabled={state.bleStatus === 'unavailable'}
+                  label="Proximity Target"
+                  onToggle={() =>
+                    void window.vela.setBleProximityEnabled(!state.bleProximityEnabled)
+                  }
+                />
+              </div>
+
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Browser Tab Handoff</div>
+                  <div className="tray-group-sub">Continue active browser tab on PC or phone</div>
+                </div>
+                <MonochromeSwitch
+                  checked={tabHandoffEnabled}
+                  label="Browser Tab Handoff"
+                  onToggle={() => void window.vela.setTabHandoffEnabled(!tabHandoffEnabled)}
+                />
+              </div>
+            </div>
+
+            <div className="tray-group-card">
+              <button
+                type="button"
+                className="tray-group-row is-clickable"
+                onClick={onOpenConnect}
+              >
+                <div className="tray-group-copy">
+                  <div className="tray-group-label">Web Drop &amp; QR</div>
+                  <div className="tray-group-sub">
+                    {state.webDrop?.active ? 'Session active' : 'Share files with any phone browser'}
+                  </div>
+                </div>
+                <span className="tray-group-link">
+                  <span>Open</span>
+                  <ChevronRight size={14} />
+                </span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {category === 'continuity' && (
+          <>
+            <div className="tray-group-card">
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-head-inline">
+                    <Bell size={13} strokeWidth={1.75} />
+                    <span className="tray-group-label">Notifications &amp; OTP</span>
+                  </div>
+                  <div className="tray-group-sub">
+                    {activeNotifCount > 0
+                      ? `${activeNotifCount} active from phone`
+                      : 'Auto-synced with 1-click OTP copy and reply'}
+                  </div>
+                </div>
+                <span className="tray-badge is-ready">Ready</span>
+              </div>
+            </div>
+
+            <WebcamSettingsSection webcam={state.webcam} />
+
+            <UniversalControlSettingsSection
+              universalControl={state.universalControl}
+              wirelessAdb={state.wirelessAdb}
+            />
+
+            <div className="tray-group-card">
+              <div className="tray-group-row">
+                <div className="tray-group-copy">
+                  <div className="tray-group-head-inline">
+                    <Monitor size={13} strokeWidth={1.75} />
+                    <span className="tray-group-label">Remote Desktop</span>
+                    <span className={`tray-badge ${state.remoteDesktop?.active ? 'is-ready' : ''}`}>
+                      {state.remoteDesktop?.active ? 'Live' : 'Standby'}
+                    </span>
+                  </div>
+                  <div className="tray-group-sub">
+                    {state.remoteDesktop?.active
+                      ? `Connected to ${state.remoteDesktop.peerName || 'Phone'}`
+                      : 'Start from your paired Android phone'}
+                  </div>
+                </div>
+                {state.remoteDesktop?.active && (
+                  <div className="tray-row-actions">
+                    <button
+                      type="button"
+                      className={`tray-icon-btn tray-icon-xs ${state.remoteDesktop.privacyOn ? 'is-active' : ''}`}
+                      title={state.remoteDesktop.privacyOn ? 'Wake Display' : 'Screen Privacy'}
+                      onClick={onRemoteDesktopTogglePrivacy}
+                    >
+                      {state.remoteDesktop.privacyOn ? <Eye size={13} /> : <EyeOff size={13} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-pill-btn"
+                      onClick={onRemoteDesktopStop}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {category === 'sound' && (
+          <div className="tray-group-card">
+            <div className="tray-group-row">
+              <div className="tray-group-copy">
+                <div className="tray-group-label">Portal Sounds</div>
+                <div className="tray-group-sub">Audio cues for portal and transfers</div>
+              </div>
+              <MonochromeSwitch
+                checked={soundEnabled}
+                label="Portal Sounds"
+                onToggle={onToggleSoundEnabled}
+              />
+            </div>
+
+            <div className={`tray-group-row is-stack ${!soundEnabled ? 'is-disabled' : ''}`}>
+              <div className="tray-slider-head">
+                <label className="tray-group-label" htmlFor="vela-sound-volume">
+                  Volume
+                </label>
+                <span className="tray-group-sub tray-mono">{draftVolume}%</span>
+              </div>
+              <input
+                id="vela-sound-volume"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={draftVolume}
+                disabled={!soundEnabled}
+                aria-label="Portal Sounds Volume"
+                className="tray-range"
+                style={{ '--slider-pct': `${draftVolume}%` } as CSSProperties}
+                onPointerDown={() => {
+                  isDraggingVolumeRef.current = true;
+                }}
+                onChange={(e) => handleVolumeInput(Number(e.target.value))}
+                onPointerUp={handleVolumeCommit}
+                onKeyUp={(e) => {
+                  if (
+                    e.key === 'ArrowLeft' ||
+                    e.key === 'ArrowRight' ||
+                    e.key === 'ArrowUp' ||
+                    e.key === 'ArrowDown' ||
+                    e.key === 'Home' ||
+                    e.key === 'End' ||
+                    e.key === 'PageUp' ||
+                    e.key === 'PageDown'
+                  ) {
+                    handleVolumeCommit();
+                  }
+                }}
+                onBlur={() => {
+                  if (isDraggingVolumeRef.current || pendingVolumeRef.current !== null) {
+                    handleVolumeCommit();
+                  }
+                }}
+              />
+            </div>
+
+            <div className={`tray-group-row ${!soundEnabled ? 'is-disabled' : ''}`}>
+              <div className="tray-group-copy">
+                <div className="tray-group-label">Clipboard Sync Tick</div>
+                <div className="tray-group-sub">Soft tick when clipboard syncs</div>
+              </div>
+              <MonochromeSwitch
+                checked={clipboardSoundEnabled}
+                disabled={!soundEnabled}
+                label="Clipboard Sync Sound"
+                onToggle={onToggleClipboardSoundEnabled}
+              />
+            </div>
+          </div>
+        )}
+
+        {category === 'advanced' && (
+          <>
+            <WirelessAdbSettingsSection wirelessAdb={state.wirelessAdb} />
+
+            <div className="tray-section-title">Manual IP / Tailscale Pair</div>
+            <div className="tray-group-card">
+              <div className="tray-group-row is-stack">
+                <form className="tray-form-row" onSubmit={onPairByIp}>
+                  <input
+                    type="text"
+                    className="tray-input tray-mono"
+                    placeholder="100.x.y.z or 192.168.x.x"
+                    value={manualIp}
+                    onChange={(e) => onManualIpChange(e.target.value)}
+                    spellCheck={false}
+                  />
+                  <button
+                    type="submit"
+                    className="tray-pill-btn is-primary"
+                    disabled={!manualIp.trim() || manualBusy}
+                  >
+                    {manualBusy ? 'Connecting...' : 'Pair'}
+                  </button>
+                </form>
+                {manualStatus && <div className="tray-group-sub">{manualStatus}</div>}
+              </div>
+            </div>
+
+            <div className="tray-section-title">Diagnostics</div>
+            <div className="tray-group-card">
+              <div className="tray-diag-row">
+                <span className="tray-diag-key">{primaryIpLabel}</span>
+                <div className="tray-row-actions">
+                  <span className="tray-diag-val tray-mono">{primaryIpValue}</span>
+                  <button
+                    type="button"
+                    className={`tray-icon-btn tray-icon-xs ${copiedIp ? 'is-copied' : ''}`}
+                    title={`Copy ${primaryIpLabel}`}
+                    onClick={onCopyLocalIp}
+                  >
+                    {copiedIp ? <Check size={12} /> : <Copy size={12} />}
+                  </button>
+                </div>
+              </div>
+
+              {state.selfDevice.tailscaleIp && state.selfDevice.lanIp && (
+                <div className="tray-diag-row">
+                  <span className="tray-diag-key">LAN IP</span>
+                  <span className="tray-diag-val tray-mono">{state.selfDevice.lanIp}</span>
+                </div>
+              )}
+
+              <div className="tray-diag-row">
+                <span className="tray-diag-key">Ports</span>
+                <span className="tray-diag-val tray-mono">
+                  {state.selfDevice.httpPort || 3102} / 3112
+                </span>
+              </div>
+
+              <div className="tray-diag-row">
+                <span className="tray-diag-key">Discovery &amp; BLE</span>
+                <span className="tray-diag-val">
+                  {state.discoveryActive ? 'mDNS Active' : 'mDNS Idle'} · BLE {state.bleStatus}
+                  {state.serverRttMs !== null ? ` · ${state.serverRttMs}ms` : ''}
+                </span>
+              </div>
+
+              {state.webcam?.backend && (
+                <div className="tray-diag-row">
+                  <span className="tray-diag-key">Virtual Camera</span>
+                  <span className="tray-diag-val tray-mono">
+                    {state.webcam.backend} ({state.webcam.driverRegistered ? 'OK' : 'unregistered'})
+                  </span>
+                </div>
+              )}
+
+              {state.webcam?.driverHint && (
+                <div className="tray-diag-row">
+                  <span className="tray-diag-key">Camera Detail</span>
+                  <span className="tray-diag-val" title={state.webcam.driverHint}>
+                    {state.webcam.driverHint}
+                  </span>
+                </div>
+              )}
+
+              <div className="tray-diag-row">
+                <span className="tray-diag-key">Tab Handoff URL</span>
+                <span
+                  className="tray-diag-val tray-mono"
+                  title={tabHandoff?.localEndpoint || 'http://127.0.0.1:3102/local/tab-handoff'}
+                >
+                  {tabHandoff?.localEndpoint || '127.0.0.1:3102/local/tab-handoff'}
+                </span>
+              </div>
+
+              <div className="tray-diag-row">
+                <span className="tray-diag-key">Extension Token</span>
+                <div className="tray-row-actions">
+                  <span className="tray-diag-val tray-mono">{maskedExtToken}</span>
+                  <button
+                    type="button"
+                    className="tray-icon-btn tray-icon-xs"
                     disabled={!tabHandoffToken}
+                    title="Copy token"
                     onClick={() => void handleCopyExtToken()}
                   >
                     {copiedExtToken ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedExtToken ? 'Copied' : 'Copy'}</span>
                   </button>
                   <button
                     type="button"
                     className="tray-icon-btn tray-icon-xs"
-                    title="Regenerate extension token"
                     disabled={regenBusy}
+                    title="Regenerate token"
                     onClick={() => void handleRegenerateExtToken()}
                   >
                     <RefreshCw size={12} />
                   </button>
                 </div>
               </div>
-              <div className="tray-group-sub">
-                Endpoint: <span className="tray-mono">{tabHandoff?.localEndpoint || 'http://127.0.0.1:3102/local/tab-handoff'}</span>
-              </div>
-              {tabHandoff?.localTab && (
-                <div className="tray-group-sub tray-handoff-live-line">
-                  Synced ({tabHandoff.localTab.browser}): {tabHandoff.localTab.title}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
 
-        <WebcamSettingsSection webcam={state.webcam} />
-
-        <UniversalControlSettingsSection
-          universalControl={state.universalControl}
-          wirelessAdb={state.wirelessAdb}
-        />
-
-        <WirelessAdbSettingsSection wirelessAdb={state.wirelessAdb} />
-
-        <div className="tray-section-title tray-settings-sec-title">UPDATES</div>
-        <div className="tray-group-card">
-          <div className="tray-group-row">
-            <div className="tray-group-copy">
-              <div className="tray-group-label">Automatic Update Checks</div>
-              <div className="tray-group-sub">
-                Check once every 24h (turn off for 100% offline)
+              <div className="tray-diag-row">
+                <span className="tray-diag-key">Build</span>
+                <span className="tray-diag-val tray-mono">
+                  {currentVersionTag} · {state.platform || 'desktop'}
+                </span>
               </div>
             </div>
-            <MonochromeSwitch
-              checked={autoCheckUpdates}
-              label="Automatic Update Checks"
-              onToggle={onToggleAutoCheckUpdates}
-            />
-          </div>
-
-          <div className="tray-group-row tray-update-settings-row">
-            <div className="tray-update-settings-top">
-              <div className="tray-group-copy">
-                <div className="tray-update-settings-head">
-                  <span className="tray-group-label">Updates</span>
-                  <span className="tray-version-pill tray-mono">{currentVersionTag}</span>
-                </div>
-                <div
-                  className={
-                    status === 'error'
-                      ? 'tray-inline-error'
-                      : 'tray-group-sub tray-update-status-line'
-                  }
-                >
-                  {statusText}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="tray-pill-btn"
-                disabled={checkDisabled}
-                onClick={onCheckForUpdates}
-              >
-                {isChecking ? 'Checking...' : 'Check for Updates'}
-              </button>
-            </div>
-
-            {isInstalling && (
-              <div className="tray-update-track">
-                <div
-                  className={`tray-update-fill ${status === 'verifying' ? 'is-verifying' : ''}`}
-                  style={{
-                    width: status === 'downloading' ? `${Math.max(4, updatePct)}%` : '100%',
-                  }}
-                />
-              </div>
-            )}
-
-            {status === 'available' && (
-              <div className="tray-update-settings-actions">
-                <button
-                  type="button"
-                  className="tray-pill-btn is-primary"
-                  disabled={updateInstallBusy}
-                  onClick={onInstallUpdate}
-                >
-                  {isLinux ? 'AppImage' : 'Update & Restart'}
-                </button>
-                {(updateState?.releaseUrl || updateState?.assetUrl) && (
-                  <button
-                    type="button"
-                    className="tray-ghost-link"
-                    onClick={onOpenRelease}
-                  >
-                    Open Release
-                  </button>
-                )}
-              </div>
-            )}
-
-            {isLinux && (
-              <div className="tray-group-sub tray-update-linux-note">
-                Linux packages: apt / dnf / AUR
-              </div>
-            )}
-          </div>
-        </div>
+          </>
+        )}
       </main>
 
       <footer className="tray-footer">
