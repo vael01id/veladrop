@@ -54,6 +54,8 @@ pub mod paths {
     pub const CONTINUITY_CAPTURE_UPLOAD: &str = "/continuity/capture/upload";
     pub const CONTINUITY_TAB: &str = "/continuity/tab";
     pub const CONTINUITY_ADB_HINT: &str = "/continuity/adb-hint";
+    pub const CONTINUITY_WEBCAM_REQUEST: &str = "/continuity/webcam/request";
+    pub const CONTINUITY_WEBCAM_CONTROL: &str = "/continuity/webcam/control";
     pub const LOCAL_TAB_HANDOFF: &str = "/local/tab-handoff";
 }
 
@@ -854,6 +856,8 @@ pub struct DesktopStateSnapshot {
     pub tab_handoff: crate::tab_handoff::TabHandoffSnapshot,
     #[serde(default)]
     pub wireless_adb: crate::wireless_adb::WirelessAdbSnapshot,
+    #[serde(default)]
+    pub webcam: crate::webcam::WebcamSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

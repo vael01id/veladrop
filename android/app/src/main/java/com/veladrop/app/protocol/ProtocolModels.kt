@@ -67,6 +67,8 @@ object ProtocolConstants {
     const val PATH_CONTINUITY_CAPTURE_UPLOAD = "/continuity/capture/upload"
     const val PATH_CONTINUITY_TAB = "/continuity/tab"
     const val PATH_CONTINUITY_ADB_HINT = "/continuity/adb-hint"
+    const val PATH_CONTINUITY_WEBCAM_REQUEST = "/continuity/webcam/request"
+    const val PATH_CONTINUITY_WEBCAM_CONTROL = "/continuity/webcam/control"
 
     const val DISCOVERY_UDP_PORT = 3105
     const val DISCOVERY_MULTICAST_ADDR = "239.255.42.99"
@@ -582,4 +584,46 @@ data class ContinuityCaptureRequestPayload(
     val mode: String = "photo",
     val fromId: String = "",
     val fromName: String = "",
+)
+
+@Serializable
+data class WebcamRequestPayload(
+    val sessionId: String = "",
+    val action: String = "start",
+    val fromId: String = "",
+    val fromName: String = "",
+    val streamPort: Int = 0,
+    val sessionToken: String = "",
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val fps: Int = 60,
+    val bitrateKbps: Int = 8000,
+    val facing: String = "back",
+    val rotation: Int = 0,
+)
+
+@Serializable
+data class WebcamControlPayload(
+    val action: String,
+    val sessionId: String? = null,
+    val facing: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val fps: Int? = null,
+    val rotation: Int? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class WebcamControlResponse(
+    val ok: Boolean = false,
+    val sessionId: String = "",
+    val streamPort: Int = 0,
+    val sessionToken: String = "",
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val fps: Int = 60,
+    val bitrateKbps: Int = 8000,
+    val facing: String = "back",
+    val error: String? = null,
 )

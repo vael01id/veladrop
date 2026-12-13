@@ -213,6 +213,7 @@ pub struct VelaCore {
     pub receiver: Arc<ReceiverShared>,
     pub sender: Arc<BeamSender>,
     pub wireless_adb: Arc<crate::wireless_adb::WirelessAdbManager>,
+    pub webcam: Arc<crate::webcam::WebcamManager>,
     discovery: RwLock<Option<LanDiscoveryHandle>>,
     ble_service: RwLock<Option<BleService>>,
     drag_watcher: RwLock<Option<DragWatcherHandle>>,
@@ -354,6 +355,7 @@ impl VelaCore {
             wireless_adb: crate::wireless_adb::WirelessAdbSnapshot::disabled(
                 config.wireless_adb_auto_connect,
             ),
+            webcam: crate::webcam::WebcamSnapshot::default(),
         }));
 
         #[cfg(feature = "tauri-ui")]
@@ -525,6 +527,7 @@ impl VelaCore {
             },
         );
 
+        let webcam = receiver.webcam.clone();
         let core = Arc::new(Self {
             config,
             drop_dir,
@@ -535,6 +538,7 @@ impl VelaCore {
             receiver,
             sender,
             wireless_adb,
+            webcam,
             discovery: RwLock::new(None),
             ble_service: RwLock::new(None),
             drag_watcher: RwLock::new(None),
@@ -5044,6 +5048,10 @@ impl VelaCore {
             ReceiverEvent::WirelessAdbHint { payload } => {
                 self.wireless_adb.handle_android_hint(payload);
             }
+            ReceiverEvent::WebcamUpdated { snapshot } => {
+                self.state.write().unwrap().webcam = snapshot;
+                self.broadcast_state();
+            }
         }
     }
 
@@ -5632,6 +5640,216 @@ impl VelaCore {
 
     pub async fn wireless_adb_grant_secure_settings(&self, serial: Option<&str>) -> OkResult {
         self.wireless_adb.grant_write_secure_settings(serial).await
+    }
+
+    pub async fn webcam_start(
+        &self,
+        target_id: &str,
+        facing: &str,
+        width: u16,
+        height: u16,
+        fps: u16,
+    ) -> OkResult {
+        let Some(target) = self.find_device(target_id) else {
+            return OkResult {
+                ok: false,
+                error: Some("Pair with an online phone first".to_string()),
+            };
+        };
+        if !target.paired.unwrap_or(false) {
+            return OkResult {
+                ok: false,
+                error: Some("Target device is not paired".to_string()),
+            };
+        }
+
+        let tls_cfg = match crate::tls::build_server_tls_config(&self.tls_identity) {
+            Ok(c) => c,
+            Err(e) => {
+                return OkResult {
+                    ok: false,
+                    error: Some(e),
+                };
+            }
+        };
+
+        let tx = self.receiver.event_tx.clone();
+        let on_update: Arc<dyn Fn(crate::webcam::WebcamSnapshot) + Send + Sync> =
+            Arc::new(move |snapshot| {
+                let _ = tx.send(ReceiverEvent::WebcamUpdated { snapshot });
+            });
+
+        let info = match self
+            .webcam
+            .start_session(
+                tls_cfg,
+                target.device_id.clone(),
+                target.name.clone(),
+                width,
+                height,
+                fps,
+                facing.to_string(),
+                on_update,
+            )
+            .await
+        {
+            Ok(i) => i,
+            Err(err) => {
+                let snap = self.webcam.refresh_driver_status();
+                self.state.write().unwrap().webcam = snap;
+                self.broadcast_state();
+                return OkResult {
+                    ok: false,
+                    error: Some(err),
+                };
+            }
+        };
+
+        let payload = crate::webcam::WebcamRequestPayload {
+            session_id: info.session_id.clone(),
+            action: "start".to_string(),
+            from_id: self.config.device_id.clone(),
+            from_name: self.config.name.clone(),
+            stream_port: info.stream_port,
+            session_token: info.session_token,
+            width: info.width,
+            height: info.height,
+            fps: info.fps,
+            bitrate_kbps: info.bitrate_kbps,
+            facing: info.facing,
+            rotation: 0,
+        };
+
+        match self
+            .sender
+            .post_json_to_peer(
+                &target,
+                paths::CONTINUITY_WEBCAM_REQUEST,
+                &payload,
+                4500,
+                true,
+            )
+            .await
+        {
+            Ok((status, _)) if (200..300).contains(&status) => OkResult {
+                ok: true,
+                error: None,
+            },
+            Ok((status, body)) => {
+                let snap = self.webcam.stop_session(None);
+                self.state.write().unwrap().webcam = snap;
+                self.broadcast_state();
+                OkResult {
+                    ok: false,
+                    error: Some(format!("Phone rejected webcam request (HTTP {status}: {body})")),
+                }
+            }
+            Err(err) => {
+                let snap = self.webcam.stop_session(None);
+                self.state.write().unwrap().webcam = snap;
+                self.broadcast_state();
+                OkResult {
+                    ok: false,
+                    error: Some(err),
+                }
+            }
+        }
+    }
+
+    pub async fn webcam_stop(&self) -> OkResult {
+        let active_peer = self.webcam.active_peer_and_session();
+        let snap = self.webcam.stop_session(None);
+        self.state.write().unwrap().webcam = snap;
+        self.broadcast_state();
+
+        if let Some((peer_id, session_id)) = active_peer {
+            if let Some(target) = self.find_device(&peer_id) {
+                let payload = crate::webcam::WebcamRequestPayload {
+                    session_id,
+                    action: "stop".to_string(),
+                    from_id: self.config.device_id.clone(),
+                    from_name: self.config.name.clone(),
+                    stream_port: 0,
+                    session_token: String::new(),
+                    width: 0,
+                    height: 0,
+                    fps: 0,
+                    bitrate_kbps: 0,
+                    facing: String::new(),
+                    rotation: 0,
+                };
+                let _ = self
+                    .sender
+                    .post_json_to_peer(
+                        &target,
+                        paths::CONTINUITY_WEBCAM_REQUEST,
+                        &payload,
+                        2000,
+                        true,
+                    )
+                    .await;
+            }
+        }
+
+        OkResult {
+            ok: true,
+            error: None,
+        }
+    }
+
+    pub fn webcam_switch_camera(&self) -> crate::webcam::WebcamSnapshot {
+        let _ = self.webcam.toggle_facing_local();
+        let snap = self.webcam.snapshot();
+        self.state.write().unwrap().webcam = snap.clone();
+        self.broadcast_state();
+        snap
+    }
+
+    pub fn webcam_rotate(&self) -> crate::webcam::WebcamSnapshot {
+        let _ = self.webcam.rotate_local();
+        let snap = self.webcam.snapshot();
+        self.state.write().unwrap().webcam = snap.clone();
+        self.broadcast_state();
+        snap
+    }
+
+    pub async fn webcam_register_driver(&self) -> OkResult {
+        let res = tokio::task::spawn_blocking(crate::webcam::register_platform_virtual_camera)
+            .await
+            .unwrap_or_else(|e| Err(format!("Registration task failed: {e}")));
+        let snap = self.webcam.refresh_driver_status();
+        self.state.write().unwrap().webcam = snap;
+        self.broadcast_state();
+        match res {
+            Ok(_) => OkResult {
+                ok: true,
+                error: None,
+            },
+            Err(e) => OkResult {
+                ok: false,
+                error: Some(e),
+            },
+        }
+    }
+
+    pub async fn webcam_unregister_driver(&self) -> OkResult {
+        let _ = self.webcam_stop().await;
+        let res = tokio::task::spawn_blocking(crate::webcam::unregister_platform_virtual_camera)
+            .await
+            .unwrap_or_else(|e| Err(format!("Unregistration task failed: {e}")));
+        let snap = self.webcam.refresh_driver_status();
+        self.state.write().unwrap().webcam = snap;
+        self.broadcast_state();
+        match res {
+            Ok(_) => OkResult {
+                ok: true,
+                error: None,
+            },
+            Err(e) => OkResult {
+                ok: false,
+                error: Some(e),
+            },
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

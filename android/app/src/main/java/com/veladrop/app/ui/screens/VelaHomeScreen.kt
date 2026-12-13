@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -203,6 +204,7 @@ fun VelaHomeScreen(
     onDismissOutgoingBatch: () -> Unit = {},
     onOpenTrackpadRemote: (DeviceRecord) -> Unit = {},
     onLaunchContinuityCapture: (DeviceRecord, String) -> Unit = { _, _ -> },
+    onLaunchContinuityWebcam: (DeviceRecord) -> Unit = {},
     remoteTabHandoff: com.veladrop.app.net.RemoteTabHandoff? = null,
     onOpenTabHandoff: (com.veladrop.app.net.RemoteTabHandoff) -> Unit = {},
     onDismissTabHandoff: () -> Unit = {},
@@ -775,6 +777,16 @@ fun VelaHomeScreen(
                                                     onClick = {
                                                         haptics.hoverTick()
                                                         onOpenTrackpadRemote(continuityPc)
+                                                    },
+                                                )
+                                                QuietGlassButton(
+                                                    text = "Webcam",
+                                                    icon = Icons.Rounded.Videocam,
+                                                    height = 34.dp,
+                                                    horizontalPadding = 12.dp,
+                                                    onClick = {
+                                                        haptics.hoverTick()
+                                                        onLaunchContinuityWebcam(continuityPc)
                                                     },
                                                 )
                                                 QuietGlassButton(

@@ -7,6 +7,7 @@ import type {
   NativeDragPreview,
   UpdateStateSnapshot,
   VelaApi,
+  WebcamSnapshot,
   WirelessAdbQrSession,
   WirelessAdbSnapshot,
 } from './shared/ipc';
@@ -685,6 +686,40 @@ const api: VelaApi = {
     return invoke<{ ok: boolean; error?: string }>('vela_wireless_adb_grant_secure_settings', {
       serial: serial ?? null,
     });
+  },
+
+  webcamStart: async (targetId, opts) => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_webcam_start', {
+      targetId,
+      facing: opts?.facing ?? null,
+      width: opts?.width ?? null,
+      height: opts?.height ?? null,
+      fps: opts?.fps ?? null,
+    });
+  },
+
+  webcamStop: async () => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_webcam_stop');
+  },
+
+  webcamSwitchCamera: async () => {
+    return invoke<WebcamSnapshot>('vela_webcam_switch_camera');
+  },
+
+  webcamRotate: async () => {
+    return invoke<WebcamSnapshot>('vela_webcam_rotate');
+  },
+
+  webcamRegisterDriver: async () => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_webcam_register_driver');
+  },
+
+  webcamUnregisterDriver: async () => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_webcam_unregister_driver');
   },
 
   onNativeDragPreview: (cb: (preview: NativeDragPreview) => void) => {

@@ -4,6 +4,7 @@ import type { DesktopStateSnapshot, UpdateStateSnapshot } from '../../../shared/
 import { clampSoundVolume, playCelestialSfx } from '../../utils/sfxPlayer';
 import { MonochromeSwitch, VelaMark } from './PopoverPrimitives';
 import { WirelessAdbSettingsSection } from './WirelessAdbSettingsSection';
+import { WebcamSettingsSection } from './WebcamSettingsSection';
 import {
   type AppearancePref,
   formatCompactDropDir,
@@ -510,6 +511,8 @@ export function TraySettingsView({
             </div>
           )}
         </div>
+
+        <WebcamSettingsSection webcam={state.webcam} />
 
         <WirelessAdbSettingsSection wirelessAdb={state.wirelessAdb} />
 

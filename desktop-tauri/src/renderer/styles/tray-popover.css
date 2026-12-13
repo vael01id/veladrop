@@ -1591,15 +1591,14 @@
 
 /* Continuity Phase 1 quick trigger bar (strictly monochrome, scroll-safe flex-shrink: 0) */
 .tray-continuity-bar {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   padding: 2px 4px 4px;
   flex-shrink: 0;
 }
 
 .tray-continuity-btn {
-  flex: 1;
   min-width: 0;
   height: 32px;
   padding: 0 10px;
@@ -1616,12 +1615,135 @@
   gap: 6px;
   cursor: pointer;
   flex-shrink: 0;
+  white-space: nowrap;
   transition: background 110ms ease, border-color 110ms ease;
 }
 
 .tray-continuity-btn:hover {
   background: var(--tray-hover);
   border-color: rgba(255, 255, 255, 0.16);
+}
+
+.tray-continuity-btn.is-live {
+  background: var(--tray-hover);
+  border-color: rgba(226, 232, 240, 0.35);
+}
+
+/* 10.2b Live Virtual Webcam status card (Cool Slate-Obsidian monochrome) */
+.tray-webcam-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 4px 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--tray-divider);
+  background: var(--tray-card);
+}
+
+.tray-webcam-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tray-webcam-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--tray-text);
+  box-shadow: 0 0 8px rgba(226, 232, 240, 0.7);
+  flex-shrink: 0;
+}
+
+.tray-webcam-copy {
+  min-width: 0;
+}
+
+.tray-webcam-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tray-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-webcam-sub {
+  font-size: 11px;
+  color: var(--tray-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tray-webcam-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.tray-webcam-stop {
+  color: var(--tray-text);
+}
+
+.tray-webcam-reg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 4px 2px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--tray-divider);
+  background: transparent;
+}
+
+.tray-webcam-reg-text {
+  font-size: 11px;
+  color: var(--tray-muted);
+}
+
+.tray-webcam-settings-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tray-webcam-settings-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tray-webcam-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--tray-divider);
+  color: var(--tray-muted);
+}
+
+.tray-webcam-badge.is-ready {
+  color: var(--tray-text);
+  border-color: rgba(226, 232, 240, 0.28);
+}
+
+.tray-webcam-hint,
+.tray-webcam-msg {
+  margin-top: 3px;
+}
+
+.tray-webcam-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 /* 10.5 Real-Time Browser Tab Handoff (1-line monochrome Continue on... bar) */

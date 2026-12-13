@@ -1222,6 +1222,70 @@ async fn vela_wireless_adb_grant_secure_settings(
         .await
 }
 
+#[tauri::command]
+async fn vela_webcam_start(
+    client: State<'_, Arc<UiBridgeClient>>,
+    target_id: String,
+    facing: Option<String>,
+    width: Option<u16>,
+    height: Option<u16>,
+    fps: Option<u16>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_webcam_start",
+            serde_json::json!({
+                "targetId": target_id,
+                "facing": facing,
+                "width": width,
+                "height": height,
+                "fps": fps,
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_webcam_stop(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client.rpc_raw("vela_webcam_stop", serde_json::json!({})).await
+}
+
+#[tauri::command]
+async fn vela_webcam_switch_camera(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_webcam_switch_camera", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_webcam_rotate(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client.rpc_raw("vela_webcam_rotate", serde_json::json!({})).await
+}
+
+#[tauri::command]
+async fn vela_webcam_register_driver(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_webcam_register_driver", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_webcam_unregister_driver(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_webcam_unregister_driver", serde_json::json!({}))
+        .await
+}
+
 #[cfg(target_os = "linux")]
 fn main() {
     let (client, read_stream) = match UiBridgeClient::connect() {
@@ -1333,6 +1397,12 @@ fn main() {
             vela_wireless_adb_disconnect,
             vela_wireless_adb_scan,
             vela_wireless_adb_grant_secure_settings,
+            vela_webcam_start,
+            vela_webcam_stop,
+            vela_webcam_switch_camera,
+            vela_webcam_rotate,
+            vela_webcam_register_driver,
+            vela_webcam_unregister_driver,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();

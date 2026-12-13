@@ -75,6 +75,7 @@ class LocalHttpReceiver(
     private val onRemoteBatchCancel: (BatchCancelPayload) -> Boolean = { false },
     private val onGuestRequestPrompt: (PendingGuestRequest) -> Unit = {},
     private val onContinuityCaptureRequest: (fromId: String, fromName: String, requestId: String, mode: String) -> Unit = { _, _, _, _ -> },
+    private val onContinuityWebcamRequest: (fromId: String, fromName: String, payload: com.veladrop.app.protocol.WebcamRequestPayload) -> Unit = { _, _, _ -> },
     private val onRemoteTabHandoff: (fromId: String, fromName: String, payload: TabHandoffPayload) -> Unit = { _, _, _ -> },
 ) {
     private data class AuthResult(
@@ -490,6 +491,10 @@ class LocalHttpReceiver(
                     handleContinuityCaptureRequest(isTls, headers, query, input, output)
                     return
                 }
+                method == "POST" && path == ProtocolConstants.PATH_CONTINUITY_WEBCAM_REQUEST -> {
+                    handleContinuityWebcamRequest(isTls, headers, query, input, output)
+                    return
+                }
                 method == "POST" && path == ProtocolConstants.PATH_CONTINUITY_TAB -> {
                     handleContinuityTab(isTls, headers, query, input, output)
                     return
@@ -583,6 +588,42 @@ class LocalHttpReceiver(
         val resolvedFromName = auth.peer?.name ?: parsed?.fromName?.ifBlank { "PC" } ?: "PC"
         val reqId = parsed?.requestId.orEmpty()
         onContinuityCaptureRequest(resolvedFromId, resolvedFromName, reqId, mode)
+        writeJson(output, 200, "OK", """{"ok":true}""")
+    }
+
+    private fun handleContinuityWebcamRequest(
+        isTls: Boolean,
+        headers: Map<String, String>,
+        query: String,
+        input: BufferedInputStream,
+        output: OutputStream,
+    ) {
+        val body = readBodyText(headers, input, 8_192L)
+        val parsed = runCatching {
+            json.decodeFromString<com.veladrop.app.protocol.WebcamRequestPayload>(body)
+        }.getOrNull()
+        val senderId = headerAny(
+            headers,
+            ProtocolConstants.HEADER_SENDER_ID,
+            ProtocolConstants.HEADER_SENDER_ID_ALIAS,
+            "x-beam-sender-id",
+        ) ?: parsed?.fromId?.takeIf { it.isNotBlank() }
+        val auth = resolveAuth(senderId, extractProvidedToken(headers, query))
+        if (!auth.authorized) {
+            writeJson(output, 401, "Unauthorized", """{"ok":false,"error":"device not paired"}""")
+            return
+        }
+        if (requiresTlsUpgrade(isTls, auth)) {
+            writeTlsRequired(output, config.httpsPort)
+            return
+        }
+        if (parsed == null) {
+            writeJson(output, 400, "Bad Request", """{"ok":false,"error":"invalid webcam request"}""")
+            return
+        }
+        val resolvedFromId = auth.senderId ?: parsed.fromId
+        val resolvedFromName = auth.peer?.name ?: parsed.fromName.ifBlank { "PC" }
+        onContinuityWebcamRequest(resolvedFromId, resolvedFromName, parsed)
         writeJson(output, 200, "OK", """{"ok":true}""")
     }
 

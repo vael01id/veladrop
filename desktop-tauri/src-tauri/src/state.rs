@@ -71,6 +71,7 @@ pub struct AppRuntimeState {
     pub mirrored_notifications: Vec<crate::continuity::MirroredNotification>,
     pub tab_handoff: crate::tab_handoff::TabHandoffSnapshot,
     pub wireless_adb: crate::wireless_adb::WirelessAdbSnapshot,
+    pub webcam: crate::webcam::WebcamSnapshot,
 }
 
 impl AppRuntimeState {
@@ -136,6 +137,7 @@ impl AppRuntimeState {
                 th
             },
             wireless_adb: self.wireless_adb.clone(),
+            webcam: self.webcam.clone(),
         }
     }
 

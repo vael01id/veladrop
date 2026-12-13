@@ -5,6 +5,8 @@ import com.veladrop.app.protocol.ContinuityInputPayload
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.protocol.MirroredNotificationPayload
 import com.veladrop.app.protocol.ProtocolConstants
+import com.veladrop.app.protocol.WebcamControlPayload
+import com.veladrop.app.protocol.WebcamControlResponse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -118,6 +120,75 @@ class ContinuityClient(
         return transferEngine.postAuthenticatedJson(
             target,
             ProtocolConstants.PATH_CONTINUITY_ADB_HINT,
+            body,
+        ).map { Unit }
+    }
+
+    suspend fun startWebcamSession(
+        target: DeviceRecord,
+        facing: String = "back",
+        width: Int = 1920,
+        height: Int = 1080,
+        fps: Int = 60,
+    ): Result<WebcamControlResponse> {
+        val body = json.encodeToString(
+            WebcamControlPayload(
+                action = "start",
+                facing = facing,
+                width = width,
+                height = height,
+                fps = fps,
+            ),
+        )
+        return transferEngine.postAuthenticatedJson(
+            target,
+            ProtocolConstants.PATH_CONTINUITY_WEBCAM_CONTROL,
+            body,
+        ).mapCatching { respBody ->
+            val parsed = json.decodeFromString<WebcamControlResponse>(respBody)
+            if (!parsed.ok || parsed.streamPort <= 0 || parsed.sessionToken.isBlank()) {
+                throw IllegalStateException(parsed.error ?: "PC declined virtual webcam start")
+            }
+            parsed
+        }
+    }
+
+    suspend fun stopWebcamSession(target: DeviceRecord, sessionId: String? = null): Result<Unit> {
+        val body = json.encodeToString(
+            WebcamControlPayload(action = "stop", sessionId = sessionId),
+        )
+        return transferEngine.postAuthenticatedJson(
+            target,
+            ProtocolConstants.PATH_CONTINUITY_WEBCAM_CONTROL,
+            body,
+        ).map { Unit }
+    }
+
+    suspend fun sendWebcamStatus(
+        target: DeviceRecord,
+        sessionId: String?,
+        facing: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        rotation: Int,
+        error: String? = null,
+    ): Result<Unit> {
+        val body = json.encodeToString(
+            WebcamControlPayload(
+                action = "status",
+                sessionId = sessionId,
+                facing = facing,
+                width = width,
+                height = height,
+                fps = fps,
+                rotation = rotation,
+                error = error,
+            ),
+        )
+        return transferEngine.postAuthenticatedJson(
+            target,
+            ProtocolConstants.PATH_CONTINUITY_WEBCAM_CONTROL,
             body,
         ).map { Unit }
     }

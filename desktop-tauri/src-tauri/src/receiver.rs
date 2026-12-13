@@ -164,6 +164,9 @@ pub enum ReceiverEvent {
     WirelessAdbHint {
         payload: crate::wireless_adb::WirelessAdbHintPayload,
     },
+    WebcamUpdated {
+        snapshot: crate::webcam::WebcamSnapshot,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +206,7 @@ pub struct ReceiverShared {
     pub tls_identity: TlsIdentity,
     pub web_drop: Arc<WebDropManager>,
     pub tab_handoff: Arc<crate::tab_handoff::TabHandoffManager>,
+    pub webcam: Arc<crate::webcam::WebcamManager>,
     pub event_tx: mpsc::UnboundedSender<ReceiverEvent>,
     resolve_peer_by_id: Arc<dyn Fn(&str) -> Option<PairedDeviceRecord> + Send + Sync>,
     resolve_peer_by_token: Arc<dyn Fn(&str) -> Option<PairedDeviceRecord> + Send + Sync>,
@@ -237,12 +241,14 @@ impl ReceiverShared {
             config.tab_handoff_enabled,
             config.tab_handoff_token.clone(),
         ));
+        let webcam = Arc::new(crate::webcam::WebcamManager::new());
         let s = Arc::new(Self {
             config,
             drop_dir,
             tls_identity,
             web_drop,
             tab_handoff,
+            webcam,
             event_tx,
             resolve_peer_by_id: Arc::new(resolve_peer_by_id),
             resolve_peer_by_token: Arc::new(resolve_peer_by_token),
@@ -704,6 +710,10 @@ pub fn build_router(state: Arc<ReceiverShared>) -> Router {
         )
         .route(paths::CONTINUITY_TAB, post(handle_continuity_tab))
         .route(paths::CONTINUITY_ADB_HINT, post(handle_continuity_adb_hint))
+        .route(
+            paths::CONTINUITY_WEBCAM_CONTROL,
+            post(handle_continuity_webcam_control),
+        )
         .route(
             paths::LOCAL_TAB_HANDOFF,
             get(handle_local_tab_handoff_get)
@@ -3124,4 +3134,112 @@ async fn handle_continuity_adb_hint(
         .event_tx
         .send(ReceiverEvent::WirelessAdbHint { payload });
     json_resp(StatusCode::OK, serde_json::json!({ "ok": true }))
+}
+
+async fn handle_continuity_webcam_control(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (auth_ok, sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    if body.len() > 8 * 1024 {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "ok": false, "error": "Payload too large" }),
+        );
+    }
+    let Ok(payload) = serde_json::from_slice::<crate::webcam::WebcamControlPayload>(&body) else {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": "Invalid webcam control payload" }),
+        );
+    };
+    let from_id = if sender_id.is_empty() {
+        peer.as_ref()
+            .map(|p| p.device_id.clone())
+            .unwrap_or_else(|| "peer".to_string())
+    } else {
+        sender_id
+    };
+    let from_name = peer
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "Phone".to_string());
+
+    let tx = st.event_tx.clone();
+    let on_update: Arc<dyn Fn(crate::webcam::WebcamSnapshot) + Send + Sync> =
+        Arc::new(move |snapshot| {
+            let _ = tx.send(ReceiverEvent::WebcamUpdated { snapshot });
+        });
+
+    match payload.action.trim().to_ascii_lowercase().as_str() {
+        "start" => {
+            let tls_cfg = match build_server_tls_config(&st.tls_identity) {
+                Ok(c) => c,
+                Err(e) => {
+                    return json_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "ok": false, "error": e }),
+                    );
+                }
+            };
+            match st
+                .webcam
+                .start_session(
+                    tls_cfg,
+                    from_id,
+                    from_name,
+                    payload.width.unwrap_or(crate::webcam::DEFAULT_WEBCAM_WIDTH),
+                    payload.height.unwrap_or(crate::webcam::DEFAULT_WEBCAM_HEIGHT),
+                    payload.fps.unwrap_or(crate::webcam::DEFAULT_WEBCAM_FPS),
+                    payload.facing.unwrap_or_else(|| "back".to_string()),
+                    on_update,
+                )
+                .await
+            {
+                Ok(info) => json_resp(
+                    StatusCode::OK,
+                    serde_json::json!({
+                        "ok": true,
+                        "sessionId": info.session_id,
+                        "streamPort": info.stream_port,
+                        "sessionToken": info.session_token,
+                        "width": info.width,
+                        "height": info.height,
+                        "fps": info.fps,
+                        "bitrateKbps": info.bitrate_kbps,
+                        "facing": info.facing,
+                    }),
+                ),
+                Err(err) => json_resp(
+                    StatusCode::CONFLICT,
+                    serde_json::json!({ "ok": false, "error": err }),
+                ),
+            }
+        }
+        "stop" => {
+            let snap = st.webcam.stop_session(None);
+            let _ = st.event_tx.send(ReceiverEvent::WebcamUpdated { snapshot: snap });
+            json_resp(StatusCode::OK, serde_json::json!({ "ok": true }))
+        }
+        "status" => {
+            let snap = st.webcam.update_status_from_peer(&payload);
+            let _ = st.event_tx.send(ReceiverEvent::WebcamUpdated { snapshot: snap });
+            json_resp(StatusCode::OK, serde_json::json!({ "ok": true }))
+        }
+        _ => json_resp(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": "Unsupported webcam action" }),
+        ),
+    }
 }

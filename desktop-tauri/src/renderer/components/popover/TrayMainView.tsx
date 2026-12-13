@@ -9,9 +9,13 @@ import {
   Laptop,
   PenTool,
   QrCode,
+  RefreshCw,
+  RotateCw,
   Settings,
   Smartphone,
+  Square,
   Upload,
+  Video,
   X,
 } from 'lucide-react';
 import type { RefObject } from 'react';
@@ -58,6 +62,11 @@ export interface TrayMainViewProps {
     dev: EnrichedDevice | null,
     mode: 'photo' | 'document' | 'sketch'
   ) => void;
+  onToggleWebcam: (dev: EnrichedDevice | null) => void;
+  onWebcamSwitchCamera: () => void;
+  onWebcamRotate: () => void;
+  onWebcamStop: () => void;
+  onWebcamRegister: () => void;
   onOpenContextMenu: (deviceId: string, navIdx: number) => void;
   notice: string | null;
   actionsOpen: boolean;
@@ -103,6 +112,11 @@ export function TrayMainView({
   onPairNearby,
   onGuestSend,
   onRequestContinuityCapture,
+  onToggleWebcam,
+  onWebcamSwitchCamera,
+  onWebcamRotate,
+  onWebcamStop,
+  onWebcamRegister,
   onOpenContextMenu,
   notice,
   actionsOpen,
@@ -552,7 +566,73 @@ export function TrayMainView({
                   <PenTool size={14} strokeWidth={1.75} />
                   <span>Sketch</span>
                 </button>
+                <button
+                  type="button"
+                  className={`tray-continuity-btn ${state.webcam?.active ? 'is-live' : ''}`}
+                  onClick={() => onToggleWebcam(continuityPhone)}
+                >
+                  <Video size={14} strokeWidth={1.75} />
+                  <span>{state.webcam?.active ? 'Live Cam' : 'Webcam'}</span>
+                </button>
               </div>
+              {state.webcam?.active && (
+                <div className="tray-webcam-card" role="status" aria-live="polite">
+                  <div className="tray-webcam-meta">
+                    <span className="tray-webcam-dot" aria-hidden="true" />
+                    <div className="tray-webcam-copy">
+                      <div className="tray-webcam-title">
+                        Vela Camera · {state.webcam.status === 'streaming' ? 'Live' : 'Connecting...'}
+                      </div>
+                      <div className="tray-webcam-sub">
+                        {state.webcam.width}x{state.webcam.height} ·{' '}
+                        {state.webcam.decodedFps > 0 ? `${state.webcam.decodedFps} fps` : `${state.webcam.fps} fps`} ·{' '}
+                        {state.webcam.facing === 'front' ? 'Front' : 'Back'}
+                        {state.webcam.hwDecode ? ' · GPU' : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="tray-webcam-actions">
+                    <button
+                      type="button"
+                      className="tray-icon-btn"
+                      title="Switch Front / Back Camera"
+                      onClick={onWebcamSwitchCamera}
+                    >
+                      <RefreshCw size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-icon-btn"
+                      title="Rotate 90 deg"
+                      onClick={onWebcamRotate}
+                    >
+                      <RotateCw size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="tray-icon-btn tray-webcam-stop"
+                      title="Stop Virtual Webcam"
+                      onClick={onWebcamStop}
+                    >
+                      <Square size={12} />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {!state.webcam?.active && state.webcam && !state.webcam.driverRegistered && (
+                <div className="tray-webcam-reg-row">
+                  <span className="tray-webcam-reg-text">
+                    Virtual Camera not registered
+                  </span>
+                  <button
+                    type="button"
+                    className="tray-pill-btn"
+                    onClick={onWebcamRegister}
+                  >
+                    {state.webcam.backend === 'v4l2loopback' ? 'Load v4l2loopback' : 'Register (1x Admin)'}
+                  </button>
+                </div>
+              )}
             </section>
           );
         })()}

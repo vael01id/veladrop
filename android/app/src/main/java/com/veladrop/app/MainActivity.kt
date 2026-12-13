@@ -433,6 +433,15 @@ class MainActivity : ComponentActivity() {
                             ),
                         )
                     },
+                    onLaunchContinuityWebcam = { target ->
+                        startActivity(
+                            ContinuityWebcamActivity.createIntent(
+                                context = this,
+                                targetId = target.deviceId,
+                                targetName = target.name,
+                            ),
+                        )
+                    },
                     remoteTabHandoff = remoteTabHandoff,
                     onOpenTabHandoff = { handoff ->
                         runCatching {

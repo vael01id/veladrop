@@ -760,3 +760,54 @@ pub async fn vela_wireless_adb_grant_secure_settings(
         .wireless_adb_grant_secure_settings(serial.as_deref())
         .await)
 }
+
+#[tauri::command]
+pub async fn vela_webcam_start(
+    core: State<'_, Arc<VelaCore>>,
+    target_id: String,
+    facing: Option<String>,
+    width: Option<u16>,
+    height: Option<u16>,
+    fps: Option<u16>,
+) -> Result<OkResult, String> {
+    Ok(core
+        .webcam_start(
+            &target_id,
+            facing.as_deref().unwrap_or("back"),
+            width.unwrap_or(crate::webcam::DEFAULT_WEBCAM_WIDTH),
+            height.unwrap_or(crate::webcam::DEFAULT_WEBCAM_HEIGHT),
+            fps.unwrap_or(crate::webcam::DEFAULT_WEBCAM_FPS),
+        )
+        .await)
+}
+
+#[tauri::command]
+pub async fn vela_webcam_stop(core: State<'_, Arc<VelaCore>>) -> Result<OkResult, String> {
+    Ok(core.webcam_stop().await)
+}
+
+#[tauri::command]
+pub fn vela_webcam_switch_camera(
+    core: State<'_, Arc<VelaCore>>,
+) -> crate::webcam::WebcamSnapshot {
+    core.webcam_switch_camera()
+}
+
+#[tauri::command]
+pub fn vela_webcam_rotate(core: State<'_, Arc<VelaCore>>) -> crate::webcam::WebcamSnapshot {
+    core.webcam_rotate()
+}
+
+#[tauri::command]
+pub async fn vela_webcam_register_driver(
+    core: State<'_, Arc<VelaCore>>,
+) -> Result<OkResult, String> {
+    Ok(core.webcam_register_driver().await)
+}
+
+#[tauri::command]
+pub async fn vela_webcam_unregister_driver(
+    core: State<'_, Arc<VelaCore>>,
+) -> Result<OkResult, String> {
+    Ok(core.webcam_unregister_driver().await)
+}

@@ -2587,3 +2587,82 @@ async fn wireless_adb_is_hidden_disabled_by_default_and_accepts_tls_hint() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn webcam_wire_header_profile_and_nv12_rotation() {
+    use crate::webcam::{
+        clamp_video_profile, rotate_nv12, WebcamPacketHeader, MAX_WEBCAM_PACKET_BYTES,
+        WEBCAM_FLAG_FRONT, WEBCAM_FLAG_KEYFRAME, WEBCAM_FLAG_ROT_SHIFT, WEBCAM_PKT_H264,
+    };
+
+    // 1. Wire header roundtrip + rotation/facing flags
+    let flags = WEBCAM_FLAG_KEYFRAME | WEBCAM_FLAG_FRONT | (3u8 << WEBCAM_FLAG_ROT_SHIFT);
+    let hdr = WebcamPacketHeader {
+        packet_type: WEBCAM_PKT_H264,
+        flags,
+        pts_us: 123_456_789,
+        payload_len: 4096,
+    };
+    let encoded = hdr.encode();
+    let decoded = WebcamPacketHeader::decode(&encoded).expect("header decode");
+    assert_eq!(decoded, hdr);
+    assert_eq!(decoded.rotation_degrees(), 270);
+    assert!(decoded.is_front());
+
+    // 2. Oversized packet guard
+    let mut bad = encoded;
+    let huge = (MAX_WEBCAM_PACKET_BYTES as u32) + 1;
+    bad[12..16].copy_from_slice(&huge.to_be_bytes());
+    assert!(WebcamPacketHeader::decode(&bad).is_err());
+
+    // 3. Profile clamping + bitrate selection
+    assert_eq!(clamp_video_profile(1920, 1080, 60), (1920, 1080, 60, 8000));
+    assert_eq!(clamp_video_profile(4096, 2160, 120), (1920, 1080, 60, 8000));
+    assert_eq!(clamp_video_profile(1281, 721, 30), (1280, 720, 30, 3500));
+
+    // 4. NV12 rotation (4x2 -> 2x4 at 90/270, 4x2 at 0/180)
+    // Y plane (4x2):
+    //   [ 1,  2,  3,  4 ]
+    //   [ 5,  6,  7,  8 ]
+    // UV plane (2x1 pairs = 4 bytes): [10, 20, 30, 40]
+    let src: Vec<u8> = vec![1, 2, 3, 4, 5, 6, 7, 8, 10, 20, 30, 40];
+    let mut dst = Vec::new();
+
+    assert_eq!(rotate_nv12(&src, 4, 2, 0, &mut dst), (4, 2));
+    assert_eq!(dst, src);
+
+    assert_eq!(rotate_nv12(&src, 4, 2, 90, &mut dst), (2, 4));
+    assert_eq!(&dst[..8], &[5, 1, 6, 2, 7, 3, 8, 4]);
+    assert_eq!(&dst[8..12], &[10, 20, 30, 40]);
+
+    assert_eq!(rotate_nv12(&src, 4, 2, 180, &mut dst), (4, 2));
+    assert_eq!(&dst[..8], &[8, 7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(&dst[8..12], &[30, 40, 10, 20]);
+
+    assert_eq!(rotate_nv12(&src, 4, 2, 270, &mut dst), (2, 4));
+    assert_eq!(&dst[..8], &[4, 8, 3, 7, 2, 6, 1, 5]);
+    assert_eq!(&dst[8..12], &[30, 40, 10, 20]);
+}
+
+#[tokio::test]
+async fn webcam_core_starts_idle_and_rejects_unpaired_target() {
+    let dir = temp_test_dir("webcam-core");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = crate::core::VelaCore::initialize_from_config(cfg);
+
+    let snap = core.get_snapshot();
+    assert!(!snap.webcam.active);
+    assert_eq!(snap.webcam.status, "idle");
+
+    // Unpaired or unknown target must fail cleanly and leave webcam idle (0 MB)
+    let res = core.webcam_start("missing-phone", "back", 1920, 1080, 60).await;
+    assert!(!res.ok);
+    assert!(!core.get_snapshot().webcam.active);
+
+    // Stop when idle is idempotent and succeeds
+    let stop_res = core.webcam_stop().await;
+    assert!(stop_res.ok);
+    assert_eq!(core.get_snapshot().webcam.status, "idle");
+
+    let _ = fs::remove_dir_all(&dir);
+}

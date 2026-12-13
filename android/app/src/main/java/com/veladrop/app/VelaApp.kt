@@ -215,6 +215,9 @@ class VelaApp : Application() {
             onContinuityCaptureRequest = { fromId, fromName, requestId, mode ->
                 handleContinuityCaptureRequest(fromId, fromName, requestId, mode)
             },
+            onContinuityWebcamRequest = { fromId, fromName, payload ->
+                handleContinuityWebcamRequest(fromId, fromName, payload)
+            },
             onRemoteTabHandoff = { fromId, fromName, payload ->
                 repository.updateRemoteTabHandoff(fromId, fromName, payload)
             },
@@ -315,6 +318,67 @@ class VelaApp : Application() {
                 .setContentIntent(pi)
                 .build()
             nm.notify(9412, notif)
+        }
+    }
+
+    fun handleContinuityWebcamRequest(
+        fromId: String,
+        fromName: String,
+        payload: com.veladrop.app.protocol.WebcamRequestPayload,
+    ) {
+        val action = payload.action.trim().lowercase()
+        if (action == "stop" || action == "switch" || action == "rotate") {
+            ContinuityWebcamActivity.active()?.handleRemoteAction(action)
+            return
+        }
+        if (action != "start" || payload.streamPort <= 0 || payload.sessionToken.isBlank()) {
+            return
+        }
+        val launchIntent = ContinuityWebcamActivity.createIntent(
+            context = this,
+            targetId = fromId,
+            targetName = fromName,
+            sessionId = payload.sessionId,
+            action = "start",
+            streamPort = payload.streamPort,
+            sessionToken = payload.sessionToken,
+            width = payload.width,
+            height = payload.height,
+            fps = payload.fps,
+            bitrateKbps = payload.bitrateKbps,
+            facing = payload.facing,
+        )
+        val canStartDirectly = repository.mainActivityVisible.value || Settings.canDrawOverlays(this)
+        if (canStartDirectly) {
+            mainHandler.post {
+                runCatching { startActivity(launchIntent) }
+            }
+            return
+        }
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val channelId = "vela_continuity_capture"
+            val ch = android.app.NotificationChannel(
+                channelId,
+                "Continuity Requests",
+                android.app.NotificationManager.IMPORTANCE_HIGH,
+            )
+            nm.createNotificationChannel(ch)
+            val pi = android.app.PendingIntent.getActivity(
+                this,
+                payload.sessionId.hashCode(),
+                launchIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notif = androidx.core.app.NotificationCompat.Builder(this, channelId)
+                .setSmallIcon(R.drawable.ic_qs_vela)
+                .setContentTitle("$fromName requested Live Webcam")
+                .setContentText("Tap to stream 1080p60 camera over Vela LAN")
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(9413, notif)
         }
     }
 

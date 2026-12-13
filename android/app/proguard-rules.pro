@@ -46,6 +46,8 @@
 -keep class com.veladrop.app.QuickBeamSheetActivity { *; }
 -keep class com.veladrop.app.ClipboardTrampolineActivity { *; }
 -keep class com.veladrop.app.ProcessTextBeamActivity { *; }
+-keep class com.veladrop.app.ContinuityCaptureActivity { *; }
+-keep class com.veladrop.app.ContinuityWebcamActivity { *; }
 -keep class com.veladrop.app.service.VelaService { *; }
 -keep class com.veladrop.app.service.VelaTileService { *; }
 -keep class com.veladrop.app.service.VelaClipboardTileService { *; }

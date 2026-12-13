@@ -208,6 +208,25 @@ export interface WirelessAdbSnapshot {
   lastError?: string;
 }
 
+export interface WebcamSnapshot {
+  active: boolean;
+  status: 'idle' | 'starting' | 'streaming' | 'stopping' | 'error' | string;
+  backend: 'mf_virtual_camera' | 'directshow' | 'v4l2loopback' | 'unsupported' | string;
+  driverRegistered: boolean;
+  driverHint?: string;
+  peerId?: string;
+  peerName?: string;
+  sessionId?: string;
+  facing: 'back' | 'front' | string;
+  rotation: number;
+  width: number;
+  height: number;
+  fps: number;
+  decodedFps: number;
+  hwDecode: boolean;
+  error?: string;
+}
+
 export interface PassiveNotice {
   id: string;
   text: string;
@@ -332,6 +351,7 @@ export interface DesktopStateSnapshot {
   mirroredNotifications?: MirroredNotification[];
   tabHandoff?: TabHandoffSnapshot;
   wirelessAdb?: WirelessAdbSnapshot;
+  webcam?: WebcamSnapshot;
 }
 
 export interface VelaApi {
@@ -438,6 +458,15 @@ export interface VelaApi {
   wirelessAdbDisconnect: () => Promise<{ ok: boolean; error?: string }>;
   wirelessAdbScan: () => Promise<WirelessAdbSnapshot>;
   wirelessAdbGrantSecureSettings: (serial?: string) => Promise<{ ok: boolean; error?: string }>;
+  webcamStart: (
+    targetId: string,
+    opts?: { facing?: string; width?: number; height?: number; fps?: number }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  webcamStop: () => Promise<{ ok: boolean; error?: string }>;
+  webcamSwitchCamera: () => Promise<WebcamSnapshot>;
+  webcamRotate: () => Promise<WebcamSnapshot>;
+  webcamRegisterDriver: () => Promise<{ ok: boolean; error?: string }>;
+  webcamUnregisterDriver: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 export type { PairedDeviceRecord, PendingPairRequest };

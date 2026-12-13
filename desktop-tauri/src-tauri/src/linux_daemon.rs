@@ -1295,6 +1295,40 @@ async fn dispatch_rpc(
             )
             .unwrap())
         }
+        "vela_webcam_start" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct A {
+                target_id: String,
+                facing: Option<String>,
+                width: Option<u16>,
+                height: Option<u16>,
+                fps: Option<u16>,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(
+                core.webcam_start(
+                    &a.target_id,
+                    a.facing.as_deref().unwrap_or("back"),
+                    a.width.unwrap_or(crate::webcam::DEFAULT_WEBCAM_WIDTH),
+                    a.height.unwrap_or(crate::webcam::DEFAULT_WEBCAM_HEIGHT),
+                    a.fps.unwrap_or(crate::webcam::DEFAULT_WEBCAM_FPS),
+                )
+                .await,
+            )
+            .unwrap())
+        }
+        "vela_webcam_stop" => Ok(serde_json::to_value(core.webcam_stop().await).unwrap()),
+        "vela_webcam_switch_camera" => {
+            Ok(serde_json::to_value(core.webcam_switch_camera()).unwrap())
+        }
+        "vela_webcam_rotate" => Ok(serde_json::to_value(core.webcam_rotate()).unwrap()),
+        "vela_webcam_register_driver" => {
+            Ok(serde_json::to_value(core.webcam_register_driver().await).unwrap())
+        }
+        "vela_webcam_unregister_driver" => {
+            Ok(serde_json::to_value(core.webcam_unregister_driver().await).unwrap())
+        }
         "vela_set_auto_check_updates" => {
             #[derive(Deserialize)]
             struct A {

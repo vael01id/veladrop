@@ -355,6 +355,58 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     [flashNotice]
   );
 
+  const handleToggleWebcam = useCallback(
+    async (dev: EnrichedDevice | null) => {
+      if (state.webcam?.active) {
+        const res = await window.vela.webcamStop();
+        flashNotice(res.ok ? 'Virtual webcam stopped' : res.error || 'Stop webcam failed');
+        return;
+      }
+      if (!dev) {
+        flashNotice('Pair with an online phone first');
+        return;
+      }
+      if (!state.webcam?.driverRegistered) {
+        flashNotice('Register Virtual Camera once (Admin) to start');
+        const reg = await window.vela.webcamRegisterDriver();
+        if (!reg.ok) {
+          flashNotice(reg.error || 'Virtual camera registration failed');
+          return;
+        }
+      }
+      const res = await window.vela.webcamStart(dev.deviceId, {
+        facing: 'back',
+        width: 1920,
+        height: 1080,
+        fps: 60,
+      });
+      if (res.ok) {
+        flashNotice(`Starting Live Webcam from ${dev.name}`);
+      } else {
+        flashNotice(res.error || 'Live Webcam failed to start');
+      }
+    },
+    [flashNotice, state.webcam?.active, state.webcam?.driverRegistered]
+  );
+
+  const handleWebcamSwitchCamera = useCallback(async () => {
+    await window.vela.webcamSwitchCamera();
+  }, []);
+
+  const handleWebcamRotate = useCallback(async () => {
+    await window.vela.webcamRotate();
+  }, []);
+
+  const handleWebcamStop = useCallback(async () => {
+    await window.vela.webcamStop();
+    flashNotice('Virtual webcam stopped');
+  }, [flashNotice]);
+
+  const handleWebcamRegister = useCallback(async () => {
+    const res = await window.vela.webcamRegisterDriver();
+    flashNotice(res.ok ? 'Virtual camera registered' : res.error || 'Registration failed');
+  }, [flashNotice]);
+
   const handlePairByIp = useCallback(
     async (e?: FormEvent) => {
       e?.preventDefault();
@@ -1028,6 +1080,11 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
           onPairNearby={(dev) => void handlePairNearby(dev)}
           onGuestSend={(dev) => void handleGuestSend(dev)}
           onRequestContinuityCapture={(dev, mode) => void handleRequestContinuityCapture(dev, mode)}
+          onToggleWebcam={(dev) => void handleToggleWebcam(dev)}
+          onWebcamSwitchCamera={() => void handleWebcamSwitchCamera()}
+          onWebcamRotate={() => void handleWebcamRotate()}
+          onWebcamStop={() => void handleWebcamStop()}
+          onWebcamRegister={() => void handleWebcamRegister()}
           onOpenContextMenu={(deviceId, idx) => {
             if (idx >= 0) setSelectedIdx(idx);
             setActionTargetId(deviceId);

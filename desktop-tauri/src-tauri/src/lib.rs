@@ -20,6 +20,11 @@ pub mod state;
 pub mod tab_handoff;
 pub mod tls;
 pub mod updater;
+pub mod webcam;
+#[cfg(target_os = "linux")]
+pub mod webcam_linux;
+#[cfg(target_os = "windows")]
+pub mod webcam_win;
 pub mod webdrop;
 pub mod win32_native;
 pub mod wireless_adb;
@@ -155,6 +160,12 @@ pub fn run() {
             vela_wireless_adb_disconnect,
             vela_wireless_adb_scan,
             vela_wireless_adb_grant_secure_settings,
+            vela_webcam_start,
+            vela_webcam_stop,
+            vela_webcam_switch_camera,
+            vela_webcam_rotate,
+            vela_webcam_register_driver,
+            vela_webcam_unregister_driver,
         ])
         .setup(move |app| {
             let core_state = app.state::<Arc<VelaCore>>();
