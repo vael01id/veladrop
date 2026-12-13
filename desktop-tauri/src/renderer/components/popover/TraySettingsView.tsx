@@ -91,35 +91,7 @@ export function TraySettingsView({
   }, [normalizedSoundVolume]);
 
   useEffect(() => {
-    const tabHandoff = state.tabHandoff;
-  const tabHandoffEnabled = tabHandoff?.enabled ?? true;
-  const tabHandoffToken = tabHandoff?.token ?? '';
-  const maskedExtToken = tabHandoffToken
-    ? `${tabHandoffToken.slice(0, 6)}...${tabHandoffToken.slice(-4)}`
-    : 'Not generated';
-
-  const handleCopyExtToken = useCallback(async () => {
-    if (!tabHandoffToken) return;
-    try {
-      await window.vela.copyItem({ kind: 'clipboard', text: tabHandoffToken, suppressSync: true });
-      setCopiedExtToken(true);
-      window.setTimeout(() => setCopiedExtToken(false), 1600);
-    } catch {
-      // Ignore clipboard write failure
-    }
-  }, [tabHandoffToken]);
-
-  const handleRegenerateExtToken = useCallback(async () => {
-    if (regenBusy) return;
-    setRegenBusy(true);
-    try {
-      await window.vela.regenerateTabHandoffToken();
-    } finally {
-      setRegenBusy(false);
-    }
-  }, [regenBusy]);
-
-  return () => {
+    return () => {
       if (volumeCommitTimerRef.current !== null) {
         window.clearTimeout(volumeCommitTimerRef.current);
       }
