@@ -51,6 +51,9 @@ fn make_test_config(dir: &PathBuf) -> DesktopConfig {
         tab_handoff_token: "test-tab-handoff-token-1234567890".to_string(),
         wireless_adb_enabled: false,
         wireless_adb_auto_connect: true,
+        universal_control_enabled: false,
+        universal_control_edge: "right".to_string(),
+        universal_control_sensitivity: 1.0,
         last_update_check_at: None,
         dismissed_update_version: None,
         active_target_id: None,
@@ -2733,6 +2736,186 @@ async fn webcam_core_starts_idle_and_rejects_unpaired_target() {
     let stop_res = core.webcam_stop().await;
     assert!(stop_res.ok);
     assert_eq!(core.get_snapshot().webcam.status, "idle");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn phone_mirror_vlm1_framing_annexb_parser_and_keymap() {
+    use crate::phone_mirror::*;
+
+    // 1. VLM1 header roundtrip & guards
+    let hdr = Vlm1Header {
+        codec: CODEC_H265,
+        flags: FLAG_CONFIG | FLAG_KEYFRAME,
+        width: 720,
+        height: 1600,
+        pts_us: 9_876_543,
+        payload_len: 128,
+    };
+    let raw = encode_vlm1_header(&hdr);
+    assert_eq!(decode_vlm1_header(&raw).unwrap(), hdr);
+
+    let mut bad_magic = raw;
+    bad_magic[0] = b'X';
+    assert!(decode_vlm1_header(&bad_magic).is_err());
+
+    // 2. Annex-B H.264 NAL parser emits SPS+PPS config, IDR keyframe, and delta slices
+    let mut parser = AnnexBStreamParser::new();
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x64, 0x00, 0x28]); // SPS (nal_type 7)
+    stream.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xEE, 0x3C, 0x80]); // PPS (nal_type 8)
+    stream.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21]); // IDR (nal_type 5)
+    stream.extend_from_slice(&[0, 0, 1, 0x41, 0x9A, 0x01, 0x02]);    // Non-IDR (nal_type 1)
+    let mut units = parser.push(&stream);
+    units.extend(parser.flush());
+    assert_eq!(units.len(), 3);
+    assert_eq!(units[0].flags, FLAG_CONFIG);
+    assert!(units[0].data.len() == 16);
+    assert_eq!(units[1].flags, FLAG_KEYFRAME);
+    assert_eq!(units[2].flags, 0);
+
+    // 3. wm size parser prefers Override size over Physical size, aligns video size to 16px
+    assert_eq!(
+        parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600"),
+        Some((720, 1600))
+    );
+    assert_eq!(parse_wm_size("Physical size: 1080x2400"), Some((1080, 2400)));
+    let (vw, vh) = compute_mirror_video_size(1080, 2400, 1280);
+    assert_eq!(vw % 16, 0);
+    assert_eq!(vh % 16, 0);
+    assert_eq!(vh, 1280);
+
+    // 4. DOM, Win32 VK, nav, meta, and shell-safe text escaping
+    assert_eq!(dom_key_to_android_keycode(Some("Enter"), None), Some(66));
+    assert_eq!(dom_key_to_android_keycode(Some("KeyA"), None), Some(29));
+    assert_eq!(dom_key_to_android_keycode(Some("Digit5"), None), Some(12));
+    assert_eq!(win_vk_to_android_keycode(0x0D), Some(66));
+    assert_eq!(win_vk_to_android_keycode(0x41), Some(29));
+    assert_eq!(nav_action_to_android_keycode("back"), Some(4));
+    assert_eq!(nav_action_to_android_keycode("home"), Some(3));
+    assert_eq!(nav_action_to_android_keycode("recents"), Some(187));
+    assert_ne!(build_android_meta_state(true, false, true), 0);
+    assert_eq!(escape_adb_input_text("hi vela;rm -rf"), "hi%svelarm%s-rf");
+}
+
+#[tokio::test]
+async fn phone_mirror_core_starts_idle_and_rejects_without_adb() {
+    let dir = temp_test_dir("mirror-core");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = crate::core::VelaCore::initialize_from_config(cfg);
+
+    let snap = core.get_snapshot();
+    assert!(!snap.phone_mirror.active);
+    assert_eq!(snap.phone_mirror.status, "idle");
+    assert!(snap.phone_mirror.stream_url.is_none());
+
+    // Stopping while idle is idempotent and leaves zero resources active
+    let stopped = core.mirror_stop();
+    assert!(!stopped.active);
+    assert_eq!(stopped.status, "idle");
+
+    // Screen-off toggle while idle fails cleanly
+    assert!(core.mirror_set_screen_off(true).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn universal_control_engine_edge_dwell_hysteresis_and_zero_idle() {
+    use crate::universal_control::*;
+    use crate::win32_native::ScreenBounds;
+    use std::time::{Duration, Instant};
+
+    let mon = ScreenBounds {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        scale_factor_x100: 100,
+    };
+
+    // 1. Corner deadzone protects window close [X] and taskbar corners
+    assert!(!UniversalControlEngine::is_at_trigger_edge(1919, 10, mon, UniversalControlEdge::Right));
+    assert!(!UniversalControlEngine::is_at_trigger_edge(1919, 1070, mon, UniversalControlEdge::Right));
+    assert!(UniversalControlEngine::is_at_trigger_edge(1919, 540, mon, UniversalControlEdge::Right));
+    assert!(UniversalControlEngine::is_at_trigger_edge(0, 540, mon, UniversalControlEdge::Left));
+
+    // 2. Right-edge dwell enters phone, suppresses drag, returns on hysteresis push
+    let mut eng = UniversalControlEngine::new(UniversalControlEdge::Right, 1.0, 1080, 2400);
+    let t0 = Instant::now();
+    // Holding left mouse button (dragging window/file) must never trigger Universal Control
+    assert_eq!(
+        eng.on_cursor_sample(1919, 540, true, mon, t0),
+        EdgeTransition::None
+    );
+    assert_eq!(
+        eng.on_cursor_sample(1919, 540, false, mon, t0),
+        EdgeTransition::None
+    );
+    // Still below dwell threshold
+    assert_eq!(
+        eng.on_cursor_sample(1919, 540, false, mon, t0 + Duration::from_millis(80)),
+        EdgeTransition::None
+    );
+    // Past dwell threshold -> enters phone near left edge at matched vertical ratio
+    let enter = eng.on_cursor_sample(
+        1919,
+        540,
+        false,
+        mon,
+        t0 + Duration::from_millis(EDGE_DWELL_MS + 20),
+    );
+    match enter {
+        EdgeTransition::EnterPhone { phone_x, phone_y, .. } => {
+            assert!(phone_x <= 20.0);
+            assert!((phone_y - 1200.0).abs() < 5.0);
+        }
+        other => panic!("expected EnterPhone, got {other:?}"),
+    }
+    assert!(eng.active);
+
+    // Move right onto phone screen
+    assert_eq!(
+        eng.on_move_delta(120, 40, mon, t0 + Duration::from_millis(300)),
+        EdgeTransition::None
+    );
+    assert!((eng.phone_x - 132.0).abs() < 0.5);
+
+    // Push back left past 0.0 -> accumulates return hysteresis -> returns cleanly to PC
+    assert_eq!(
+        eng.on_move_delta(-140, 0, mon, t0 + Duration::from_millis(350)),
+        EdgeTransition::None
+    );
+    let ret = eng.on_move_delta(-30, 0, mon, t0 + Duration::from_millis(380));
+    match ret {
+        EdgeTransition::ReturnToPc { pc_x, .. } => {
+            assert!(pc_x < 1919, "cursor must be nudged inward from edge");
+        }
+        other => panic!("expected ReturnToPc, got {other:?}"),
+    }
+    assert!(!eng.active);
+
+    // 3. Cooldown prevents immediate bounce back to phone
+    assert_eq!(
+        eng.on_cursor_sample(1919, 540, false, mon, t0 + Duration::from_millis(450)),
+        EdgeTransition::None
+    );
+
+    // 4. Core initializes Universal Control disabled (0 MB idle, zero hooks)
+    let dir = temp_test_dir("uc-core");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = crate::core::VelaCore::initialize_from_config(cfg);
+    let snap = core.get_snapshot();
+    assert!(!snap.universal_control.enabled);
+    assert!(!snap.universal_control.active);
+    assert_eq!(snap.universal_control.status, "disabled");
+    assert_eq!(snap.universal_control.edge, "right");
+
+    let left_snap = core.set_universal_control_edge("left");
+    assert_eq!(left_snap.edge, "left");
+    let sens_snap = core.set_universal_control_sensitivity(9.0);
+    assert_eq!(sens_snap.sensitivity, 2.5);
 
     let _ = fs::remove_dir_all(&dir);
 }
