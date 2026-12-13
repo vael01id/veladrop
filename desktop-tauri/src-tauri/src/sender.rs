@@ -203,7 +203,7 @@ impl BeamSender {
     fn schedule_outgoing_clear(&self, expected_gen: u64, delay_ms: u64) {
         let cb = self.on_outgoing.clone();
         let gen_counter = self.outgoing_gen.clone();
-        tokio::spawn(async move {
+        crate::core::spawn_bg(async move {
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             if gen_counter.load(Ordering::SeqCst) == expected_gen {
                 cb(None);
@@ -214,7 +214,7 @@ impl BeamSender {
     fn schedule_outgoing_batch_clear(&self, expected_gen: u64, delay_ms: u64) {
         let cb = self.on_outgoing_batch.clone();
         let gen_counter = self.outgoing_batch_gen.clone();
-        tokio::spawn(async move {
+        crate::core::spawn_bg(async move {
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             if gen_counter.load(Ordering::SeqCst) == expected_gen {
                 cb(None);

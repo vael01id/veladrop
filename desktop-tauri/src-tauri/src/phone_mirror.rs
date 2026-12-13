@@ -876,17 +876,23 @@ impl AdbControlBridge {
         if self.use_agent && self.power_ready {
             let _ = self.tx.send(format!("SCREEN {}", if on { 1 } else { 0 }));
         } else {
-            // Safe non-root fallback: dim backlight to minimum or restore auto-brightness
+            // Safe non-root fallback: dim backlight to minimum or restore mid-brightness.
+            // Use spawn_bg because set_screen_power is invoked from sync Tauri commands and WindowEvent callbacks.
             let adb = self.adb_path.clone();
             let serial = self.serial.clone();
-            tokio::spawn(async move {
-                let args: [&str; 6] = if on {
-                    ["-s", &serial, "shell", "settings", "put", "system screen_brightness 128"]
-                } else {
-                    ["-s", &serial, "shell", "settings", "put", "system screen_brightness 0"]
-                };
+            crate::core::spawn_bg(async move {
+                let brightness = if on { "128" } else { "0" };
                 let _ = spawn_adb_command(&adb)
-                    .args(args)
+                    .args([
+                        "-s",
+                        &serial,
+                        "shell",
+                        "settings",
+                        "put",
+                        "system",
+                        "screen_brightness",
+                        brightness,
+                    ])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

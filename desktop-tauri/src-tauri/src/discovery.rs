@@ -87,7 +87,7 @@ where
     let get_guest = Arc::new(get_guest_status);
     let on_change = Arc::new(on_peers_changed);
 
-    tokio::spawn(async move {
+    crate::core::spawn_bg(async move {
         let sock2 = match Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)) {
             Ok(s) => s,
             Err(_) => return,
@@ -164,7 +164,7 @@ where
                 let udp_s = udp_s.clone();
                 let cfg = cfg.clone();
                 let payload = build("vela_probe");
-                tokio::spawn(async move {
+                crate::core::spawn_bg(async move {
                     let (live_lan, _) = detect_local_ips();
                     let lan = if !live_lan.is_empty() {
                         live_lan
