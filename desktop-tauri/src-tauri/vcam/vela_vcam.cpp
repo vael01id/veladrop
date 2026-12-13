@@ -47,6 +47,7 @@ static constexpr uint32_t kShmMagic = 0x5643414Du; // "VCAM"
 static constexpr uint32_t kShmVersion = 1u;
 static constexpr uint32_t kMaxWidth = 1920u;
 static constexpr uint32_t kMaxHeight = 1080u;
+static constexpr uint32_t kMaxDim = 1920u;
 static constexpr size_t kShmHeaderOffset = 4096u;
 static constexpr size_t kShmSlotBytes = 3112960u; // align_up(1920*1080*3/2, 4096)
 static constexpr size_t kShmTotalBytes = kShmHeaderOffset + 2u * kShmSlotBytes;
@@ -81,10 +82,10 @@ struct VideoModeDesc {
 };
 
 static constexpr VideoModeDesc kVideoModes[] = {
-    {1920, 1080, 60},
+    {1280, 720, 30},
     {1920, 1080, 30},
     {1280, 720, 60},
-    {1280, 720, 30},
+    {1920, 1080, 60},
 };
 static constexpr uint32_t kVideoModeCount = sizeof(kVideoModes) / sizeof(kVideoModes[0]);
 
@@ -115,9 +116,11 @@ public:
     bool EnsureOpen() {
         if (m_view) {
             const auto* hdr = reinterpret_cast<const VelaVcamShmHeader*>(m_view);
-            if (hdr->magic == kShmMagic && hdr->version == kShmVersion) {
+            MemoryBarrier();
+            if (hdr->magic == kShmMagic && hdr->version == kShmVersion && hdr->active != 0) {
                 return true;
             }
+            // Previous session ended and deleted/deactivated the old SHM mapping; reopen fresh file.
             Close();
         }
         wchar_t path[MAX_PATH] = {};
@@ -184,7 +187,9 @@ public:
         uint32_t srcH = hdr->height;
         MemoryBarrier();
 
-        if (srcW < 16 || srcH < 16 || srcW > kMaxWidth || srcH > kMaxHeight || (srcW & 1u) || (srcH & 1u)) {
+        size_t srcBytes = static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * 3u / 2u;
+        if (srcW < 16 || srcH < 16 || srcW > kMaxDim || srcH > kMaxDim ||
+            (srcW & 1u) != 0 || (srcH & 1u) != 0 || srcBytes > kShmSlotBytes) {
             FillStandbyNv12(dst, dstW, dstH);
             return false;
         }
@@ -199,7 +204,7 @@ public:
         if (srcW == dstW && srcH == dstH) {
             std::memcpy(dst, src, static_cast<size_t>(dstW) * dstH * 3u / 2u);
         } else {
-            // Aspect-ratio preserving fit into dstW x dstH on Cool Slate-Obsidian background
+            // Aspect-ratio preserving letterbox/pillarbox on black (Y=16, UV=128) with even-aligned offsets
             FillStandbyNv12(dst, dstW, dstH);
             uint32_t fitW = dstW;
             uint32_t fitH = dstH;
@@ -212,30 +217,62 @@ public:
             }
             fitW &= ~1u;
             fitH &= ~1u;
-            if (fitW < 2) fitW = 2;
-            if (fitH < 2) fitH = 2;
+            if (fitW < 2u) fitW = 2u;
+            if (fitH < 2u) fitH = 2u;
+            if (fitW > dstW) fitW = dstW & ~1u;
+            if (fitH > dstH) fitH = dstH & ~1u;
             uint32_t offX = ((dstW - fitW) / 2u) & ~1u;
             uint32_t offY = ((dstH - fitH) / 2u) & ~1u;
 
+            // Fixed-point 8-bit bilinear Y scaling for crisp portrait/landscape aspect fit
+            const uint32_t stepX = (fitW > 1u)
+                ? static_cast<uint32_t>((static_cast<uint64_t>(srcW - 1u) << 8) / (fitW - 1u))
+                : 0u;
+            const uint32_t stepY = (fitH > 1u)
+                ? static_cast<uint32_t>((static_cast<uint64_t>(srcH - 1u) << 8) / (fitH - 1u))
+                : 0u;
+            const uint32_t maxSrcX = srcW - 1u;
+            const uint32_t maxSrcY = srcH - 1u;
+
             for (uint32_t y = 0; y < fitH; ++y) {
-                uint32_t sy = (y * srcH) / fitH;
-                const uint8_t* sRow = srcY + static_cast<size_t>(sy) * srcW;
+                uint32_t fy = y * stepY;
+                uint32_t sy0 = fy >> 8;
+                if (sy0 > maxSrcY) sy0 = maxSrcY;
+                uint32_t sy1 = (sy0 < maxSrcY) ? (sy0 + 1u) : maxSrcY;
+                uint32_t wy = fy & 0xFFu;
+                uint32_t invWy = 256u - wy;
+
+                const uint8_t* row0 = srcY + static_cast<size_t>(sy0) * srcW;
+                const uint8_t* row1 = srcY + static_cast<size_t>(sy1) * srcW;
                 uint8_t* dRow = dstY + static_cast<size_t>(offY + y) * dstW + offX;
+
                 for (uint32_t x = 0; x < fitW; ++x) {
-                    uint32_t sx = (x * srcW) / fitW;
-                    dRow[x] = sRow[sx];
+                    uint32_t fx = x * stepX;
+                    uint32_t sx0 = fx >> 8;
+                    if (sx0 > maxSrcX) sx0 = maxSrcX;
+                    uint32_t sx1 = (sx0 < maxSrcX) ? (sx0 + 1u) : maxSrcX;
+                    uint32_t wx = fx & 0xFFu;
+                    uint32_t invWx = 256u - wx;
+
+                    uint32_t top = row0[sx0] * invWx + row0[sx1] * wx;
+                    uint32_t bot = row1[sx0] * invWx + row1[sx1] * wx;
+                    dRow[x] = static_cast<uint8_t>((top * invWy + bot * wy + 32768u) >> 16);
                 }
             }
+
             uint32_t fitHalfH = fitH / 2u;
             uint32_t fitHalfW = fitW / 2u;
             uint32_t srcHalfW = srcW / 2u;
             uint32_t srcHalfH = srcH / 2u;
             for (uint32_t y = 0; y < fitHalfH; ++y) {
-                uint32_t sy = (y * srcHalfH) / fitHalfH;
+                uint32_t sy = static_cast<uint32_t>((static_cast<uint64_t>(y) * srcHalfH) / fitHalfH);
+                if (sy >= srcHalfH) sy = srcHalfH - 1u;
                 const uint8_t* sRow = srcUV + static_cast<size_t>(sy) * srcW;
                 uint8_t* dRow = dstUV + static_cast<size_t>(offY / 2u + y) * dstW + offX;
                 for (uint32_t x = 0; x < fitHalfW; ++x) {
-                    uint32_t sx = ((x * srcHalfW) / fitHalfW) * 2u;
+                    uint32_t sxIdx = static_cast<uint32_t>((static_cast<uint64_t>(x) * srcHalfW) / fitHalfW);
+                    if (sxIdx >= srcHalfW) sxIdx = srcHalfW - 1u;
+                    uint32_t sx = sxIdx * 2u;
                     dRow[x * 2u] = sRow[sx];
                     dRow[x * 2u + 1u] = sRow[sx + 1u];
                 }
@@ -246,9 +283,9 @@ public:
     }
 
     static void FillStandbyNv12(uint8_t* dst, uint32_t w, uint32_t h) {
-        // Cool Slate-Obsidian dark tone: Y=20, U=128, V=128
+        // Standard video black: Y=16, U=128, V=128
         size_t yBytes = static_cast<size_t>(w) * h;
-        std::memset(dst, 20, yBytes);
+        std::memset(dst, 16, yBytes);
         std::memset(dst + yBytes, 128, yBytes / 2u);
     }
 
@@ -422,9 +459,9 @@ public:
     }
 
     STDMETHODIMP RequestSample(IUnknown* pToken) override {
-        uint32_t w = 1920;
-        uint32_t h = 1080;
-        uint32_t fps = 60;
+        uint32_t w = 1280;
+        uint32_t h = 720;
+        uint32_t fps = 30;
         LARGE_INTEGER lastQpc{};
         uint64_t prevSeq = 0;
 
@@ -439,27 +476,28 @@ public:
         }
         w = m_width;
         h = m_height;
-        fps = m_fps > 0 ? m_fps : 60;
+        fps = m_fps > 0 ? m_fps : 30;
         lastQpc = m_lastSampleQpc;
         prevSeq = m_lastSentSeq;
         LeaveCriticalSection(&m_cs);
 
-        // Pace sample delivery cleanly without blocking shutdown
+        // Deliver immediately when a fresh frame_seq arrives; otherwise pace cleanly without blocking shutdown
         double frameMs = 1000.0 / static_cast<double>(fps);
+        if (frameMs > 50.0) frameMs = 50.0;
         if (lastQpc.QuadPart > 0 && m_qpcFreq.QuadPart > 0) {
             for (;;) {
                 if (m_shutdown.load(std::memory_order_acquire) ||
                     m_state.load(std::memory_order_acquire) != MF_STREAM_STATE_RUNNING) {
                     return MF_E_INVALIDREQUEST;
                 }
+                uint64_t curSeq = m_reader.PeekSeq();
+                if (curSeq != 0 && curSeq != prevSeq) break;
                 LARGE_INTEGER now{};
                 QueryPerformanceCounter(&now);
                 double elapsedMs = static_cast<double>(now.QuadPart - lastQpc.QuadPart) * 1000.0 /
                                    static_cast<double>(m_qpcFreq.QuadPart);
                 if (elapsedMs >= frameMs - 1.0) break;
-                uint64_t curSeq = m_reader.PeekSeq();
-                if (curSeq != 0 && curSeq != prevSeq && elapsedMs >= 4.0) break;
-                Sleep(2);
+                Sleep(1);
             }
         }
 
@@ -492,10 +530,7 @@ public:
         sample->AddBuffer(buf);
         buf->Release();
 
-        LONGLONG nowHns = MFGetSystemTime();
         LONGLONG durHns = 10000000LL / static_cast<LONGLONG>(fps);
-        sample->SetSampleTime(nowHns);
-        sample->SetSampleDuration(durHns);
         if (pToken) {
             sample->SetUnknown(MFSampleExtension_Token, pToken);
         }
@@ -509,6 +544,13 @@ public:
             sample->Release();
             return MF_E_SHUTDOWN;
         }
+        LONGLONG nowHns = MFGetSystemTime();
+        if (m_lastSampleTimeHns > 0 && nowHns <= m_lastSampleTimeHns) {
+            nowHns = m_lastSampleTimeHns + 10000LL; // +1ms strictly monotonic
+        }
+        m_lastSampleTimeHns = nowHns;
+        sample->SetSampleTime(nowHns);
+        sample->SetSampleDuration(durHns);
         m_lastSampleQpc = qpcNow;
         if (deliveredSeq != 0) m_lastSentSeq = deliveredSeq;
         hr = m_eventQueue->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, sample);
@@ -593,6 +635,7 @@ public:
         }
         m_state.store(MF_STREAM_STATE_RUNNING, std::memory_order_release);
         m_lastSampleQpc.QuadPart = 0;
+        m_lastSampleTimeHns = 0;
         HRESULT hr = m_eventQueue->QueueEventParamVar(MEStreamStarted, GUID_NULL, S_OK, pvarStart);
         LeaveCriticalSection(&m_cs);
         return hr;
@@ -630,11 +673,12 @@ private:
     IMFAttributes* m_attributes = nullptr;
     std::atomic<bool> m_shutdown{false};
     std::atomic<MF_STREAM_STATE> m_state{MF_STREAM_STATE_STOPPED};
-    uint32_t m_width = 1920;
-    uint32_t m_height = 1080;
-    uint32_t m_fps = 60;
+    uint32_t m_width = 1280;
+    uint32_t m_height = 720;
+    uint32_t m_fps = 30;
     LARGE_INTEGER m_qpcFreq{};
     LARGE_INTEGER m_lastSampleQpc{};
+    LONGLONG m_lastSampleTimeHns = 0;
     uint64_t m_lastSentSeq = 0;
     ShmFrameReader m_reader;
 };
