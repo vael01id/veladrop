@@ -65,11 +65,11 @@
 
 ---
 
-## Milestone 6 — Optional Permanent Wireless ADB Auto-Connect (Planned)
-- [ ] **One-Time Wireless Debugging Pairing + Persistent Auto-Reconnect (Optional Power-User Add-on, Non-Root)**:
+## Milestone 6: Optional Permanent Wireless ADB Auto-Connect (Completed)
+- [x] **One-Time Wireless Debugging Pairing + Persistent Auto-Reconnect (Optional Power-User Add-on, Non-Root)**:
   - Pairing sekali via Android 11+ Wireless Debugging (`_adb-tls-pairing._tcp` / 6-digit pairing code atau QR) menggunakan RSA keypair persisten di PC sehingga HP menyimpan trust PC secara permanen di *Paired devices*.
-  - Auto-discovery port acak `_adb-tls-connect._tcp.local` lewat mDNS daemon Rust di PC Vela (plus fallback endpoint dari companion Android) untuk otomatis `adb connect <ip>:<port>` begitu HP online di LAN — tanpa pernah ketik IP/port manual lagi.
-  - Opsional auto-grant `WRITE_SECURE_SETTINGS` (non-root, sekali saat pair awal) agar Vela Android dapat mencoba menyalakan ulang `adb_wifi_enabled` otomatis pasca-reboot/reconnect Wi-Fi (dengan fallback 1-tap Quick Settings tile jika ROM membatasi).
+  - Auto-discovery port acak `_adb-tls-connect._tcp.local` lewat mDNS daemon Rust di PC Vela (plus fallback endpoint Android NsdManager untuk Wi-Fi publik/router yang memblokir multicast) untuk otomatis `adb connect <ip>:<port>` begitu HP online di LAN, tanpa pernah ketik IP/port manual lagi.
+  - Opsional auto-grant `WRITE_SECURE_SETTINGS` (non-root, sekali saat pair awal) agar Vela Android dapat menyalakan ulang `adb_wifi_enabled` otomatis pasca-reboot/reconnect Wi-Fi (dengan fallback 1-tap Quick Settings tile jika ROM membatasi).
   - Terintegrasi rapi di menu `Actions [Ctrl K]` PC Tray (`Connect Wireless ADB`, status indicator) dan disembunyikan default (opt-in di Settings) agar UX end-user tetap bersih.
 
 ---
@@ -111,18 +111,18 @@
 
 ---
 
-## Milestone 10: Vela v3.0 Continuity Suite (Planned, Target Major Release v3.0.0)
-> Seluruh 6 fitur Continuity lintas Windows, Linux, dan Android di bawah ini dirancang tetap memegang DNA inti Vela: **0 MB overhead saat idle**, **100% lokal (zero cloud)**, dan **aman dari peringatan Play Protect**. Setelah seluruh milestone v2.x (5 sampai 9) dan 6 fitur ini tuntas serta terverifikasi, versi langsung lompat ke **`v3.0.0`**.
+## Milestone 10: Vela v3.0 Continuity Suite (Completed, Target Major Release v3.0.0)
+> Seluruh 6 fitur Continuity lintas Windows, Linux, dan Android di bawah ini dirancang tetap memegang DNA inti Vela: **0 MB overhead saat idle**, **100% lokal (zero cloud)**, dan **aman dari peringatan Play Protect**.
 
-- [ ] **1. Notification & OTP Mirroring + Quick Reply** (`0 MB` idle, `< 15 KB` overhead): mirror notifikasi HP (WA, Telegram, SMS/OTP) lewat `NotificationListenerService` + `RemoteInput` via socket TLS Vela -> tampil di kartu floating PC dengan 1-klik **Copy OTP** atau balas pesan langsung dari PC.
-- [ ] **2. Continuity Camera: Snap/Scan & Live Virtual Webcam HD** (`0 MB` idle, zero kernel driver EV/WHQL):
+- [x] **1. Notification & OTP Mirroring + Quick Reply** (`0 MB` idle, `< 15 KB` overhead): mirror notifikasi HP (WA, Telegram, SMS/OTP) lewat `NotificationListenerService` + `RemoteInput` via socket TLS Vela -> tampil di kartu floating PC dengan 1-klik **Copy OTP** atau balas pesan langsung dari PC.
+- [x] **2. Continuity Camera: Snap/Scan & Live Virtual Webcam HD** (`0 MB` idle, zero kernel driver EV/WHQL):
   - **Snap Photo & Document Scan-to-PC** (`< 30 KB`, zero driver/admin): trigger kamera bawaan HP (`ACTION_IMAGE_CAPTURE`, tanpa bloat library berat) dari PC Tray -> hasil foto/scan langsung masuk clipboard & `Save Folder` PC.
-  - **Live Virtual Webcam 1080p60 (Video-Only)** (`~30-50 ms` via LAN TLS Vela): stream `Camera2` + hardware `MediaCodec` H.264 -> GPU decode PC (`DXVA2` / `VAAPI`) -> tampil sebagai webcam sistem (Zoom, Meet, Discord, OBS, Browser) lewat **`MFCreateVirtualCamera`** user-mode COM DLL (Windows 11, opsional 1x UAC register), fallback **DirectShow User-Mode Filter** (Windows 10), dan **`v4l2loopback`** (Linux).
-- [ ] **3. Continuity Sketch & Signature-to-PC** (`0 MB` idle, `< 10 KB`): kanvas tanda tangan / sketsa ringan di Android (`Compose Canvas`) -> export PNG transparan langsung ke clipboard PC.
-- [ ] **4. On-Demand Phone Mirroring & Full Control** (`0 MB` idle, 60fps `~25-45 ms`, tanpa bundle FFmpeg): stream layar Android hardware `MediaCodec` (H.264/H.265) -> decode GPU PC (WebCodecs / DXVA2 / VAAPI) + kontrol penuh mouse/keyboard + opsi matikan layar HP, berjalan bersih & bebas flag Play Protect lewat **Milestone 6 (Permanent Wireless ADB opt-in)**.
-- [ ] **5. Real-Time Browser Tab Handoff** (`0 MB` idle, `< 20 KB`): ekstensi browser opsional ringan (Chrome/Edge/Firefox) + Android companion untuk menampilkan tab aktif sebagai 1 baris *"Continue on..."* di tray PC tanpa perlu klik Share manual.
-- [ ] **6. Universal Control & Wireless Trackpad Remote (2-Way PC <-> HP/Tablet)** (`0 MB` idle):
-  - **PC -> HP/Tablet**: geser kursor melewati tepi layar PC untuk langsung mengontrol & mengetik di HP/tablet di sebelahnya via Wireless ADB / BLE HID (opt-in).
+  - **Live Virtual Webcam 1080p60 (Video-Only)** (`~30-50 ms` via LAN TLS Vela): stream `Camera2` + hardware `MediaCodec` H.264 -> GPU decode PC (`DXVA2` / `VAAPI`) -> tampil sebagai webcam sistem (Zoom, Meet, Discord, OBS, Browser) lewat **`MFCreateVirtualCamera`** user-mode COM DLL (Windows 11, opsional 1x UAC register), fallback **DirectShow User-Mode Filter** (Windows 10), dan **`v4l2loopback`** (Linux), lengkap dengan toggle switch kamera, rotasi, torch, dan horizontal mirror tersinkronisasi.
+- [x] **3. Continuity Sketch & Signature-to-PC** (`0 MB` idle, `< 10 KB`): kanvas tanda tangan / sketsa ringan di Android (`Compose Canvas`) -> export PNG transparan langsung ke clipboard PC.
+- [x] **4. On-Demand Phone Mirroring & Full Control** (`0 MB` idle, 60fps `~25-45 ms`, tanpa bundle FFmpeg): stream layar Android hardware `MediaCodec` (H.264/H.265 via `VelaAdbAgent` dengan fallback otomatis `screenrecord`) -> decode GPU PC (WebCodecs `VideoDecoder`) pada window `#mirror` on-demand + kontrol penuh mouse/keyboard/scroll/nav + opsi matikan layar HP, berjalan bersih & bebas flag Play Protect lewat **Milestone 6 (Permanent Wireless ADB opt-in)**.
+- [x] **5. Real-Time Browser Tab Handoff** (`0 MB` idle, `< 20 KB`): ekstensi browser opsional ringan MV3 (`browser-extension/`, Chrome/Edge/Firefox) + Android companion untuk menampilkan tab aktif sebagai 1 baris *"Continue on..."* di tray PC & Android Home tanpa perlu klik Share manual.
+- [x] **6. Universal Control & Wireless Trackpad Remote (2-Way PC <-> HP/Tablet)** (`0 MB` idle):
+  - **PC -> HP/Tablet**: geser kursor melewati tepi layar PC (kiri/kanan, opt-in) untuk langsung mengontrol & mengetik di HP/tablet di sebelahnya via Wireless ADB (`VelaAdbAgent` `InputManager` + proteksi sudut + emergency release `Ctrl+Esc`/`Win`).
   - **HP -> PC Wireless Trackpad, Keyboard & Media Remote** (`< 15 KB`, zero video stream): jadikan layar HP sebagai touchpad presisi (1-jari gerak, tap klik kiri, 2-jari scroll/klik kanan), keyboard nirkabel, dan kontrol media/volume/lock PC via Win32 `SendInput` / Linux input backend.
 - *(Sidecar Extend Display di Windows sengaja dikecualikan dari target v3.0 karena membutuhkan Windows Virtual Display Driver bertanda tangan EV/WHQL.)*
 

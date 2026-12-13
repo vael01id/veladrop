@@ -21,7 +21,17 @@ Vela moves files, folders, and clipboard content directly between your devices o
 - **Two-Way Clipboard Sync & Text Selection Beam**: Sync copied text and images automatically across paired devices, push manually with a shortcut, or select any text on Android and tap **Vela** in the text-selection menu (`PROCESS_TEXT`) for 1-tap clipboard beaming.
 - **Flexible Pairing & Guest Sharing**: Automatic LAN discovery, BLE proximity detection, Android NFC HCE tap-to-pair, manual IP/Tailscale pairing, `Everyone (10m)` guest mode, and **Web Drop QR** so any device with a browser can send or receive without installing the app.
 - **Smart Incoming Organization & Custom Save Folder**: Optional auto-sorting into `Images`, `Videos`, `Documents`, and `Archives`, live custom **Save Folder** selection on Windows (across drives without restart), and drag-out support directly from incoming cards.
-- **Keyboard-First Desktop Tray**: Compact slate-obsidian tray launcher with live device filtering, quick actions, and full keyboard navigation.
+- **Keyboard-First Desktop Tray & Continuity Hub**: Compact Cool Slate-Obsidian tray launcher with live device filtering, quick actions, 3x2 Continuity Hub, and full keyboard navigation.
+
+### Vela v3.0 Continuity Suite (`0 MB` Idle, 100% Local)
+
+- **Notification & OTP Mirroring + Quick Reply**: Mirror Android notifications to floating PC cards with 1-click **Copy OTP** and inline message reply via `NotificationListenerService` + `RemoteInput`.
+- **Continuity Camera (Snap/Scan + Live Virtual Webcam HD)**: Trigger phone camera for instant Snap Photo, Document Scan, or live hardware-accelerated H.264 virtual webcam (`MFCreateVirtualCamera` on Windows 11, DirectShow on Windows 10, `v4l2loopback` on Linux) with synced horizontal mirror, rotation, camera switch, and torch controls.
+- **Continuity Sketch & Signature-to-PC**: Lightweight Jetpack Compose drawing/signature canvas on Android that beams transparent PNGs straight into your PC clipboard.
+- **On-Demand Phone Mirroring & Full Control**: Opt-in scrcpy-style phone mirroring over Milestone 6 Permanent Wireless ADB (hardware `MediaCodec` H.264/H.265 -> PC WebCodecs GPU decode, zero FFmpeg bundle) with full mouse/keyboard/scroll/nav control and physical phone screen-off toggle.
+- **Real-Time Browser Tab Handoff**: Optional lightweight MV3 browser extension (`browser-extension/`) + Android companion displaying a 1-line *"Continue on..."* handoff strip.
+- **2-Way Universal Control & Wireless Trackpad**: Slide your PC cursor past the left/right screen edge to control and type on your paired phone over Wireless ADB (opt-in, `Ctrl+Esc` / `Win` instant return), or use your Android screen as a precision touchpad, keyboard, and media remote for your PC.
+- **Permanent Wireless ADB Auto-Connect (Opt-In)**: One-time Android 11+ Wireless Debugging QR/6-digit pairing with pure-Rust mDNS + Android NsdManager auto-discovery and automatic reconnect.
 
 ---
 
@@ -114,7 +124,8 @@ For APT, DNF, AUR, Flatpak, and Linux CLI flags (`--background`, `--toggle-popov
 | Path | Description |
 | --- | --- |
 | `desktop-tauri/` | Active Windows & Linux desktop app (Pure Rust backend + headless Linux daemon, on-demand Tauri v2 React + TypeScript UI) |
-| `android/` | Android app (Kotlin, Jetpack Compose, Foreground Service, NFC HCE, BLE proximity, Quick Beam overlay) |
+| `android/` | Android app (Kotlin, Jetpack Compose, Foreground Service, NFC HCE, BLE proximity, Quick Beam overlay, Continuity & ADB Agent) |
+| `browser-extension/` | Optional lightweight MV3 browser extension (Chrome/Edge/Firefox) for real-time tab handoff |
 | `linux/` | Legacy standalone GTK4 / libadwaita Linux client |
 | `packaging/` | Linux `.deb`, `.rpm`, Arch `PKGBUILD`, Flatpak manifests, and publishing docs |
 | `shared/` | Shared protocol types and specs |
