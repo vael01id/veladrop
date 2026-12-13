@@ -21,14 +21,14 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,36 +37,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import com.veladrop.app.BuildConfig
 import com.veladrop.app.data.PendingGuestRequest
 import com.veladrop.app.data.QuickBeamItem
-import com.veladrop.app.data.UpdatePhase
-import com.veladrop.app.data.UpdateUiState
-import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.net.NetworkUtils
 import com.veladrop.app.net.NfcPairUriCodec
 import com.veladrop.app.net.NfcStatus
 import com.veladrop.app.net.WebDropUiState
 import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.protocol.ProtocolConstants
 import com.veladrop.app.ui.components.CelestialDialog
-import com.veladrop.app.ui.components.CelestialPalette
-import com.veladrop.app.ui.components.CelestialSwitch
 import com.veladrop.app.ui.components.CelestialTextField
 import com.veladrop.app.ui.components.PearlPrimaryButton
 import com.veladrop.app.ui.components.QuietGlassButton
-import com.veladrop.app.ui.components.celestialIslandSurface
 import com.veladrop.app.ui.haptics.VelaHaptics
 import com.veladrop.app.ui.theme.HmosTheme
-import kotlin.math.roundToInt
 
 @Composable
 internal fun GuidedPermissionDialog(
@@ -78,7 +68,7 @@ internal fun GuidedPermissionDialog(
     CelestialDialog(
         onDismissRequest = onDismiss,
         title = "Set up Vela",
-        subtitle = "Allow these so Celestial Portal, notifications, and nearby discovery work automatically.",
+        subtitle = "Optional permissions for floating drop portal and smooth delivery.",
         actions = {
             QuietGlassButton(text = "Later", height = 36.dp, onClick = onDismiss)
             if (nextMissing != null) {
@@ -90,17 +80,22 @@ internal fun GuidedPermissionDialog(
             }
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             permissions.forEach { perm ->
-                val rowShape = RoundedCornerShape(14.dp)
+                val rowShape = RoundedCornerShape(13.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(rowShape)
-                        .background(palette.backgroundElevated)
+                        .background(palette.pillSurface)
                         .border(
                             0.75.dp,
-                            if (perm.granted) palette.onlineDot.copy(alpha = 0.24f) else palette.hairline,
+                            if (perm.granted) palette.liquidRimTop else palette.hairline,
                             rowShape,
                         )
                         .clickable(enabled = !perm.granted) { perm.onGrant() }
@@ -111,8 +106,8 @@ internal fun GuidedPermissionDialog(
                     Icon(
                         imageVector = if (perm.granted) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
                         contentDescription = perm.label,
-                        tint = if (perm.granted) palette.onlineDot else palette.queueText,
-                        modifier = Modifier.size(18.dp),
+                        tint = if (perm.granted) palette.textPrimary else palette.textSecondary,
+                        modifier = Modifier.size(17.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -131,8 +126,8 @@ internal fun GuidedPermissionDialog(
                         }
                     }
                     Text(
-                        text = if (perm.granted) "Done" else "Allow",
-                        color = if (perm.granted) palette.onlineDot else palette.accentSoft,
+                        text = if (perm.granted) "On" else "Allow",
+                        color = if (perm.granted) palette.textSecondary else palette.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -154,26 +149,31 @@ internal fun TapToPickTargetDialog(
     CelestialDialog(
         onDismissRequest = onDismiss,
         title = "Send \"${item.label}\"",
-        subtitle = "Choose a paired device or long-press and glide upward.",
+        subtitle = "Choose a paired device.",
         actions = {
             QuietGlassButton(text = "Cancel", height = 36.dp, onClick = onDismiss)
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             pairedPeers.forEach { dev ->
-                val shape = RoundedCornerShape(15.dp)
+                val shape = RoundedCornerShape(13.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(shape)
-                        .background(Color(0xFF0B111E))
+                        .background(palette.pillSurface)
                         .border(0.75.dp, palette.hairline, shape)
                         .clickable {
                             onDismiss()
                             haptics.suctionThud()
                             onBeamQuickItem(item, dev)
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -186,21 +186,21 @@ internal fun TapToPickTargetDialog(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (dev.online) palette.onlineDot else Color(0x38FFFFFF)),
+                                .background(if (dev.online) palette.onlineDot else palette.textMuted),
                         )
                         Text(
                             text = dev.name,
                             color = palette.textPrimary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
+                            fontSize = 13.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Text(
                         text = if (dev.online) "Online" else "Offline",
-                        color = if (dev.online) palette.accentSoft else palette.queueText,
-                        fontSize = 12.sp,
+                        color = if (dev.online) palette.textPrimary else palette.textMuted,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
@@ -221,8 +221,8 @@ internal fun PairByIpDialog(
 
     CelestialDialog(
         onDismissRequest = { if (!probing) onDismiss() },
-        title = "Pair via IP / Tailscale",
-        subtitle = "Enter a Tailscale IP (100.x.y.z) or LAN IP. Port is optional (probes :3102 & :3103).",
+        title = "Pair by Address",
+        subtitle = "Enter a local Wi-Fi or Tailscale IP address.",
         actions = {
             QuietGlassButton(
                 text = "Cancel",
@@ -231,7 +231,7 @@ internal fun PairByIpDialog(
                 onClick = onDismiss,
             )
             PearlPrimaryButton(
-                text = if (probing) "Probing…" else "Pair",
+                text = if (probing) "Connecting..." else "Pair",
                 enabled = !probing && ipInput.trim().isNotEmpty(),
                 height = 36.dp,
                 onClick = {
@@ -249,7 +249,12 @@ internal fun PairByIpDialog(
             )
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             CelestialTextField(
                 value = ipInput,
                 onValueChange = {
@@ -268,11 +273,11 @@ internal fun PairByIpDialog(
                     CircularProgressIndicator(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
-                        color = palette.accentSoft,
+                        color = palette.textPrimary,
                     )
                     Text(
-                        text = "Probing Vela peer…",
-                        color = palette.accentSoft,
+                        text = "Looking for Vela device...",
+                        color = palette.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -289,373 +294,140 @@ internal fun PairByIpDialog(
 }
 
 @Composable
-internal fun HomeSettingsDialog(
-    currentDeviceName: String,
-    currentToken: String,
-    currentLanServer: String,
-    currentTsServer: String,
-    permissions: List<PermissionStatusItem>,
-    updateState: UpdateUiState = UpdateUiState(),
-    soundEnabled: Boolean = VelaConfig.DEFAULT_SOUND_ENABLED,
-    soundVolume: Int = VelaConfig.DEFAULT_SOUND_VOLUME,
-    clipboardSoundEnabled: Boolean = VelaConfig.DEFAULT_CLIPBOARD_SOUND_ENABLED,
-    onToggleSoundEnabled: (Boolean) -> Unit = {},
-    onChangeSoundVolume: (Int) -> Unit = {},
-    onPreviewSoundVolume: (Int) -> Unit = {},
-    onToggleClipboardSound: (Boolean) -> Unit = {},
-    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
-    onCheckForUpdates: () -> Unit = {},
-    onDownloadOrInstallUpdate: () -> Unit = {},
-    onSaveSettings: (deviceName: String, token: String, lan: String, ts: String) -> Unit,
-    wirelessAdbOptIn: Boolean = false,
-    onToggleWirelessAdbOptIn: (Boolean) -> Unit = {},
-    onNotifyWirelessAdbPcScan: () -> Unit = {},
-    onSimulateIncomingPreview: () -> Unit,
+internal fun DeviceDetailsDialog(
+    device: DeviceRecord,
+    showNfcStickerAction: Boolean,
+    onSendTab: () -> Unit,
+    onWriteNfcSticker: () -> Unit,
+    onRequestUnpair: () -> Unit,
+    onCopyText: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = HmosTheme.colors
-    var devName by remember { mutableStateOf(currentDeviceName) }
-    var tok by remember { mutableStateOf(currentToken) }
-    var lan by remember { mutableStateOf(currentLanServer) }
-    var ts by remember { mutableStateOf(currentTsServer) }
+    val routeName = when {
+        !device.online -> "Offline"
+        device.route == ProtocolConstants.VIA_DIRECT_TAILSCALE ||
+            (device.lanIp.isBlank() && device.tailscaleIp.isNotBlank()) -> "Tailscale"
+        else -> "Local Wi-Fi (LAN)"
+    }
+    val shape = RoundedCornerShape(13.dp)
 
     CelestialDialog(
         onDismissRequest = onDismiss,
-        title = "Vela Settings",
-        subtitle = "Local identity and optional relay fallback.",
+        title = device.name,
+        subtitle = if (device.online) "Paired device online" else "Paired device offline",
         actions = {
             QuietGlassButton(text = "Close", height = 36.dp, onClick = onDismiss)
-            PearlPrimaryButton(
-                text = "Save",
-                height = 36.dp,
-                onClick = {
-                    onDismiss()
-                    onSaveSettings(devName, tok, lan, ts)
-                },
-            )
         },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 8.dp),
+                .padding(bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CelestialTextField(value = devName, onValueChange = { devName = it }, label = "Device Name")
-            CelestialTextField(value = lan, onValueChange = { lan = it }, label = "Optional Relay Server (host:port)")
-            CelestialTextField(value = ts, onValueChange = { ts = it }, label = "Optional Fallback Relay")
-            CelestialTextField(value = tok, onValueChange = { tok = it }, label = "Optional Relay Token")
-            val optionalSettingsPerms = permissions.filter { it.id == "overlay" || it.id == "battery" || it.id == "legacy_storage" }
-            if (optionalSettingsPerms.isNotEmpty()) {
-                Spacer(Modifier.height(2.dp))
-                optionalSettingsPerms.forEach { perm ->
-                    val rowShape = RoundedCornerShape(12.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(rowShape)
-                            .background(palette.backgroundElevated)
-                            .border(0.75.dp, palette.hairline, rowShape)
-                            .clickable(enabled = !perm.granted) { perm.onGrant() }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (perm.id == "overlay") "Celestial Portal & Edge Pill" else perm.label,
-                                color = palette.textPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = perm.description,
-                                color = palette.textSecondary,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
-                                maxLines = 2,
-                            )
-                        }
-                        Text(
-                            text = if (perm.granted) "On" else "Enable",
-                            color = if (perm.granted) palette.textSecondary else palette.textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "Audio",
-                color = palette.textSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.4.sp,
-                modifier = Modifier.padding(start = 2.dp),
-            )
-            val audioCardShape = RoundedCornerShape(12.dp)
-            val clampedVolume = VelaConfig.clampSoundVolume(soundVolume)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(audioCardShape)
-                    .background(palette.backgroundElevated)
-                    .border(0.75.dp, palette.hairline, audioCardShape),
+                    .clip(shape)
+                    .background(palette.pillSurface)
+                    .border(0.75.dp, palette.hairline, shape),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleSoundEnabled(!soundEnabled) }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Portal Sounds",
-                            color = palette.textPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "Tactile chimes for portals and transfers",
-                            color = palette.textSecondary,
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            maxLines = 2,
-                        )
-                    }
-                    CelestialSwitch(
-                        checked = soundEnabled,
-                        onCheckedChange = onToggleSoundEnabled,
-                    )
+                DetailInfoRow("Route", routeName)
+                if (device.lanIp.isNotBlank()) {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), thickness = 0.6.dp, color = palette.hairline)
+                    DetailInfoRow("LAN Address", "${device.lanIp}:${device.httpPort}", onCopy = { onCopyText(device.lanIp) })
                 }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    thickness = 0.6.dp,
-                    color = palette.hairline,
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .alpha(if (soundEnabled) 1f else 0.42f)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Volume",
-                            color = palette.textPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "$clampedVolume%",
-                            color = palette.textSecondary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Slider(
-                        value = clampedVolume.toFloat(),
-                        onValueChange = { raw ->
-                            val next = VelaConfig.clampSoundVolume(raw.roundToInt())
-                            if (next != clampedVolume) {
-                                onChangeSoundVolume(next)
-                            }
-                        },
-                        onValueChangeFinished = {
-                            if (soundEnabled) {
-                                onPreviewSoundVolume(clampedVolume)
-                            }
-                        },
-                        valueRange = 0f..100f,
-                        enabled = soundEnabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = palette.pearlBg,
-                            activeTrackColor = palette.pearlBg,
-                            inactiveTrackColor = Color(0xFF2B3140),
-                            activeTickColor = Color.Transparent,
-                            inactiveTickColor = Color.Transparent,
-                            disabledThumbColor = palette.textMuted,
-                            disabledActiveTrackColor = palette.textMuted,
-                            disabledInactiveTrackColor = Color(0xFF1E2330),
-                            disabledActiveTickColor = Color.Transparent,
-                            disabledInactiveTickColor = Color.Transparent,
-                        ),
-                    )
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    thickness = 0.6.dp,
-                    color = palette.hairline,
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .alpha(if (soundEnabled) 1f else 0.42f)
-                        .clickable(enabled = soundEnabled) {
-                            onToggleClipboardSound(!clipboardSoundEnabled)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Clipboard Sync Sound",
-                            color = palette.textPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "Soft tick on clipboard sync",
-                            color = palette.textSecondary,
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            maxLines = 2,
-                        )
-                    }
-                    CelestialSwitch(
-                        checked = clipboardSoundEnabled,
-                        onCheckedChange = onToggleClipboardSound,
-                        enabled = soundEnabled,
-                    )
+                if (device.tailscaleIp.isNotBlank()) {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp), thickness = 0.6.dp, color = palette.hairline)
+                    DetailInfoRow("Tailscale IP", device.tailscaleIp, onCopy = { onCopyText(device.tailscaleIp) })
                 }
             }
 
-            Spacer(Modifier.height(2.dp))
-            val updateRowShape = RoundedCornerShape(12.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(updateRowShape)
-                    .background(palette.backgroundElevated)
-                    .border(0.75.dp, palette.hairline, updateRowShape)
-                    .clickable { onToggleAutoCheckUpdates(!updateState.autoCheckEnabled) }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Automatic Update Checks",
-                        color = palette.textPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = "Check once every 24h (off for 100% offline)",
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 2,
-                    )
-                }
-                CelestialSwitch(
-                    checked = updateState.autoCheckEnabled,
-                    onCheckedChange = onToggleAutoCheckUpdates,
+            if (device.kind.equals("pc", ignoreCase = true) && device.online) {
+                QuietGlassButton(
+                    text = "Send Browser Tab",
+                    icon = Icons.Rounded.Link,
+                    height = 36.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        onDismiss()
+                        onSendTab()
+                    },
                 )
             }
 
-            val updateBusy = updateState.phase == UpdatePhase.CHECKING ||
-                updateState.phase == UpdatePhase.DOWNLOADING ||
-                updateState.phase == UpdatePhase.VERIFYING
-            val updateStatusText = when (updateState.phase) {
-                UpdatePhase.CHECKING -> "Checking..."
-                UpdatePhase.UP_TO_DATE -> "Up to date"
-                UpdatePhase.AVAILABLE -> "v${updateState.availableRelease?.version.orEmpty()} available"
-                UpdatePhase.DOWNLOADING -> "Downloading ${updateState.downloadPct}%"
-                UpdatePhase.VERIFYING -> "Verifying SHA-256..."
-                UpdatePhase.READY_TO_INSTALL -> "v${updateState.availableRelease?.version.orEmpty()} ready to install"
-                UpdatePhase.ERROR -> updateState.statusMessage?.takeIf { it.isNotBlank() } ?: "Check failed"
-                UpdatePhase.IDLE -> "Tap to check"
-            }
-            val updateActionText = when (updateState.phase) {
-                UpdatePhase.AVAILABLE -> "Update"
-                UpdatePhase.READY_TO_INSTALL -> "Install"
-                UpdatePhase.CHECKING -> "Checking"
-                UpdatePhase.DOWNLOADING -> "${updateState.downloadPct}%"
-                UpdatePhase.VERIFYING -> "Verifying"
-                else -> "Check"
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(updateRowShape)
-                    .background(palette.backgroundElevated)
-                    .border(0.75.dp, palette.hairline, updateRowShape)
-                    .clickable(enabled = !updateBusy) {
-                        if (updateState.phase == UpdatePhase.AVAILABLE ||
-                            updateState.phase == UpdatePhase.READY_TO_INSTALL
-                        ) {
-                            onDownloadOrInstallUpdate()
-                        } else {
-                            onCheckForUpdates()
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Check for Updates",
-                        color = palette.textPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME} · $updateStatusText",
-                        color = if (updateState.phase == UpdatePhase.ERROR) palette.error else palette.textSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = updateActionText,
-                    color = if (updateBusy) palette.textSecondary else palette.textPrimary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+            if (showNfcStickerAction) {
+                QuietGlassButton(
+                    text = "Write NFC Sticker",
+                    icon = Icons.Rounded.Nfc,
+                    height = 36.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        onDismiss()
+                        onWriteNfcSticker()
+                    },
                 )
             }
 
-            Spacer(Modifier.height(2.dp))
-            WirelessAdbSettingsSection(
-                enabled = wirelessAdbOptIn,
-                onToggleEnabled = onToggleWirelessAdbOptIn,
-                onNotifyPcScan = onNotifyWirelessAdbPcScan,
-            )
             QuietGlassButton(
-                text = "Preview Celestial Incoming Portal",
-                iconTint = palette.accentSoft,
-                textColor = palette.accentSoft,
+                text = "Unpair Device",
+                icon = Icons.Rounded.LinkOff,
+                iconTint = palette.error,
+                textColor = palette.error,
                 height = 36.dp,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     onDismiss()
-                    onSimulateIncomingPreview()
+                    onRequestUnpair()
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun DetailInfoRow(
+    label: String,
+    value: String,
+    onCopy: (() -> Unit)? = null,
+) {
+    val palette = HmosTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = onCopy != null) { onCopy?.invoke() }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            color = palette.textSecondary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = value,
+                color = palette.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onCopy != null) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy",
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
         }
     }
 }
@@ -692,17 +464,14 @@ internal fun WebDropQrDialog(
     } else {
         webDropState.pin
     }
+
     CelestialDialog(
         onDismissRequest = onDismiss,
-        title = "Web Drop · Offline QR",
+        title = "Web Drop",
         subtitle = if (webDropState.active) {
-            if (effectiveTailscale) {
-                "Scan on any Tailscale device to open Web Drop in a browser."
-            } else {
-                "Scan on any phone or PC on the same Wi-Fi, no app required."
-            }
+            if (effectiveTailscale) "Scan from any Tailscale browser." else "Scan on the same Wi-Fi, no app needed."
         } else {
-            "Start a temporary 15-minute browser drop page over local Wi-Fi."
+            "Temporary 15-minute browser drop page."
         },
         actions = {
             if (webDropState.active) {
@@ -741,13 +510,13 @@ internal fun WebDropQrDialog(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFFF5F7FA))
+                        .background(palette.pearlBg)
                         .padding(10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     OfflineQrCanvas(
                         content = dropQrUrl,
-                        modifier = Modifier.size(184.dp),
+                        modifier = Modifier.size(180.dp),
                     )
                 }
 
@@ -758,7 +527,7 @@ internal fun WebDropQrDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(segShape)
-                            .background(palette.backgroundElevated)
+                            .background(palette.pillSurface)
                             .border(0.75.dp, palette.hairline, segShape)
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -776,12 +545,10 @@ internal fun WebDropQrDialog(
                         ) {
                             Text(
                                 text = "LAN",
-                                color = if (lanSelected) {
-                                    palette.pearlInk
-                                } else if (lanEnabled) {
-                                    palette.textSecondary
-                                } else {
-                                    palette.textMuted
+                                color = when {
+                                    lanSelected -> palette.pearlInk
+                                    lanEnabled -> palette.textSecondary
+                                    else -> palette.textMuted
                                 },
                                 fontSize = 12.sp,
                                 fontWeight = if (lanSelected) FontWeight.SemiBold else FontWeight.Medium,
@@ -809,33 +576,33 @@ internal fun WebDropQrDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.backgroundElevated)
-                        .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(palette.pillSurface)
+                        .border(0.75.dp, palette.hairline, RoundedCornerShape(13.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("6-Digit PIN", color = palette.textSecondary, fontSize = 10.5.sp)
+                        Text("PIN", color = palette.textSecondary, fontSize = 10.5.sp)
                         Text(
                             text = formattedPin,
                             color = palette.textPrimary,
-                            fontSize = 20.sp,
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 2.sp,
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(Color(0xFF232936))
-                            .border(0.8.dp, Color(0x24FFFFFF), RoundedCornerShape(99.dp))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.card)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(999.dp))
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text(
                             text = "${formatCountdownMmSs(webDropRemainingSec)} left",
-                            color = palette.accentSoft,
+                            color = palette.textPrimary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -845,9 +612,9 @@ internal fun WebDropQrDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(palette.backgroundElevated)
-                        .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(palette.pillSurface)
+                        .border(0.75.dp, palette.hairline, RoundedCornerShape(13.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -872,7 +639,6 @@ internal fun WebDropQrDialog(
                 QuietGlassButton(
                     text = "Share File to Browser",
                     icon = Icons.Rounded.UploadFile,
-                    iconTint = palette.accentSoft,
                     height = 38.dp,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onPickWebDropFiles,
@@ -889,7 +655,7 @@ internal fun WebDropQrDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Ready in Browser (${webDropState.sharedFiles.size}) · Auto-synced",
+                                text = "Shared (${webDropState.sharedFiles.size})",
                                 color = palette.textSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
@@ -898,13 +664,13 @@ internal fun WebDropQrDialog(
                                 text = "Clear all",
                                 color = palette.textSecondary,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
                                         webDropState.sharedFiles.forEach { onRemoveWebDropFile(it.id) }
                                     }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
                             )
                         }
                         webDropState.sharedFiles.forEach { file ->
@@ -912,7 +678,7 @@ internal fun WebDropQrDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(palette.backgroundElevated)
+                                    .background(palette.pillSurface)
                                     .border(0.6.dp, palette.hairline, RoundedCornerShape(12.dp))
                                     .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -965,7 +731,7 @@ internal fun GuestRequestFallbackDialog(
     CelestialDialog(
         onDismissRequest = { onRespondGuestRequest(request.transferId, false) },
         title = "${request.fromName} (Guest)",
-        subtitle = "Wants to send a one-time file. Device will not be paired.",
+        subtitle = "One-time file request. Device will not be paired.",
         actions = {
             QuietGlassButton(
                 text = "Decline",
@@ -983,9 +749,9 @@ internal fun GuestRequestFallbackDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.backgroundElevated)
-                .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(13.dp))
+                .background(palette.pillSurface)
+                .border(0.75.dp, palette.hairline, RoundedCornerShape(13.dp))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -1015,7 +781,7 @@ internal fun UnpairConfirmDialog(
     CelestialDialog(
         onDismissRequest = onDismiss,
         title = "Unpair ${target.name}?",
-        subtitle = "This device will be removed from your Celestial Portal until paired again.",
+        subtitle = "You can pair this device again anytime.",
         actions = {
             QuietGlassButton(text = "Cancel", height = 36.dp, onClick = onDismiss)
             PearlPrimaryButton(
@@ -1038,27 +804,37 @@ internal fun WriteNfcStickerDialog(
     nfcWriteSuccess: Boolean,
     onDismiss: () -> Unit,
 ) {
+    val palette = HmosTheme.colors
     val pairUriPreview = remember(target.deviceId, target.lanIp, target.tailscaleIp, target.httpPort) {
         NfcPairUriCodec.buildPairUri(target)
     }
-    Dialog(onDismissRequest = onDismiss) {
+    CelestialDialog(
+        onDismissRequest = onDismiss,
+        title = "Write NFC Sticker",
+        subtitle = target.name,
+        actions = {
+            if (nfcWriteSuccess) {
+                PearlPrimaryButton(text = "Done", height = 36.dp, onClick = onDismiss)
+            } else {
+                QuietGlassButton(text = "Cancel", height = 36.dp, onClick = onDismiss)
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(22.dp, RoundedCornerShape(26.dp), ambientColor = Color.Black.copy(alpha = 0.55f))
-                .celestialIslandSurface(cornerRadius = 26.dp, rimBoost = 1.15f)
-                .padding(horizontal = 20.dp, vertical = 22.dp),
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(50.dp)
                     .clip(CircleShape)
-                    .background(CelestialPalette.QuietButtonBg)
+                    .background(palette.pillSurface)
                     .border(
                         1.dp,
-                        if (nfcWriteSuccess) Color(0x38FFFFFF) else CelestialPalette.RimShoulder,
+                        if (nfcWriteSuccess) palette.pearlBg else palette.hairline,
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
@@ -1066,49 +842,33 @@ internal fun WriteNfcStickerDialog(
                 Icon(
                     imageVector = if (nfcWriteSuccess) Icons.Rounded.Check else Icons.Rounded.Nfc,
                     contentDescription = "Write NFC Sticker",
-                    tint = if (nfcWriteSuccess) CelestialPalette.Starlight else CelestialPalette.IceCyanLight,
-                    modifier = Modifier.size(26.dp),
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(24.dp),
                 )
             }
             Text(
-                text = "Write NFC Sticker · ${target.name}",
-                color = CelestialPalette.TextPrimary,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
                 text = when {
                     nfcWriteStatus != null -> nfcWriteStatus
-                    nfcStatus == NfcStatus.NFC_OFF -> "Turn on NFC in system settings, then hold a blank NTAG213/215 sticker near phone."
-                    else -> "Hold a blank NTAG213/215 sticker near phone..."
+                    nfcStatus == NfcStatus.NFC_OFF -> "Turn on NFC, then hold a blank NTAG213/215 sticker near your phone."
+                    else -> "Hold a blank NTAG213/215 sticker near your phone..."
                 },
-                color = if (nfcWriteSuccess) CelestialPalette.IceCyanLight else CelestialPalette.TextSecondary,
+                color = if (nfcWriteSuccess) palette.textPrimary else palette.textSecondary,
                 fontSize = 12.5.sp,
             )
             Text(
                 text = pairUriPreview,
-                color = CelestialPalette.TextSecondary.copy(alpha = 0.72f),
+                color = palette.textMuted,
                 fontSize = 10.5.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CelestialPalette.QuietButtonBg)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(palette.pillSurface)
+                    .border(0.7.dp, palette.hairline, RoundedCornerShape(11.dp))
                     .padding(horizontal = 10.dp, vertical = 7.dp),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                if (nfcWriteSuccess) {
-                    PearlPrimaryButton(text = "Done", height = 36.dp, onClick = onDismiss)
-                } else {
-                    QuietGlassButton(text = "Cancel", height = 36.dp, onClick = onDismiss)
-                }
-            }
+            Spacer(Modifier.height(2.dp))
         }
     }
 }

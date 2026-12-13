@@ -46,34 +46,34 @@ internal fun WirelessAdbSettingsSection(
         if (enabled) WirelessAdbHelper.isWirelessDebuggingEnabled(context) else false
     }
 
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(14.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(palette.backgroundElevated)
+            .background(palette.pillSurface)
             .border(0.75.dp, palette.hairline, cardShape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onToggleEnabled(!enabled) }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Wireless ADB Helper (Opt-in)",
+                    text = "Wireless ADB Helper",
                     color = palette.textPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = "Hidden by default, non-root companion for PC auto-connect",
+                    text = "Opt-in helper for PC auto-connect",
                     color = palette.textSecondary,
                     fontSize = 11.sp,
-                    lineHeight = 14.sp,
+                    maxLines = 1,
                 )
             }
             CelestialSwitch(

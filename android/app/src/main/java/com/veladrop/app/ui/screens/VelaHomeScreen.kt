@@ -35,28 +35,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.Draw
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DesktopWindows
-import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCode2
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -74,7 +55,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -95,19 +75,17 @@ import com.veladrop.app.data.VelaConfig
 import com.veladrop.app.net.BeamTransferEngine
 import com.veladrop.app.net.BleProximityStatus
 import com.veladrop.app.net.NfcStatus
+import com.veladrop.app.net.RemoteTabHandoff
+import com.veladrop.app.net.TabHandoffHelper
 import com.veladrop.app.net.WebDropUiState
 import com.veladrop.app.net.WifiDirectState
 import com.veladrop.app.protocol.DeviceRecord
 import com.veladrop.app.protocol.OutgoingBatchState
 import com.veladrop.app.protocol.PendingPairRequest
-import com.veladrop.app.ui.components.ActiveSuctionAnim
 import com.veladrop.app.ui.components.CelestialBottomFilament
 import com.veladrop.app.ui.components.CelestialGlassCard
-import com.veladrop.app.ui.components.CelestialPalette
 import com.veladrop.app.ui.components.OutgoingBatchProgressCapsule
 import com.veladrop.app.ui.components.QuickDragBeamHost
-import com.veladrop.app.ui.components.QuickDragMediaStrip
-import com.veladrop.app.ui.components.QuietGlassButton
 import com.veladrop.app.ui.components.celestialIslandSurface
 import com.veladrop.app.ui.haptics.VelaHaptics
 import com.veladrop.app.ui.shaders.portalCardWarp
@@ -208,8 +186,8 @@ fun VelaHomeScreen(
     onLaunchContinuityCapture: (DeviceRecord, String) -> Unit = { _, _ -> },
     onLaunchContinuityWebcam: (DeviceRecord) -> Unit = {},
     onLaunchRemoteDesktop: (DeviceRecord) -> Unit = {},
-    remoteTabHandoff: com.veladrop.app.net.RemoteTabHandoff? = null,
-    onOpenTabHandoff: (com.veladrop.app.net.RemoteTabHandoff) -> Unit = {},
+    remoteTabHandoff: RemoteTabHandoff? = null,
+    onOpenTabHandoff: (RemoteTabHandoff) -> Unit = {},
     onDismissTabHandoff: () -> Unit = {},
     onSendTabHandoff: (DeviceRecord, String, String) -> Unit = { _, _, _ -> },
     wirelessAdbOptIn: Boolean = false,
@@ -226,7 +204,7 @@ fun VelaHomeScreen(
     var showPairByIp by remember { mutableStateOf(false) }
     var showWebDrop by remember { mutableStateOf(false) }
     var sendTabTarget by remember { mutableStateOf<DeviceRecord?>(null) }
-    var showManualSetupDialog by remember { mutableStateOf(false) }
+    var deviceDetailsTarget by remember { mutableStateOf<DeviceRecord?>(null) }
     var pickerTargetItem by remember { mutableStateOf<QuickBeamItem?>(null) }
     var unpairTarget by remember { mutableStateOf<DeviceRecord?>(null) }
 
@@ -284,12 +262,19 @@ fun VelaHomeScreen(
             delay(1_000L)
         }
     }
-    val guestModeActive = guestModeExpiresAtMs > 0L && guestRemainingSec > 0
 
+    val guestModeActive = guestModeExpiresAtMs > 0L && guestRemainingSec > 0
+    val onlineCount = pairedPeers.count { it.online }
     val statusDot = when {
-        pairedPeers.any { it.online } -> palette.onlineDot
-        localServerRunning -> palette.accentSoft
-        else -> Color(0x38FFFFFF)
+        onlineCount > 0 -> palette.onlineDot
+        localServerRunning -> palette.accent
+        else -> palette.textMuted
+    }
+    val statusPillLabel = when {
+        onlineCount > 0 -> "$onlineCount ready"
+        nearbyPeers.isNotEmpty() -> "${nearbyPeers.size} nearby"
+        localServerRunning -> "Ready"
+        else -> "Starting"
     }
 
     QuickDragBeamHost(
@@ -319,99 +304,98 @@ fun VelaHomeScreen(
                         .statusBarsPadding()
                         .padding(bottom = innerPadding.calculateBottomPadding()),
                 ) {
-                    // Celestial Editorial Header
+                    // Minimal v3.0 Top Bar (Logo + Status Pill + QR & Settings)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+                            .padding(start = 18.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Image(
                                 painter = painterResource(id = R.drawable.ic_launcher_vela),
                                 contentDescription = "Vela",
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(30.dp),
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Vela",
-                                    color = palette.textPrimary,
-                                    fontSize = 23.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.5).sp,
+                            Text(
+                                text = "Vela",
+                                color = palette.textPrimary,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.5).sp,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.card)
+                                    .border(0.8.dp, palette.hairline, RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onRefreshItems)
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(statusDot),
                                 )
-                                Spacer(Modifier.height(1.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable(onClick = onReconnect),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.5.dp)
-                                            .clip(CircleShape)
-                                            .background(statusDot),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = buildString {
-                                            append(currentDeviceName)
-                                            append(" · ")
-                                            val onlineCount = pairedPeers.count { it.online }
-                                            when {
-                                                onlineCount > 0 -> append("$onlineCount online")
-                                                nearbyPeers.isNotEmpty() -> append("${nearbyPeers.size} nearby")
-                                                localServerRunning -> append("Discovery active")
-                                                else -> append("Starting…")
-                                            }
-                                        },
-                                        color = palette.textSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                Text(
+                                    text = statusPillLabel,
+                                    color = palette.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
                             }
                         }
 
-                        Spacer(Modifier.width(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             HmosCircleIconButton(
                                 icon = Icons.Rounded.QrCode2,
-                                desc = "Web Drop / QR",
+                                desc = "Web Drop",
                                 highlighted = webDropState.active,
                             ) {
                                 if (!webDropState.active) onStartWebDrop()
                                 showWebDrop = true
                             }
-                            HmosCircleIconButton(Icons.Rounded.Refresh, "Refresh", onClick = onRefreshItems)
-                            HmosCircleIconButton(Icons.Rounded.Settings, "Settings") { showSettings = true }
+                            HmosCircleIconButton(
+                                icon = Icons.Rounded.Settings,
+                                desc = "Settings",
+                            ) {
+                                showSettings = true
+                            }
                         }
                     }
 
-                    // Calm LAN / Tailscale / BLE / NFC Status Strip
-                    CelestialTransportStatusStrip(
-                        localServerRunning = localServerRunning,
-                        tailscaleIp = myTailscaleIp,
-                        bleEnabled = bleProximityEnabled,
-                        bleStatus = bleStatus,
-                        nfcStatus = nfcStatus,
-                        onCopyTailscaleIp = { if (myTailscaleIp.isNotBlank()) onCopyText(myTailscaleIp) },
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                    )
-
                     if (selectedTab == 0) {
+                        val overlayPerm = permissions.firstOrNull { it.id == "overlay" }
+                        val batteryPerm = permissions.firstOrNull { it.id == "battery" }
+                        val hasOverlayPermission = overlayPerm?.granted ?: true
+                        val hasBatteryExemption = batteryPerm?.granted ?: true
+                        val missingLegacyStorage = permissions.firstOrNull { it.id == "legacy_storage" && !it.granted }
+                        val overlayGranted = overlayPerm?.granted == true
+
+                        val continuityPc = remember(pairedPeers, activeTargetId) {
+                            pairedPeers.firstOrNull {
+                                it.deviceId == activeTargetId && it.kind.equals("pc", ignoreCase = true) && it.online
+                            } ?: pairedPeers.firstOrNull {
+                                it.kind.equals("pc", ignoreCase = true) && it.online
+                            } ?: pairedPeers.firstOrNull {
+                                it.kind.equals("pc", ignoreCase = true)
+                            }
+                        }
+
                         LazyColumn(
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(bottom = 26.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 26.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            // Slim Cool Slate-Obsidian update banner when newer release is available or active
                             if (updateState.isBannerVisible) {
                                 item(key = "vela_update_banner") {
                                     MonochromeUpdateBanner(
@@ -422,11 +406,6 @@ fun VelaHomeScreen(
                                 }
                             }
 
-                            // Calm optional monochrome card for Vela features (never forced at startup)
-                            val overlayPerm = permissions.firstOrNull { it.id == "overlay" }
-                            val batteryPerm = permissions.firstOrNull { it.id == "battery" }
-                            val hasOverlayPermission = overlayPerm?.granted ?: true
-                            val hasBatteryExemption = batteryPerm?.granted ?: true
                             if (VelaConfig.shouldShowSetupCard(hasOverlayPermission, hasBatteryExemption, setupCardDismissed)) {
                                 item(key = "calm_jit_setup_card") {
                                     OptionalPortalOverlayCard(
@@ -439,9 +418,9 @@ fun VelaHomeScreen(
                                     )
                                 }
                             }
-                            val missingLegacyStorage = permissions.firstOrNull { it.id == "legacy_storage" && !it.granted }
+
                             if (missingLegacyStorage != null) {
-                                item {
+                                item(key = "legacy_storage_banner") {
                                     CompactSetupBanner(
                                         missingCount = 1,
                                         nextLabel = missingLegacyStorage.label,
@@ -451,7 +430,7 @@ fun VelaHomeScreen(
                             }
 
                             if (webDropState.active) {
-                                item {
+                                item(key = "active_web_drop_banner") {
                                     ActiveWebDropBanner(
                                         pin = webDropState.pin,
                                         remainingSec = webDropRemainingSec,
@@ -462,10 +441,17 @@ fun VelaHomeScreen(
                                 }
                             }
 
-                            // Show inline banner for outgoing waiting code (or incoming only if overlay permission isn't granted)
-                            val overlayGranted = permissions.firstOrNull { it.id == "overlay" }?.granted == true
+                            if (guestModeActive) {
+                                item(key = "active_guest_mode_banner") {
+                                    ActiveGuestModeBanner(
+                                        remainingSec = guestRemainingSec,
+                                        onDisable = { onToggleGuestMode(false) },
+                                    )
+                                }
+                            }
+
                             if (pendingPairRequest != null && (pendingPairRequest.direction == "outgoing" || !overlayGranted)) {
-                                item {
+                                item(key = "pending_pair_request") {
                                     PairRequestBannerCard(
                                         request = pendingPairRequest,
                                         onAccept = { onRespondPair(pendingPairRequest.requestId, true) },
@@ -474,9 +460,9 @@ fun VelaHomeScreen(
                                 }
                             }
 
-                            // 10.5 Real-Time Browser Tab Handoff 1-line "Continue on..." bar (top of Home, above fold)
-                            if (remoteTabHandoff != null && com.veladrop.app.net.TabHandoffHelper.isActive(remoteTabHandoff)) {
-                                item {
+                            // 2. Thin dismissible Tab Handoff Pill (only when active)
+                            if (remoteTabHandoff != null && TabHandoffHelper.isActive(remoteTabHandoff)) {
+                                item(key = "tab_handoff_pill") {
                                     ContinueTabHandoffBar(
                                         handoff = remoteTabHandoff,
                                         onOpen = {
@@ -489,534 +475,66 @@ fun VelaHomeScreen(
                                 }
                             }
 
-                            // Section 1: Paired Devices (STRICTLY paired devices appear in Celestial Portal)
-                            item {
-                                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                    SectionHeader("Paired Devices", "${pairedPeers.count { it.online }} online")
-                                    Spacer(Modifier.height(8.dp))
-                                    if (pairedPeers.isEmpty()) {
-                                        CelestialGlassCard(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            cornerRadius = 22.dp,
-                                        ) {
-                                            Text(
-                                                text = "No paired devices yet. Pair a nearby device on Wi-Fi or via Tailscale below to enable the Celestial Portal.",
-                                                color = palette.textSecondary,
-                                                fontSize = 13.sp,
-                                                lineHeight = 18.sp,
-                                                modifier = Modifier.padding(18.dp),
-                                            )
-                                        }
-                                    } else {
-                                        CelestialGlassCard(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            cornerRadius = 24.dp,
-                                            elevated = true,
-                                        ) {
-                                            pairedPeers.forEachIndexed { idx, peer ->
-                                                HmosDeviceRow(
-                                                    device = peer,
-                                                    isActiveTarget = activeTargetId == peer.deviceId || (activeTargetId == null && idx == 0),
-                                                    isProximityLocked = proximityLockedDeviceId == peer.deviceId,
-                                                    showNfcStickerAction = peer.kind == "pc" && nfcStatus != NfcStatus.UNAVAILABLE,
-                                                    onSelect = { onSelectActiveTarget(peer) },
-                                                    onSendFile = { onPickFileFor(peer) },
-                                                    onSendFolder = { onPickFolderFor(peer) },
-                                                    onSendClip = {
-                                                        haptics.suctionThud()
-                                                        onBeamClipboardTo(peer)
-                                                    },
-                                                    onWriteNfcSticker = { onStartWriteNfcSticker(peer) },
-                                                    onUnpair = { unpairTarget = peer },
-                                                )
-                                                if (idx < pairedPeers.lastIndex) {
-                                                    HorizontalDivider(
-                                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                                        thickness = 0.6.dp,
-                                                        color = palette.hairline,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            // 3. Active Paired Device Hero Card + Offline (N) + Quick Actions
+                            item(key = "active_device_hero") {
+                                ActiveDeviceHeroCard(
+                                    pairedPeers = pairedPeers,
+                                    activeTargetId = activeTargetId,
+                                    proximityLockedDeviceId = proximityLockedDeviceId,
+                                    haptics = haptics,
+                                    onSelectActiveTarget = onSelectActiveTarget,
+                                    onInspectDevice = { deviceDetailsTarget = it },
+                                    onSendFile = onPickFileFor,
+                                    onSendFolder = onPickFolderFor,
+                                    onSendClip = onBeamClipboardTo,
+                                    onOpenPairByIp = { showPairByIp = true },
+                                )
                             }
 
-                            // Section 1b: Nearby Unpaired Devices on LAN (Auto-Discovered) + Pair via IP / Tailscale
-                            item {
-                                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "NEARBY",
-                                            color = Color(0xFF6E788A),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            letterSpacing = 0.8.sp,
-                                        )
-                                        QuietGlassButton(
-                                            text = "Pair via IP",
-                                            icon = Icons.Rounded.Link,
-                                            iconTint = palette.textSecondary,
-                                            height = 30.dp,
-                                            horizontalPadding = 10.dp,
-                                            onClick = { showPairByIp = true },
-                                        )
-                                    }
-                                    if (myTailscaleIp.isNotBlank()) {
-                                        Spacer(Modifier.height(8.dp))
-                                        CelestialGlassCard(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            cornerRadius = 18.dp,
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "My Tailscale IP",
-                                                        color = palette.textSecondary,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                    )
-                                                    Text(
-                                                        text = myTailscaleIp,
-                                                        color = palette.textPrimary,
-                                                        fontSize = 13.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                                QuietGlassButton(
-                                                    text = "Copy",
-                                                    icon = Icons.Rounded.ContentCopy,
-                                                    height = 30.dp,
-                                                    horizontalPadding = 11.dp,
-                                                    onClick = { onCopyText(myTailscaleIp) },
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                    if (nearbyPeers.isEmpty()) {
-                                        CelestialGlassCard(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            cornerRadius = 22.dp,
-                                        ) {
-                                            Text(
-                                                text = "Open Vela on your PC or another phone on the same Wi-Fi, or tap Pair via IP above.",
-                                                color = palette.textSecondary,
-                                                fontSize = 12.5.sp,
-                                                lineHeight = 17.sp,
-                                                modifier = Modifier.padding(16.dp),
-                                            )
-                                        }
-                                    } else {
-                                        CelestialGlassCard(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            cornerRadius = 24.dp,
-                                        ) {
-                                            nearbyPeers.forEachIndexed { idx, peer ->
-                                                NearbyUnpairedRow(
-                                                    device = peer,
-                                                    onPair = { onRequestPair(peer) },
-                                                    onGuestSend = { onGuestSendTo(peer) },
-                                                )
-                                                if (idx < nearbyPeers.lastIndex) {
-                                                    HorizontalDivider(
-                                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                                        thickness = 0.6.dp,
-                                                        color = palette.hairline,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Section 2: Roomier Celestial "Drag Up to Send" Rail Capsule
-                            item {
-                                CelestialGlassCard(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                    cornerRadius = 18.dp,
-                                    elevated = true,
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.weight(1f),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowUp,
-                                                contentDescription = null,
-                                                tint = palette.textPrimary,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Drag Up to Send",
-                                                    color = palette.textPrimary,
-                                                    fontSize = 14.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = "Hold & glide upward into portal",
-                                                    color = palette.textSecondary,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                        QuietGlassButton(
-                                            text = "Quick Sheet",
-                                            height = 30.dp,
-                                            horizontalPadding = 12.dp,
-                                            onClick = onOpenQuickSheet,
-                                        )
-                                    }
-                                    if (quickItems.isEmpty()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 14.dp, end = 14.dp, bottom = 15.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(palette.backgroundElevated)
-                                                .padding(14.dp),
-                                        ) {
-                                            Text(
-                                                text = "Recent photos, screenshots, and clipboard items appear here. Long-press and glide upward to send.",
-                                                color = palette.textSecondary,
-                                                fontSize = 12.5.sp,
-                                                lineHeight = 17.sp,
-                                            )
-                                        }
-                                    } else {
-                                        QuickDragMediaStrip(
-                                            items = quickItems,
-                                            devices = pairedPeers,
-                                            portalState = portalState,
-                                            haptics = haptics,
-                                            contentPadding = PaddingValues(horizontal = 14.dp),
-                                            onQuickTapItem = { item ->
-                                                if (pairedPeers.size == 1) {
-                                                    haptics.suctionThud()
-                                                    onBeamQuickItem(item, pairedPeers.first())
-                                                } else if (pairedPeers.isNotEmpty()) {
-                                                    haptics.hoverTick()
-                                                    pickerTargetItem = item
-                                                }
-                                            },
-                                            onDropToTarget = { item, target, releasePos, thumb ->
-                                                val targetCenter = portalState.bubbleCenters[target.deviceId]
-                                                    ?: Offset(portalState.rootSize.width * 0.5f, 220f)
-                                                haptics.suctionThud()
-                                                portalState.suctionAnim = ActiveSuctionAnim(
-                                                    item = item,
-                                                    target = target,
-                                                    originPx = releasePos,
-                                                    targetPx = targetCenter,
-                                                    thumb = thumb,
-                                                )
-                                                onBeamQuickItem(item, target)
-                                            },
-                                        )
-                                        Spacer(Modifier.height(15.dp))
-                                    }
-                                }
-                            }
-
-                            // Continuity Hub v3.0 (3x2 balanced Cool Slate-Obsidian grid, zero horizontal clip)
-                            val continuityPc = pairedPeers.firstOrNull {
-                                it.kind.equals("pc", ignoreCase = true) && it.online
-                            } ?: pairedPeers.firstOrNull {
-                                it.kind.equals("pc", ignoreCase = true)
-                            }
+                            // 4. Continuity Hub Grid
                             if (continuityPc != null) {
-                                item {
-                                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                        SectionHeader("Continuity Hub", continuityPc.name)
-                                        Spacer(Modifier.height(8.dp))
-                                        CelestialGlassCard(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            cornerRadius = 18.dp,
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                // Milestone 11: Remote PC primary tile (biometric gated, LAN + Tailscale)
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(13.dp))
-                                                        .background(palette.pillSurface)
-                                                        .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(13.dp))
-                                                        .clickable {
-                                                            haptics.hoverTick()
-                                                            onLaunchRemoteDesktop(continuityPc)
-                                                        }
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.weight(1f),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.DesktopWindows,
-                                                            contentDescription = null,
-                                                            tint = palette.textPrimary,
-                                                            modifier = Modifier.size(19.dp),
-                                                        )
-                                                        Column {
-                                                            Text(
-                                                                text = "Remote PC",
-                                                                color = palette.textPrimary,
-                                                                fontSize = 13.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                            Text(
-                                                                text = "Screen mirror & full control · Biometric lock",
-                                                                color = palette.textSecondary,
-                                                                fontSize = 11.sp,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
-                                                    }
-                                                    Text(
-                                                        text = "Connect",
-                                                        color = palette.textPrimary,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(999.dp))
-                                                            .background(palette.card)
-                                                            .border(0.8.dp, palette.quietGlassBorder, RoundedCornerShape(999.dp))
-                                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                                    )
-                                                }
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    ContinuityHubTile(
-                                                        modifier = Modifier.weight(1f),
-                                                        label = "Trackpad",
-                                                        icon = Icons.Rounded.TouchApp,
-                                                        onClick = {
-                                                            haptics.hoverTick()
-                                                            onOpenTrackpadRemote(continuityPc)
-                                                        },
-                                                    )
-                                                    ContinuityHubTile(
-                                                        modifier = Modifier.weight(1f),
-                                                        label = "Webcam",
-                                                        icon = Icons.Rounded.Videocam,
-                                                        onClick = {
-                                                            haptics.hoverTick()
-                                                            onLaunchContinuityWebcam(continuityPc)
-                                                        },
-                                                    )
-                                                    ContinuityHubTile(
-                                                        modifier = Modifier.weight(1f),
-                                                        label = "Send Tab",
-                                                        icon = Icons.Rounded.Link,
-                                                        onClick = {
-                                                            haptics.hoverTick()
-                                                            sendTabTarget = continuityPc
-                                                        },
-                                                    )
-                                                }
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    ContinuityHubTile(
-                                                        modifier = Modifier.weight(1f),
-                                                        label = "Snap Photo",
-                                                        icon = Icons.Rounded.CameraAlt,
-                                                        onClick = {
-                                                            haptics.hoverTick()
-                                                            onLaunchContinuityCapture(continuityPc, "photo")
-                                                        },
-                                                    )
-                                                    ContinuityHubTile(
-                                                        modifier = Modifier.weight(1f),
-                                                        label = "Scan Doc",
-                                                        icon = Icons.Rounded.DocumentScanner,
-                                                        onClick = {
-                                                            haptics.hoverTick()
-                                                            onLaunchContinuityCapture(continuityPc, "document")
-                                                        },
-                                                    )
-                                                    ContinuityHubTile(
-                                                        modifier = Modifier.weight(1f),
-                                                        label = "Sketch",
-                                                        icon = Icons.Rounded.Draw,
-                                                        onClick = {
-                                                            haptics.hoverTick()
-                                                            onLaunchContinuityCapture(continuityPc, "sketch")
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                item(key = "continuity_hub") {
+                                    ContinuityHubSection(
+                                        continuityPc = continuityPc,
+                                        haptics = haptics,
+                                        onLaunchRemoteDesktop = onLaunchRemoteDesktop,
+                                        onOpenTrackpadRemote = onOpenTrackpadRemote,
+                                        onLaunchContinuityWebcam = onLaunchContinuityWebcam,
+                                        onLaunchContinuityCapture = onLaunchContinuityCapture,
+                                        onOpenSendTab = { sendTabTarget = it },
+                                    )
                                 }
                             }
 
-                            // Section 3: Seamless Sync Switches
-                            item {
-                                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                    SectionHeader("Seamless Sync", null)
-                                    Spacer(Modifier.height(8.dp))
-                                    CelestialGlassCard(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        cornerRadius = 18.dp,
-                                    ) {
-                                        HmosToggleRow(
-                                            icon = Icons.Rounded.WifiTethering,
-                                            title = "Everyone (10m)",
-                                            subtitle = if (guestModeActive) {
-                                                "Guest requests open · ${formatCountdownMmSs(guestRemainingSec)} left"
-                                            } else {
-                                                "Accept 1-time guest transfers without pairing"
-                                            },
-                                            checked = guestModeActive,
-                                            onCheckedChange = onToggleGuestMode,
-                                        )
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            thickness = 0.6.dp,
-                                            color = palette.hairline,
-                                        )
-                                        HmosToggleRow(
-                                            icon = Icons.Rounded.Sync,
-                                            title = "Auto Clipboard Sync",
-                                            subtitle = if (autoClipboardSync) {
-                                                "Syncs copied text across paired devices"
-                                            } else {
-                                                "Paused"
-                                            },
-                                            checked = autoClipboardSync,
-                                            onCheckedChange = onToggleAutoClipboard,
-                                        )
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            thickness = 0.6.dp,
-                                            color = palette.hairline,
-                                        )
-                                        HmosToggleRow(
-                                            icon = Icons.Rounded.Notifications,
-                                            title = "Mirror Notifications & OTP",
-                                            subtitle = when {
-                                                mirrorNotificationsEnabled && notificationAccessGranted ->
-                                                    "Mirrors alerts, OTP copy & quick reply to PC"
-                                                mirrorNotificationsEnabled ->
-                                                    "Tap to grant Notification Access in Android Settings"
-                                                else ->
-                                                    "Off (opt-in, 0 MB idle)"
-                                            },
-                                            checked = mirrorNotificationsEnabled && notificationAccessGranted,
-                                            onCheckedChange = onToggleMirrorNotifications,
-                                        )
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            thickness = 0.6.dp,
-                                            color = palette.hairline,
-                                        )
-                                        HmosToggleRow(
-                                            icon = Icons.Rounded.PhotoLibrary,
-                                            title = "Auto-Open Media in Gallery",
-                                            subtitle = "Open received photos & videos in Gallery",
-                                            checked = autoOpenGallery,
-                                            onCheckedChange = onToggleAutoGallery,
-                                        )
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            thickness = 0.6.dp,
-                                            color = palette.hairline,
-                                        )
-                                        HmosToggleRow(
-                                            icon = Icons.Rounded.Folder,
-                                            title = "Auto-Sort by File Category",
-                                            subtitle = if (sortByCategory) {
-                                                "Sort into Download/Vela/<Category> folders"
-                                            } else {
-                                                "Save directly to Download/Vela"
-                                            },
-                                            checked = sortByCategory,
-                                            onCheckedChange = onToggleSortByCategory,
-                                        )
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            thickness = 0.6.dp,
-                                            color = palette.hairline,
-                                        )
-                                        val proximitySub = buildString {
-                                            append("BLE ")
-                                            append(if (bleProximityEnabled) bleStatus.label else "Paused")
-                                            if (nfcStatus != NfcStatus.UNAVAILABLE) {
-                                                append(" · NFC ")
-                                                append(nfcStatus.label)
-                                            }
+                            // 5. Drag Up to Send Strip
+                            item(key = "drag_up_strip") {
+                                DragUpStripCard(
+                                    quickItems = quickItems,
+                                    pairedPeers = pairedPeers,
+                                    portalState = portalState,
+                                    haptics = haptics,
+                                    onOpenQuickSheet = onOpenQuickSheet,
+                                    onQuickTapItem = { item ->
+                                        if (pairedPeers.size == 1) {
+                                            haptics.suctionThud()
+                                            onBeamQuickItem(item, pairedPeers.first())
+                                        } else if (pairedPeers.isNotEmpty()) {
+                                            haptics.hoverTick()
+                                            pickerTargetItem = item
                                         }
-                                        HmosToggleRow(
-                                            icon = Icons.AutoMirrored.Rounded.BluetoothSearching,
-                                            title = "BLE Proximity & Touch",
-                                            subtitle = proximitySub,
-                                            checked = bleProximityEnabled,
-                                            onCheckedChange = onToggleBleProximity,
-                                        )
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            thickness = 0.6.dp,
-                                            color = palette.hairline,
-                                        )
-                                        HmosToggleRow(
-                                            icon = Icons.Rounded.Devices,
-                                            title = "Wi-Fi Direct (Router-Free)",
-                                            subtitle = if (wifiDirectEnabled) {
-                                                wifiDirectState.label
-                                            } else {
-                                                "Direct phone-to-phone without a Wi-Fi router"
-                                            },
-                                            checked = wifiDirectEnabled,
-                                            onCheckedChange = onToggleWifiDirect,
-                                        )
-                                    }
-                                }
+                                    },
+                                    onBeamQuickItem = onBeamQuickItem,
+                                )
+                            }
+
+                            // Compact Nearby & Pair by Address
+                            item(key = "nearby_devices") {
+                                NearbyDevicesSection(
+                                    nearbyPeers = nearbyPeers,
+                                    onPair = onRequestPair,
+                                    onGuestSend = onGuestSendTo,
+                                    onOpenPairByIp = { showPairByIp = true },
+                                )
                             }
                         }
                     } else {
@@ -1040,13 +558,13 @@ fun VelaHomeScreen(
                                 item {
                                     CelestialGlassCard(
                                         modifier = Modifier.fillMaxWidth(),
-                                        cornerRadius = 24.dp,
+                                        cornerRadius = 18.dp,
                                     ) {
                                         Text(
-                                            text = "No transfers yet. Share a photo or drag any file upward to send.",
+                                            text = "No transfers yet. Send a file or drag media upward to share.",
                                             color = palette.textSecondary,
                                             fontSize = 13.sp,
-                                            modifier = Modifier.padding(20.dp),
+                                            modifier = Modifier.padding(18.dp),
                                         )
                                     }
                                 }
@@ -1054,13 +572,13 @@ fun VelaHomeScreen(
                                 item {
                                     CelestialGlassCard(
                                         modifier = Modifier.fillMaxWidth(),
-                                        cornerRadius = 24.dp,
+                                        cornerRadius = 18.dp,
                                     ) {
                                         history.forEachIndexed { idx, item ->
                                             TransferHistoryRow(item = item, onClick = { onOpenHistoryItem(item) })
                                             if (idx < history.lastIndex) {
                                                 HorizontalDivider(
-                                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                                    modifier = Modifier.padding(horizontal = 14.dp),
                                                     thickness = 0.6.dp,
                                                     color = palette.hairline,
                                                 )
@@ -1081,7 +599,7 @@ fun VelaHomeScreen(
                 }
             }
 
-            // Outgoing Batch Liquid Glass Capsule (in-app synced view; floating system overlay hides while MainActivity is visible)
+            // Outgoing Batch Capsule
             AnimatedVisibility(
                 visible = outgoingBatch != null,
                 enter = fadeIn(tween(260, easing = FastOutSlowInEasing)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 },
@@ -1089,7 +607,7 @@ fun VelaHomeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 82.dp, start = 16.dp, end = 16.dp),
+                    .padding(bottom = 78.dp, start = 16.dp, end = 16.dp),
             ) {
                 outgoingBatch?.let { batch ->
                     OutgoingBatchProgressCapsule(
@@ -1101,7 +619,7 @@ fun VelaHomeScreen(
                 }
             }
 
-            // Outgoing Single-File Liquid Glass Capsule (hidden whenever outgoingBatch is active to avoid overlap)
+            // Outgoing Single-File Capsule
             AnimatedVisibility(
                 visible = outgoing != null && outgoingBatch == null,
                 enter = fadeIn(tween(260, easing = FastOutSlowInEasing)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 },
@@ -1109,7 +627,7 @@ fun VelaHomeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 82.dp, start = 16.dp, end = 16.dp),
+                    .padding(bottom = 78.dp, start = 16.dp, end = 16.dp),
             ) {
                 outgoing?.let { out ->
                     val scope = rememberCoroutineScope()
@@ -1221,9 +739,7 @@ fun VelaHomeScreen(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        if (!out.ok) CelestialPalette.TextSecondary else CelestialPalette.IceCyanLight,
-                                    ),
+                                    .background(if (!out.ok) palette.error else palette.textPrimary),
                             )
                             Spacer(Modifier.width(9.dp))
                             Column(
@@ -1241,7 +757,7 @@ fun VelaHomeScreen(
                                     } else {
                                         "Sending · ${out.pct}%"
                                     },
-                                    color = CelestialPalette.TextPrimary,
+                                    color = palette.textPrimary,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -1249,7 +765,7 @@ fun VelaHomeScreen(
                                 )
                                 Text(
                                     text = out.filename,
-                                    color = CelestialPalette.TextSecondary,
+                                    color = palette.textSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1260,14 +776,14 @@ fun VelaHomeScreen(
                                 modifier = Modifier
                                     .size(26.dp)
                                     .clip(CircleShape)
-                                    .background(CelestialPalette.QuietButtonBg)
+                                    .background(palette.pillSurface)
                                     .clickable { warpDismiss() },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "Dismiss",
-                                    tint = CelestialPalette.QuietIcon,
+                                    tint = palette.textSecondary,
                                     modifier = Modifier.size(13.dp),
                                 )
                             }
@@ -1282,14 +798,10 @@ fun VelaHomeScreen(
         }
     }
 
-    val permissionDialogOpen = (showPermissionDialog || showManualSetupDialog) && permissions.any { !it.granted }
-    if (permissionDialogOpen) {
+    if (showPermissionDialog && permissions.any { !it.granted }) {
         GuidedPermissionDialog(
             permissions = permissions,
-            onDismiss = {
-                showManualSetupDialog = false
-                onDismissPermissionDialog()
-            },
+            onDismiss = onDismissPermissionDialog,
         )
     }
 
@@ -1318,17 +830,53 @@ fun VelaHomeScreen(
         )
     }
 
+    deviceDetailsTarget?.let { target ->
+        DeviceDetailsDialog(
+            device = target,
+            showNfcStickerAction = target.kind.equals("pc", ignoreCase = true) && nfcStatus != NfcStatus.UNAVAILABLE,
+            onSendTab = { sendTabTarget = target },
+            onWriteNfcSticker = { onStartWriteNfcSticker(target) },
+            onRequestUnpair = { unpairTarget = target },
+            onCopyText = onCopyText,
+            onDismiss = { deviceDetailsTarget = null },
+        )
+    }
+
     if (showSettings) {
         HomeSettingsDialog(
             currentDeviceName = currentDeviceName,
             currentToken = currentToken,
             currentLanServer = currentLanServer,
             currentTsServer = currentTsServer,
+            myLanIp = myLanIp,
+            myTailscaleIp = myTailscaleIp,
+            localHttpPort = localHttpPort,
+            localServerRunning = localServerRunning,
             permissions = permissions,
+            autoClipboardSync = autoClipboardSync,
+            autoOpenGallery = autoOpenGallery,
+            sortByCategory = sortByCategory,
+            guestModeActive = guestModeActive,
+            guestRemainingSec = guestRemainingSec,
+            mirrorNotificationsEnabled = mirrorNotificationsEnabled,
+            notificationAccessGranted = notificationAccessGranted,
+            bleProximityEnabled = bleProximityEnabled,
+            bleStatus = bleStatus,
+            nfcStatus = nfcStatus,
+            wifiDirectEnabled = wifiDirectEnabled,
+            wifiDirectState = wifiDirectState,
             updateState = updateState,
             soundEnabled = soundEnabled,
             soundVolume = soundVolume,
             clipboardSoundEnabled = clipboardSoundEnabled,
+            wirelessAdbOptIn = wirelessAdbOptIn,
+            onToggleGuestMode = onToggleGuestMode,
+            onToggleAutoClipboard = onToggleAutoClipboard,
+            onToggleAutoGallery = onToggleAutoGallery,
+            onToggleSortByCategory = onToggleSortByCategory,
+            onToggleMirrorNotifications = onToggleMirrorNotifications,
+            onToggleBleProximity = onToggleBleProximity,
+            onToggleWifiDirect = onToggleWifiDirect,
             onToggleSoundEnabled = onToggleSoundEnabled,
             onChangeSoundVolume = onChangeSoundVolume,
             onPreviewSoundVolume = onPreviewSoundVolume,
@@ -1336,8 +884,9 @@ fun VelaHomeScreen(
             onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
             onCheckForUpdates = onCheckForUpdates,
             onDownloadOrInstallUpdate = onDownloadOrInstallUpdate,
+            onCopyText = onCopyText,
+            onReconnect = onReconnect,
             onSaveSettings = onSaveSettings,
-            wirelessAdbOptIn = wirelessAdbOptIn,
             onToggleWirelessAdbOptIn = onToggleWirelessAdbOptIn,
             onNotifyWirelessAdbPcScan = onNotifyWirelessAdbPcScan,
             onSimulateIncomingPreview = onSimulateIncomingPreview,
@@ -1387,4 +936,3 @@ fun VelaHomeScreen(
         )
     }
 }
-

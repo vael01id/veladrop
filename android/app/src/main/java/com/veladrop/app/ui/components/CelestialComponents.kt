@@ -60,8 +60,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.veladrop.app.ui.theme.HmosTheme
 
 /**
- * Cool Slate-Obsidian Monochrome surface (#14171E / #1A1E28) with crisp subtle outer hairline —
- * zero border soup, zero neon wash.
+ * Cool Slate-Obsidian Monochrome surface (#11141B / #181C26) with crisp subtle outer hairline.
  */
 fun Modifier.celestialGlassSurface(
     cornerRadius: Dp = 18.dp,
@@ -74,8 +73,8 @@ fun Modifier.celestialGlassSurface(
         val rRect = CornerRadius(cr, cr)
         val fill = when {
             accentRim -> Color(0xFF1E2330)
-            elevated -> Color(0xFF1A1E28)
-            else -> Color(0xFF14171E)
+            elevated -> Color(0xFF181C26)
+            else -> Color(0xFF11141B)
         }
         drawRoundRect(
             color = fill,
@@ -84,7 +83,7 @@ fun Modifier.celestialGlassSurface(
         drawContent()
         val strokePx = 0.85.dp.toPx()
         val half = strokePx * 0.5f
-        val borderColor = if (accentRim) Color(0x29FFFFFF) else Color(0x14FFFFFF)
+        val borderColor = if (accentRim) Color(0x2EE2E8F0) else Color(0x1AE2E8F0)
         drawRoundRect(
             color = borderColor,
             topLeft = Offset(half, half),
@@ -102,9 +101,10 @@ fun CelestialGlassCard(
     accentRim: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val palette = HmosTheme.colors
     val shape = RoundedCornerShape(cornerRadius)
-    val fill = if (elevated) Color(0xFF1A1E28) else Color(0xFF1A1E28)
-    val borderColor = if (accentRim) Color(0x26FFFFFF) else Color(0xFF232836)
+    val fill = if (elevated) palette.pillSurface else palette.card
+    val borderColor = if (accentRim) palette.liquidRimTop else palette.hairline
     Column(
         modifier = modifier
             .clip(shape)
@@ -115,10 +115,9 @@ fun CelestialGlassCard(
 }
 
 /**
- * Crisp monochrome Raycast/Linear pill switch:
- *   ON  = pure white #F5F7FA track with dark #14171E knob
- *   OFF = cool slate #2B3140 track with #8B95A5 knob
- * Replaces stock Material 3 Switch everywhere.
+ * Crisp monochrome pill switch:
+ *   ON  = #F1F5F9 track with #090B0F knob
+ *   OFF = #232A38 track with #94A3B8 knob
  */
 @Composable
 fun CelestialSwitch(
@@ -133,12 +132,12 @@ fun CelestialSwitch(
         label = "celestialSwitchThumb",
     )
     val trackColor by animateColorAsState(
-        targetValue = if (checked) Color(0xFFF5F7FA) else Color(0xFF2B3140),
+        targetValue = if (checked) Color(0xFFF1F5F9) else Color(0xFF232A38),
         animationSpec = tween(160),
         label = "celestialTrackColor",
     )
     val thumbColor by animateColorAsState(
-        targetValue = if (checked) Color(0xFF14171E) else Color(0xFF8B95A5),
+        targetValue = if (checked) Color(0xFF090B0F) else Color(0xFF94A3B8),
         animationSpec = tween(160),
         label = "celestialThumbColor",
     )
@@ -281,25 +280,25 @@ fun CelestialDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = HmosTheme.colors
-    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.84f).coerceAtLeast(320f).dp
+    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).coerceAtLeast(320f).dp
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        val modalShape = RoundedCornerShape(18.dp)
+        val modalShape = RoundedCornerShape(20.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .systemBarsPadding()
                 .imePadding()
-                .padding(horizontal = 20.dp, vertical = 16.dp)
-                .widthIn(max = 400.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .widthIn(max = 420.dp)
                 .heightIn(max = maxDialogHeight)
                 .shadow(24.dp, modalShape, ambientColor = Color.Black.copy(alpha = 0.65f))
                 .clip(modalShape)
                 .background(palette.card)
-                .border(0.9.dp, Color(0x17FFFFFF), modalShape)
-                .padding(horizontal = 20.dp, vertical = 20.dp),
+                .border(0.9.dp, palette.liquidRimTop, modalShape)
+                .padding(horizontal = 18.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -358,9 +357,9 @@ fun CelestialTextField(
         label = { Text(label, fontSize = 12.sp) },
         placeholder = placeholder?.let { { Text(it, color = palette.textMuted, fontSize = 13.sp) } },
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = Color(0xFF101319),
-            unfocusedContainerColor = Color(0xFF101319),
-            disabledContainerColor = Color(0xFF101319),
+            focusedContainerColor = palette.background,
+            unfocusedContainerColor = palette.background,
+            disabledContainerColor = palette.background,
             focusedBorderColor = palette.textPrimary.copy(alpha = 0.65f),
             unfocusedBorderColor = palette.hairline,
             disabledBorderColor = palette.hairline.copy(alpha = 0.5f),

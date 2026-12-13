@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Language
@@ -47,26 +49,27 @@ internal fun ContinueTabHandoffBar(
     val palette = HmosTheme.colors
     CelestialGlassCard(
         modifier = modifier.fillMaxWidth(),
-        cornerRadius = 16.dp,
+        cornerRadius = 15.dp,
+        accentRim = true,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onOpen)
-                .padding(start = 13.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 13.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Language,
                 contentDescription = null,
-                tint = palette.textSecondary,
-                modifier = Modifier.size(16.dp),
+                tint = palette.textPrimary,
+                modifier = Modifier.size(15.dp),
             )
             Text(
                 text = "Continue on ${handoff.fromName} · ${handoff.title.ifBlank { handoff.host }}",
                 color = palette.textPrimary,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -77,10 +80,10 @@ internal fun ContinueTabHandoffBar(
                 contentDescription = "Dismiss tab handoff",
                 tint = palette.textSecondary,
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(26.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onDismiss)
-                    .padding(6.dp),
+                    .padding(5.dp),
             )
         }
     }
@@ -124,7 +127,9 @@ internal fun SendTabHandoffDialog(
         },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             CelestialTextField(
