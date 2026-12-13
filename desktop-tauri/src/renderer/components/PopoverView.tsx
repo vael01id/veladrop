@@ -475,7 +475,7 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     if (uc.status === 'armed') {
       try {
         await window.vela.universalControlEngage();
-        flashNotice('Controlling phone (Ctrl+Esc to return)');
+        window.vela.hidePopover();
       } catch (err) {
         flashNotice(err instanceof Error ? err.message : 'Universal Control unavailable');
       }

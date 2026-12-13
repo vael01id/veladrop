@@ -957,6 +957,31 @@ object VelaAdbAgent {
                 val arr = buf.array()
                 Os.write(opened, arr, 0, arr.size)
                 fd = opened
+                // Wait briefly for kernel UHID_START + Android PointerChoreographer to attach
+                val readBuf = ByteArray(64)
+                val deadline = SystemClock.uptimeMillis() + 350L
+                while (SystemClock.uptimeMillis() < deadline) {
+                    try {
+                        val n = Os.read(opened, readBuf, 0, readBuf.size)
+                        if (n >= 4) {
+                            val evType = ByteBuffer.wrap(readBuf, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                            if (evType == 2) break // UHID_START
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        Thread.sleep(20)
+                    } catch (_: Throwable) {
+                        break
+                    }
+                }
+                try {
+                    Thread.sleep(120)
+                } catch (_: Throwable) {
+                }
+                // Wake PointerChoreographer so the Android arrow cursor renders immediately
+                sendReport(0, 2, 0, 0)
+                sendReport(0, -1, 0, 0)
                 true
             } catch (_: Throwable) {
                 false

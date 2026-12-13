@@ -2868,7 +2868,7 @@ async fn universal_control_engine_edge_dwell_hysteresis_and_zero_idle() {
     );
     match enter {
         EdgeTransition::EnterPhone { phone_x, phone_y, .. } => {
-            assert!(phone_x <= 20.0);
+            assert!(phone_x >= 80.0 && phone_x <= 320.0);
             assert!((phone_y - 1200.0).abs() < 5.0);
         }
         other => panic!("expected EnterPhone, got {other:?}"),
@@ -2880,14 +2880,16 @@ async fn universal_control_engine_edge_dwell_hysteresis_and_zero_idle() {
         eng.on_move_delta(120, 40, mon, t0 + Duration::from_millis(300)),
         EdgeTransition::None
     );
-    assert!((eng.phone_x - 132.0).abs() < 0.5);
+    assert!((eng.phone_x - 390.0).abs() < 0.5);
 
-    // Push back left past 0.0 -> accumulates return hysteresis -> returns cleanly to PC
+    // Push left past 0.0 AFTER enter grace period -> accumulates return hysteresis -> returns to PC
+    let t_after_grace = t0 + Duration::from_millis(EDGE_DWELL_MS + ENTER_GRACE_MS + 100);
+    assert_eq!(eng.on_move_delta(-200, 0, mon, t_after_grace), EdgeTransition::None);
     assert_eq!(
-        eng.on_move_delta(-140, 0, mon, t0 + Duration::from_millis(350)),
+        eng.on_move_delta(-210, 0, mon, t_after_grace + Duration::from_millis(20)),
         EdgeTransition::None
     );
-    let ret = eng.on_move_delta(-30, 0, mon, t0 + Duration::from_millis(380));
+    let ret = eng.on_move_delta(-40, 0, mon, t_after_grace + Duration::from_millis(40));
     match ret {
         EdgeTransition::ReturnToPc { pc_x, .. } => {
             assert!(pc_x < 1919, "cursor must be nudged inward from edge");
@@ -2898,7 +2900,13 @@ async fn universal_control_engine_edge_dwell_hysteresis_and_zero_idle() {
 
     // 3. Cooldown prevents immediate bounce back to phone
     assert_eq!(
-        eng.on_cursor_sample(1919, 540, false, mon, t0 + Duration::from_millis(450)),
+        eng.on_cursor_sample(
+            1919,
+            540,
+            false,
+            mon,
+            t_after_grace + Duration::from_millis(120),
+        ),
         EdgeTransition::None
     );
 

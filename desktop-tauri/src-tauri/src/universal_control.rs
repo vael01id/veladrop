@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_UC_EDGE: &str = "right";
 pub const DEFAULT_UC_SENSITIVITY: f32 = 1.0;
-pub const EDGE_DWELL_MS: u64 = 180;
+pub const EDGE_DWELL_MS: u64 = 150;
+pub const ENTER_GRACE_MS: u64 = 600;
 pub const RETURN_COOLDOWN_MS: u64 = 450;
-pub const RETURN_HYSTERESIS_PX: f32 = 28.0;
+pub const RETURN_HYSTERESIS_PX: f32 = 45.0;
 pub const VERTICAL_DEADZONE_RATIO: f32 = 0.08;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +125,7 @@ pub struct UniversalControlEngine {
     pub phone_y: f32,
     pub buttons: u8,
     dwell_started: Option<Instant>,
+    entered_at: Option<Instant>,
     cooldown_until: Option<Instant>,
     return_accum: f32,
 }
@@ -140,6 +142,7 @@ impl UniversalControlEngine {
             phone_y: (phone_h.max(120) as f32) * 0.5,
             buttons: 0,
             dwell_started: None,
+            entered_at: None,
             cooldown_until: None,
             return_accum: 0.0,
         }
@@ -160,8 +163,8 @@ impl UniversalControlEngine {
             return false;
         }
         match edge {
-            UniversalControlEdge::Right => pt_x >= monitor.x + monitor.width - 2,
-            UniversalControlEdge::Left => pt_x <= monitor.x + 1,
+            UniversalControlEdge::Right => pt_x >= monitor.x + monitor.width - 4,
+            UniversalControlEdge::Left => pt_x <= monitor.x + 3,
         }
     }
 
@@ -189,6 +192,7 @@ impl UniversalControlEngine {
             if now.duration_since(started) >= Duration::from_millis(EDGE_DWELL_MS) {
                 self.dwell_started = None;
                 self.active = true;
+                self.entered_at = Some(now);
                 self.return_accum = 0.0;
                 self.buttons = 0;
 
@@ -196,8 +200,8 @@ impl UniversalControlEngine {
                     ((pt_y - monitor.y) as f32 / (monitor.height.max(1) as f32)).clamp(0.02, 0.98);
                 self.phone_y = y_ratio * self.phone_h;
                 self.phone_x = match self.edge {
-                    UniversalControlEdge::Right => 12.0,
-                    UniversalControlEdge::Left => (self.phone_w - 12.0).max(0.0),
+                    UniversalControlEdge::Right => (self.phone_w * 0.25).max(80.0),
+                    UniversalControlEdge::Left => (self.phone_w * 0.75).min((self.phone_w - 80.0).max(0.0)),
                 };
                 return EdgeTransition::EnterPhone {
                     // Anchor at monitor center so WH_MOUSE_LL dx/dy is never clamped by screen edges
@@ -223,6 +227,10 @@ impl UniversalControlEngine {
         if !self.active {
             return EdgeTransition::None;
         }
+        // Ignore synthetic SetCursorPos jump spikes during anchor re-centering
+        if dx.abs() > 350 || dy.abs() > 350 {
+            return EdgeTransition::None;
+        }
         let sdx = (dx as f32) * self.sensitivity;
         let sdy = (dy as f32) * self.sensitivity;
 
@@ -230,13 +238,20 @@ impl UniversalControlEngine {
         let next_y = (self.phone_y + sdy).clamp(0.0, (self.phone_h - 1.0).max(0.0));
         self.phone_y = next_y;
 
+        let in_grace = self
+            .entered_at
+            .map(|t| now.duration_since(t) < Duration::from_millis(ENTER_GRACE_MS))
+            .unwrap_or(false);
+
         match self.edge {
             UniversalControlEdge::Right => {
                 if next_x < 0.0 && self.buttons == 0 {
                     self.phone_x = 0.0;
-                    self.return_accum += -next_x;
-                    if self.return_accum >= RETURN_HYSTERESIS_PX {
-                        return self.disengage(monitor, now);
+                    if !in_grace {
+                        self.return_accum += -next_x;
+                        if self.return_accum >= RETURN_HYSTERESIS_PX {
+                            return self.disengage(monitor, now);
+                        }
                     }
                 } else {
                     self.return_accum = 0.0;
@@ -247,9 +262,11 @@ impl UniversalControlEngine {
                 let max_x = (self.phone_w - 1.0).max(0.0);
                 if next_x > max_x && self.buttons == 0 {
                     self.phone_x = max_x;
-                    self.return_accum += next_x - max_x;
-                    if self.return_accum >= RETURN_HYSTERESIS_PX {
-                        return self.disengage(monitor, now);
+                    if !in_grace {
+                        self.return_accum += next_x - max_x;
+                        if self.return_accum >= RETURN_HYSTERESIS_PX {
+                            return self.disengage(monitor, now);
+                        }
                     }
                 } else {
                     self.return_accum = 0.0;
@@ -262,6 +279,7 @@ impl UniversalControlEngine {
 
     pub fn disengage(&mut self, monitor: ScreenBounds, now: Instant) -> EdgeTransition {
         self.active = false;
+        self.entered_at = None;
         self.buttons = 0;
         self.return_accum = 0.0;
         self.dwell_started = None;
@@ -416,6 +434,7 @@ impl UniversalControlManager {
         let (px, py) = {
             let mut eng = self.engine.lock().unwrap();
             eng.active = true;
+            eng.entered_at = Some(Instant::now());
             eng.buttons = 0;
             eng.phone_x = eng.phone_w * 0.5;
             eng.phone_y = eng.phone_h * 0.5;
@@ -636,12 +655,16 @@ impl UniversalControlManager {
                         self.publish(snap);
                     }
                     _ => {
-                        if ctrl.uhid_available {
-                            let sdx = ((dx as f32) * sens).round() as i32;
-                            let sdy = ((dy as f32) * sens).round() as i32;
-                            ctrl.uhid_move(btns, sdx, sdy, 0);
-                        } else {
-                            ctrl.move_cursor(px, py, btns);
+                        if dx.abs() <= 350 && dy.abs() <= 350 {
+                            if ctrl.uhid_available {
+                                let sdx = ((dx as f32) * sens).round() as i32;
+                                let sdy = ((dy as f32) * sens).round() as i32;
+                                if sdx != 0 || sdy != 0 {
+                                    ctrl.uhid_move(btns, sdx, sdy, 0);
+                                }
+                            } else {
+                                ctrl.move_cursor(px, py, btns);
+                            }
                         }
                     }
                 }
