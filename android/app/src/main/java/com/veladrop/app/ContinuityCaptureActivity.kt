@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.veladrop.app.protocol.DeviceRecord
+import com.veladrop.app.ui.screens.ContinuitySketchScreen
 import com.veladrop.app.ui.theme.HmosTheme
 import com.veladrop.app.ui.theme.VelaTheme
 import kotlinx.coroutines.Dispatchers
@@ -137,28 +138,41 @@ class ContinuityCaptureActivity : ComponentActivity() {
 
         setContent {
             VelaTheme {
-                CapturePreviewHost(
-                    target = target,
-                    mode = captureMode,
-                    bitmap = rawBitmap,
-                    documentClean = documentClean,
-                    rotationDeg = rotationDeg,
-                    sending = sending,
-                    errorText = errorText,
-                    onToggleDocumentClean = { documentClean = !documentClean },
-                    onRotate = { rotationDeg = (rotationDeg + 90) % 360 },
-                    onRetake = {
-                        rawBitmap = null
-                        rotationDeg = 0
-                        errorText = null
-                        launchSystemCamera()
-                    },
-                    onSend = { sendCapturedPhoto(target) },
-                    onCancel = {
-                        cleanupTemp()
-                        finish()
-                    },
-                )
+                if (captureMode == MODE_SKETCH) {
+                    ContinuitySketchScreen(
+                        target = target,
+                        sending = sending,
+                        errorText = errorText,
+                        onSendPng = { pngBytes -> sendSketchPng(target, pngBytes) },
+                        onClose = {
+                            cleanupTemp()
+                            finish()
+                        },
+                    )
+                } else {
+                    CapturePreviewHost(
+                        target = target,
+                        mode = captureMode,
+                        bitmap = rawBitmap,
+                        documentClean = documentClean,
+                        rotationDeg = rotationDeg,
+                        sending = sending,
+                        errorText = errorText,
+                        onToggleDocumentClean = { documentClean = !documentClean },
+                        onRotate = { rotationDeg = (rotationDeg + 90) % 360 },
+                        onRetake = {
+                            rawBitmap = null
+                            rotationDeg = 0
+                            errorText = null
+                            launchSystemCamera()
+                        },
+                        onSend = { sendCapturedPhoto(target) },
+                        onCancel = {
+                            cleanupTemp()
+                            finish()
+                        },
+                    )
+                }
             }
         }
     }
@@ -225,6 +239,32 @@ class ContinuityCaptureActivity : ComponentActivity() {
                 app.haptics.suctionThud()
                 app.showToast("Sent to ${target.name} & copied to clipboard")
                 cleanupTemp()
+                finish()
+            }.onFailure { err ->
+                errorText = err.message ?: "Send failed"
+            }
+        }
+    }
+
+    private fun sendSketchPng(target: DeviceRecord, pngBytes: ByteArray) {
+        if (sending || pngBytes.isEmpty()) return
+        sending = true
+        errorText = null
+        lifecycleScope.launch {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val filename = "Vela-Sketch-$stamp.png"
+            val res = app.continuityClient.uploadContinuityCapture(
+                target = target,
+                mode = MODE_SKETCH,
+                filename = filename,
+                mime = "image/png",
+                bytes = pngBytes,
+                requestId = requestId,
+            )
+            sending = false
+            res.onSuccess {
+                app.haptics.suctionThud()
+                app.showToast("Sketch sent to ${target.name} clipboard")
                 finish()
             }.onFailure { err ->
                 errorText = err.message ?: "Send failed"

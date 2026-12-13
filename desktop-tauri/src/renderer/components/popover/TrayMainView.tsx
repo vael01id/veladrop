@@ -5,6 +5,7 @@ import {
   FileScan,
   Folder,
   Laptop,
+  PenTool,
   QrCode,
   Settings,
   Smartphone,
@@ -507,6 +508,14 @@ export function TrayMainView({
                 >
                   <FileScan size={14} strokeWidth={1.75} />
                   <span>Scan Doc</span>
+                </button>
+                <button
+                  type="button"
+                  className="tray-continuity-btn"
+                  onClick={() => onRequestContinuityCapture(continuityPhone, 'sketch')}
+                >
+                  <PenTool size={14} strokeWidth={1.75} />
+                  <span>Sketch</span>
                 </button>
               </div>
             </section>

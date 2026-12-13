@@ -40,6 +40,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Folder
@@ -771,6 +772,16 @@ fun VelaHomeScreen(
                                                     onClick = {
                                                         haptics.hoverTick()
                                                         onLaunchContinuityCapture(continuityPc, "document")
+                                                    },
+                                                )
+                                                QuietGlassButton(
+                                                    text = "Sketch",
+                                                    icon = Icons.Rounded.Draw,
+                                                    height = 34.dp,
+                                                    horizontalPadding = 12.dp,
+                                                    onClick = {
+                                                        haptics.hoverTick()
+                                                        onLaunchContinuityCapture(continuityPc, "sketch")
                                                     },
                                                 )
                                             }
