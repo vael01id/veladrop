@@ -126,7 +126,7 @@ jobs:
             VER="${TAG#v}"
           else
             VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -n 1)
-            VER="${VER:-2.2.0}"
+            VER="${VER:-3.0.0}"
           fi
           mkdir -p release/android
           if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
@@ -229,6 +229,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist-artifacts
@@ -250,8 +251,25 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             PRERELEASE_FLAG+=(--prerelease)
           fi
-          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "Vela $TAG" "${PRERELEASE_FLAG[@]}" --generate-notes || \
-            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+          VER="${TAG#v}"
+          NOTES_FILE=""
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="$VER" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > /tmp/release_notes.md
+            if [ -s /tmp/release_notes.md ]; then
+              NOTES_FILE="/tmp/release_notes.md"
+            fi
+          fi
+          if [ -n "$NOTES_FILE" ]; then
+            gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "Vela $TAG" "${PRERELEASE_FLAG[@]}" --notes-file "$NOTES_FILE" || \
+              (gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$NOTES_FILE" && gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber)
+          else
+            gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "Vela $TAG" "${PRERELEASE_FLAG[@]}" --generate-notes || \
+              gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+          fi
 
   publish-linux-repos:
     needs: [publish-release]

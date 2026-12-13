@@ -42,7 +42,7 @@ export function buildMockPreviewState(
   updatePreview?: string | null
 ): DesktopStateSnapshot {
   const now = Date.now();
-  const currentVersion = base.appVersion || '2.2.0';
+  const currentVersion = base.appVersion || '3.0.0';
   const mockPlatform =
     updatePreview === 'linux' ? 'linux' : base.platform || 'windows';
   const mockUpdateState: UpdateStateSnapshot = (() => {
@@ -50,17 +50,17 @@ export function buildMockPreviewState(
       return {
         status: 'available',
         currentVersion,
-        latestVersion: 'v2.2.0',
-        releaseName: 'Vela v2.2.0',
-        releaseUrl: 'https://github.com/vael01id/veladrop/releases/tag/v2.2.0',
+        latestVersion: 'v3.0.0',
+        releaseName: 'Vela v3.0.0',
+        releaseUrl: 'https://github.com/vael01id/veladrop/releases/tag/v3.0.0',
         assetName:
           mockPlatform === 'linux'
-            ? 'Vela-2.2.0-linux-x86_64.AppImage'
-            : 'Vela-Setup-2.2.0.exe',
+            ? 'Vela-3.0.0-linux-x86_64.AppImage'
+            : 'Vela-Setup-3.0.0.exe',
         assetUrl:
           mockPlatform === 'linux'
-            ? 'https://github.com/vael01id/veladrop/releases/download/v2.2.0/Vela-2.2.0-linux-x86_64.AppImage'
-            : 'https://github.com/vael01id/veladrop/releases/download/v2.2.0/Vela-Setup-2.2.0.exe',
+            ? 'https://github.com/vael01id/veladrop/releases/download/v3.0.0/Vela-3.0.0-linux-x86_64.AppImage'
+            : 'https://github.com/vael01id/veladrop/releases/download/v3.0.0/Vela-Setup-3.0.0.exe',
         lastCheckedAt: now - 60_000,
       };
     }
@@ -68,7 +68,7 @@ export function buildMockPreviewState(
       return {
         status: 'downloading',
         currentVersion,
-        latestVersion: 'v2.2.0',
+        latestVersion: 'v3.0.0',
         downloadPct: 42,
         lastCheckedAt: now - 60_000,
       };
@@ -77,7 +77,7 @@ export function buildMockPreviewState(
       return {
         status: 'verifying',
         currentVersion,
-        latestVersion: 'v2.2.0',
+        latestVersion: 'v3.0.0',
         downloadPct: 100,
         lastCheckedAt: now - 60_000,
       };
@@ -86,7 +86,7 @@ export function buildMockPreviewState(
       return {
         status: 'ready_to_install',
         currentVersion,
-        latestVersion: 'v2.2.0',
+        latestVersion: 'v3.0.0',
         downloadPct: 100,
         lastCheckedAt: now - 60_000,
       };

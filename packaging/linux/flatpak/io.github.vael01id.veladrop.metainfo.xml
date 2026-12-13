@@ -25,6 +25,11 @@
   <url type="bugtracker">https://github.com/vael01id/veladrop/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="3.0.0" date="2026-12-13">
+      <description>
+        <p>Vela v3.0.0 major release: full Continuity Suite (Notification &amp; OTP Mirroring with Quick Reply, Continuity Camera Snap/Scan &amp; Live Virtual Webcam HD, Continuity Sketch-to-PC, Real-Time Browser Tab Handoff, Wireless Trackpad &amp; Media Remote, On-Demand Phone Mirroring, 2-Way Universal Control over Wireless ADB, and Vela Remote Desktop PC-to-Phone with hardware H.264, live cursor, 8x pan/zoom, and Direct Touch/Trackpad modes), plus a complete Cool Slate-Obsidian Desktop and Android UI/UX overhaul.</p>
+      </description>
+    </release>
     <release version="2.2.0" date="2026-12-10">
       <description>
         <p>Lightweight in-app update checker and 1-click SHA-256 verified updater across Windows, Linux, and Android; Web Drop v2.2 with browser clipboard beam, LAN/Tailscale QR toggle, streaming ZIP Download All, and branded rounded QR; ear-verified stereo bowed-glass Celestial tactile SFX with volume and DND controls; PC tray popover close button; guaranteed PC outgoing cancel swallow and Android FileProvider APK opening.</p>
