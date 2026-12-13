@@ -53,6 +53,7 @@ pub mod paths {
     pub const CONTINUITY_CAPTURE_REQUEST: &str = "/continuity/capture/request";
     pub const CONTINUITY_CAPTURE_UPLOAD: &str = "/continuity/capture/upload";
     pub const CONTINUITY_TAB: &str = "/continuity/tab";
+    pub const CONTINUITY_ADB_HINT: &str = "/continuity/adb-hint";
     pub const LOCAL_TAB_HANDOFF: &str = "/local/tab-handoff";
 }
 
@@ -851,6 +852,8 @@ pub struct DesktopStateSnapshot {
     pub mirrored_notifications: Vec<crate::continuity::MirroredNotification>,
     #[serde(default)]
     pub tab_handoff: crate::tab_handoff::TabHandoffSnapshot,
+    #[serde(default)]
+    pub wireless_adb: crate::wireless_adb::WirelessAdbSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

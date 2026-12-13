@@ -161,6 +161,9 @@ pub enum ReceiverEvent {
         from_name: String,
         payload: crate::tab_handoff::TabHandoffPayload,
     },
+    WirelessAdbHint {
+        payload: crate::wireless_adb::WirelessAdbHintPayload,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -700,6 +703,7 @@ pub fn build_router(state: Arc<ReceiverShared>) -> Router {
             post(handle_continuity_capture_upload),
         )
         .route(paths::CONTINUITY_TAB, post(handle_continuity_tab))
+        .route(paths::CONTINUITY_ADB_HINT, post(handle_continuity_adb_hint))
         .route(
             paths::LOCAL_TAB_HANDOFF,
             get(handle_local_tab_handoff_get)
@@ -3070,5 +3074,52 @@ async fn handle_continuity_tab(
         from_name,
         payload,
     });
+    json_resp(StatusCode::OK, serde_json::json!({ "ok": true }))
+}
+
+async fn handle_continuity_adb_hint(
+    State(st): State<Arc<ReceiverShared>>,
+    Extension(IsTls(is_tls)): Extension<IsTls>,
+    Extension(PeerAddr(addr)): Extension<PeerAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (auth_ok, sender_id, peer) = st.authenticate_peer(&headers, None);
+    if !auth_ok {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "ok": false, "error": "Device not paired" }),
+        );
+    }
+    if let Some(resp) = st.tls_required_response(is_tls, peer.as_ref(), false) {
+        return resp;
+    }
+    if body.len() > 4 * 1024 {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            serde_json::json!({ "ok": false, "error": "Payload too large" }),
+        );
+    }
+    let mut payload = serde_json::from_slice::<crate::wireless_adb::WirelessAdbHintPayload>(&body)
+        .unwrap_or(crate::wireless_adb::WirelessAdbHintPayload {
+            ip: String::new(),
+            port: 0,
+            from_id: String::new(),
+        });
+    if payload.ip.trim().is_empty() {
+        payload.ip = clean_remote_ip(addr);
+    }
+    if payload.from_id.trim().is_empty() {
+        payload.from_id = if sender_id.is_empty() {
+            peer.as_ref()
+                .map(|p| p.device_id.clone())
+                .unwrap_or_else(|| "peer".to_string())
+        } else {
+            sender_id
+        };
+    }
+    let _ = st
+        .event_tx
+        .send(ReceiverEvent::WirelessAdbHint { payload });
     json_resp(StatusCode::OK, serde_json::json!({ "ok": true }))
 }

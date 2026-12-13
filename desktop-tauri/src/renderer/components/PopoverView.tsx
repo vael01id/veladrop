@@ -6,6 +6,7 @@ import {
   QrCode,
   RefreshCw,
   Target,
+  Terminal,
   Unlink,
   Upload,
 } from 'lucide-react';
@@ -566,6 +567,21 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
       },
     });
 
+    if (state.wirelessAdb?.enabled) {
+      const adbConn = state.wirelessAdb.connectedDevices?.[0];
+      items.push({
+        id: 'wireless-adb-connect',
+        label: adbConn ? `Wireless ADB (${adbConn})` : 'Connect Wireless ADB',
+        icon: <Terminal size={14} />,
+        badge: adbConn ? 'ON' : undefined,
+        onSelect: () => {
+          void window.vela.wirelessAdbConnect().then((res) => {
+            flashNotice(res.ok ? 'Wireless ADB connected' : res.error || 'Scanning Wireless ADB...');
+          });
+        },
+      });
+    }
+
     if (dev && isPaired) {
       items.push({
         id: 'unpair-device',
@@ -591,6 +607,8 @@ export function PopoverView({ state: rawState }: { state: DesktopStateSnapshot }
     pairedSet,
     portalTargetId,
     state.history.length,
+    state.wirelessAdb?.connectedDevices,
+    state.wirelessAdb?.enabled,
   ]);
 
   useEffect(() => {

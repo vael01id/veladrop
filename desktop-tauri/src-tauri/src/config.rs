@@ -33,6 +33,8 @@ pub struct DesktopConfig {
     pub clipboard_sound_enabled: bool,
     pub tab_handoff_enabled: bool,
     pub tab_handoff_token: String,
+    pub wireless_adb_enabled: bool,
+    pub wireless_adb_auto_connect: bool,
     pub last_update_check_at: Option<u64>,
     pub dismissed_update_version: Option<String>,
     pub active_target_id: Option<String>,
@@ -91,6 +93,10 @@ pub struct StoredConfig {
     pub tab_handoff_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_handoff_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireless_adb_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireless_adb_auto_connect: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_update_check_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -441,6 +447,8 @@ pub fn load_config() -> DesktopConfig {
         clipboard_sound_enabled: stored.clipboard_sound_enabled.unwrap_or(false),
         tab_handoff_enabled: stored.tab_handoff_enabled.unwrap_or(true),
         tab_handoff_token,
+        wireless_adb_enabled: stored.wireless_adb_enabled.unwrap_or(false),
+        wireless_adb_auto_connect: stored.wireless_adb_auto_connect.unwrap_or(true),
         last_update_check_at: stored.last_update_check_at,
         dismissed_update_version: stored
             .dismissed_update_version

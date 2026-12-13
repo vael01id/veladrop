@@ -3,6 +3,7 @@ import { type CSSProperties, useCallback, useEffect, useRef, useState } from 're
 import type { DesktopStateSnapshot, UpdateStateSnapshot } from '../../../shared/ipc';
 import { clampSoundVolume, playCelestialSfx } from '../../utils/sfxPlayer';
 import { MonochromeSwitch, VelaMark } from './PopoverPrimitives';
+import { WirelessAdbSettingsSection } from './WirelessAdbSettingsSection';
 import {
   type AppearancePref,
   formatCompactDropDir,
@@ -537,6 +538,8 @@ export function TraySettingsView({
             </div>
           )}
         </div>
+
+        <WirelessAdbSettingsSection wirelessAdb={state.wirelessAdb} />
 
         <div className="tray-section-title tray-settings-sec-title">UPDATES</div>
         <div className="tray-group-card">

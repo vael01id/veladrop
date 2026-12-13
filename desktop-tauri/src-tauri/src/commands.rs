@@ -689,3 +689,74 @@ pub fn vela_open_tab_handoff(core: State<'_, Arc<VelaCore>>) -> OkResult {
 pub fn vela_dismiss_tab_handoff(core: State<'_, Arc<VelaCore>>) -> OkResult {
     core.dismiss_remote_tab_handoff()
 }
+
+#[tauri::command]
+pub fn vela_set_wireless_adb_enabled(
+    core: State<'_, Arc<VelaCore>>,
+    enabled: bool,
+) -> crate::wireless_adb::WirelessAdbSnapshot {
+    core.set_wireless_adb_enabled(enabled)
+}
+
+#[tauri::command]
+pub fn vela_set_wireless_adb_auto_connect(
+    core: State<'_, Arc<VelaCore>>,
+    enabled: bool,
+) -> crate::wireless_adb::WirelessAdbSnapshot {
+    core.set_wireless_adb_auto_connect(enabled)
+}
+
+#[tauri::command]
+pub fn vela_wireless_adb_start_qr(
+    core: State<'_, Arc<VelaCore>>,
+) -> Result<crate::wireless_adb::WirelessAdbQrSession, String> {
+    core.wireless_adb_start_qr()
+}
+
+#[tauri::command]
+pub fn vela_wireless_adb_cancel_qr(
+    core: State<'_, Arc<VelaCore>>,
+) -> crate::wireless_adb::WirelessAdbSnapshot {
+    core.wireless_adb_cancel_qr()
+}
+
+#[tauri::command]
+pub async fn vela_wireless_adb_pair_code(
+    core: State<'_, Arc<VelaCore>>,
+    address: String,
+    code: String,
+) -> Result<OkResult, String> {
+    Ok(core.wireless_adb_pair_code(&address, &code).await)
+}
+
+#[tauri::command]
+pub async fn vela_wireless_adb_connect(
+    core: State<'_, Arc<VelaCore>>,
+    address: Option<String>,
+) -> Result<OkResult, String> {
+    Ok(core.wireless_adb_connect(address.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn vela_wireless_adb_disconnect(
+    core: State<'_, Arc<VelaCore>>,
+) -> Result<OkResult, String> {
+    Ok(core.wireless_adb_disconnect().await)
+}
+
+#[tauri::command]
+pub fn vela_wireless_adb_scan(
+    core: State<'_, Arc<VelaCore>>,
+) -> crate::wireless_adb::WirelessAdbSnapshot {
+    core.wireless_adb_scan()
+}
+
+#[tauri::command]
+pub async fn vela_wireless_adb_grant_secure_settings(
+    core: State<'_, Arc<VelaCore>>,
+    serial: Option<String>,
+) -> Result<OkResult, String> {
+    Ok(core
+        .wireless_adb_grant_secure_settings(serial.as_deref())
+        .await)
+}

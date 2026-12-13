@@ -212,6 +212,7 @@ pub struct VelaCore {
     pub prober: Arc<PeerProber>,
     pub receiver: Arc<ReceiverShared>,
     pub sender: Arc<BeamSender>,
+    pub wireless_adb: Arc<crate::wireless_adb::WirelessAdbManager>,
     discovery: RwLock<Option<LanDiscoveryHandle>>,
     ble_service: RwLock<Option<BleService>>,
     drag_watcher: RwLock<Option<DragWatcherHandle>>,
@@ -350,6 +351,9 @@ impl VelaCore {
                 local_tab: None,
                 remote_tab: None,
             },
+            wireless_adb: crate::wireless_adb::WirelessAdbSnapshot::disabled(
+                config.wireless_adb_auto_connect,
+            ),
         }));
 
         #[cfg(feature = "tauri-ui")]
@@ -506,6 +510,21 @@ impl VelaCore {
             },
         );
 
+        let st_adb = state.clone();
+        let app_adb = app_handle.clone();
+        let wireless_adb = crate::wireless_adb::WirelessAdbManager::new(
+            config.wireless_adb_enabled,
+            config.wireless_adb_auto_connect,
+            move |adb_snap| {
+                let full_snap = {
+                    let mut g = st_adb.write().unwrap();
+                    g.wireless_adb = adb_snap;
+                    g.build_snapshot()
+                };
+                emit_state_slot(&app_adb, &full_snap);
+            },
+        );
+
         let core = Arc::new(Self {
             config,
             drop_dir,
@@ -515,6 +534,7 @@ impl VelaCore {
             prober,
             receiver,
             sender,
+            wireless_adb,
             discovery: RwLock::new(None),
             ble_service: RwLock::new(None),
             drag_watcher: RwLock::new(None),
@@ -636,6 +656,7 @@ impl VelaCore {
         // Start UDP :3105 discovery
         let st_guest = self.state.clone();
         let core_disc = self.clone();
+        self.wireless_adb.start_if_enabled();
         spawn_bg(async move {
             let core_disc_cb = core_disc.clone();
             let handle = start_lan_discovery(
@@ -5020,6 +5041,9 @@ impl VelaCore {
             } => {
                 self.handle_remote_tab_handoff(from_id, from_name, payload);
             }
+            ReceiverEvent::WirelessAdbHint { payload } => {
+                self.wireless_adb.handle_android_hint(payload);
+            }
         }
     }
 
@@ -5545,6 +5569,60 @@ impl VelaCore {
             ok: true,
             error: None,
         }
+    }
+
+    pub fn set_wireless_adb_enabled(&self, enabled: bool) -> crate::wireless_adb::WirelessAdbSnapshot {
+        self.wireless_adb.set_enabled(enabled);
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                wireless_adb_enabled: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.wireless_adb.snapshot()
+    }
+
+    pub fn set_wireless_adb_auto_connect(&self, enabled: bool) -> crate::wireless_adb::WirelessAdbSnapshot {
+        self.wireless_adb.set_auto_connect(enabled);
+        save_user_preference(
+            &self.config.config_path,
+            StoredConfig {
+                wireless_adb_auto_connect: Some(enabled),
+                ..Default::default()
+            },
+        );
+        self.wireless_adb.snapshot()
+    }
+
+    pub fn wireless_adb_start_qr(&self) -> Result<crate::wireless_adb::WirelessAdbQrSession, String> {
+        self.wireless_adb.start_qr_pairing()
+    }
+
+    pub fn wireless_adb_cancel_qr(&self) -> crate::wireless_adb::WirelessAdbSnapshot {
+        self.wireless_adb.cancel_qr_pairing();
+        self.wireless_adb.snapshot()
+    }
+
+    pub async fn wireless_adb_pair_code(&self, address: &str, code: &str) -> OkResult {
+        self.wireless_adb.pair_with_code(address, code).await
+    }
+
+    pub async fn wireless_adb_connect(&self, address: Option<&str>) -> OkResult {
+        self.wireless_adb.connect_now(address).await
+    }
+
+    pub async fn wireless_adb_disconnect(&self) -> OkResult {
+        self.wireless_adb.disconnect_all().await
+    }
+
+    pub fn wireless_adb_scan(&self) -> crate::wireless_adb::WirelessAdbSnapshot {
+        self.wireless_adb.trigger_scan_now();
+        self.wireless_adb.snapshot()
+    }
+
+    pub async fn wireless_adb_grant_secure_settings(&self, serial: Option<&str>) -> OkResult {
+        self.wireless_adb.grant_write_secure_settings(serial).await
     }
 
     #[allow(clippy::too_many_arguments)]

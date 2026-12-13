@@ -66,6 +66,7 @@ object ProtocolConstants {
     const val PATH_CONTINUITY_CAPTURE_REQUEST = "/continuity/capture/request"
     const val PATH_CONTINUITY_CAPTURE_UPLOAD = "/continuity/capture/upload"
     const val PATH_CONTINUITY_TAB = "/continuity/tab"
+    const val PATH_CONTINUITY_ADB_HINT = "/continuity/adb-hint"
 
     const val DISCOVERY_UDP_PORT = 3105
     const val DISCOVERY_MULTICAST_ADDR = "239.255.42.99"

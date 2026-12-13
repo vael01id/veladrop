@@ -7,6 +7,8 @@ import type {
   NativeDragPreview,
   UpdateStateSnapshot,
   VelaApi,
+  WirelessAdbQrSession,
+  WirelessAdbSnapshot,
 } from './shared/ipc';
 
 const NATIVE_DROP_TTL_MS = 3000;
@@ -614,6 +616,75 @@ const api: VelaApi = {
   dismissTabHandoff: async () => {
     if (!isTauriRuntime()) return { ok: true };
     return invoke<{ ok: boolean; error?: string }>('vela_dismiss_tab_handoff');
+  },
+
+  setWirelessAdbEnabled: async (enabled: boolean) => {
+    if (!isTauriRuntime()) {
+      return {
+        enabled,
+        autoConnect: true,
+        adbAvailable: false,
+        status: enabled ? 'ready' : 'disabled',
+        connectedDevices: [],
+        discoveredConnect: [],
+        discoveredPairing: [],
+      };
+    }
+    return invoke<WirelessAdbSnapshot>('vela_set_wireless_adb_enabled', { enabled });
+  },
+
+  setWirelessAdbAutoConnect: async (enabled: boolean) => {
+    if (!isTauriRuntime()) {
+      return {
+        enabled: true,
+        autoConnect: enabled,
+        adbAvailable: false,
+        status: 'ready',
+        connectedDevices: [],
+        discoveredConnect: [],
+        discoveredPairing: [],
+      };
+    }
+    return invoke<WirelessAdbSnapshot>('vela_set_wireless_adb_auto_connect', { enabled });
+  },
+
+  wirelessAdbStartQr: async () => {
+    return invoke<WirelessAdbQrSession>('vela_wireless_adb_start_qr');
+  },
+
+  wirelessAdbCancelQr: async () => {
+    return invoke<WirelessAdbSnapshot>('vela_wireless_adb_cancel_qr');
+  },
+
+  wirelessAdbPairCode: async (address: string, code: string) => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_wireless_adb_pair_code', {
+      address,
+      code,
+    });
+  },
+
+  wirelessAdbConnect: async (address?: string) => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_wireless_adb_connect', {
+      address: address ?? null,
+    });
+  },
+
+  wirelessAdbDisconnect: async () => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_wireless_adb_disconnect');
+  },
+
+  wirelessAdbScan: async () => {
+    return invoke<WirelessAdbSnapshot>('vela_wireless_adb_scan');
+  },
+
+  wirelessAdbGrantSecureSettings: async (serial?: string) => {
+    if (!isTauriRuntime()) return { ok: true };
+    return invoke<{ ok: boolean; error?: string }>('vela_wireless_adb_grant_secure_settings', {
+      serial: serial ?? null,
+    });
   },
 
   onNativeDragPreview: (cb: (preview: NativeDragPreview) => void) => {

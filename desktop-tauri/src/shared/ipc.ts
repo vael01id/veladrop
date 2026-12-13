@@ -169,6 +169,45 @@ export interface TabHandoffSnapshot {
   remoteTab?: TabHandoffRecord;
 }
 
+export interface WirelessAdbEndpoint {
+  instanceName: string;
+  serviceKind: 'pairing' | 'connect' | string;
+  ip: string;
+  port: number;
+  lastSeen: number;
+}
+
+export interface WirelessAdbQrSession {
+  serviceName: string;
+  password: string;
+  payload: string;
+  qrSvg: string;
+  expiresAt: number;
+}
+
+export interface WirelessAdbSnapshot {
+  enabled: boolean;
+  autoConnect: boolean;
+  adbAvailable: boolean;
+  adbPath?: string;
+  status:
+    | 'disabled'
+    | 'scanning'
+    | 'ready'
+    | 'pairing'
+    | 'connecting'
+    | 'connected'
+    | 'adb_missing'
+    | 'error'
+    | string;
+  statusDetail?: string;
+  connectedDevices: string[];
+  discoveredConnect: WirelessAdbEndpoint[];
+  discoveredPairing: WirelessAdbEndpoint[];
+  qrSession?: WirelessAdbQrSession;
+  lastError?: string;
+}
+
 export interface PassiveNotice {
   id: string;
   text: string;
@@ -292,6 +331,7 @@ export interface DesktopStateSnapshot {
   clipboardSoundEnabled?: boolean;
   mirroredNotifications?: MirroredNotification[];
   tabHandoff?: TabHandoffSnapshot;
+  wirelessAdb?: WirelessAdbSnapshot;
 }
 
 export interface VelaApi {
@@ -389,6 +429,15 @@ export interface VelaApi {
   regenerateTabHandoffToken: () => Promise<string>;
   openTabHandoff: () => Promise<{ ok: boolean; error?: string }>;
   dismissTabHandoff: () => Promise<{ ok: boolean; error?: string }>;
+  setWirelessAdbEnabled: (enabled: boolean) => Promise<WirelessAdbSnapshot>;
+  setWirelessAdbAutoConnect: (enabled: boolean) => Promise<WirelessAdbSnapshot>;
+  wirelessAdbStartQr: () => Promise<WirelessAdbQrSession>;
+  wirelessAdbCancelQr: () => Promise<WirelessAdbSnapshot>;
+  wirelessAdbPairCode: (address: string, code: string) => Promise<{ ok: boolean; error?: string }>;
+  wirelessAdbConnect: (address?: string) => Promise<{ ok: boolean; error?: string }>;
+  wirelessAdbDisconnect: () => Promise<{ ok: boolean; error?: string }>;
+  wirelessAdbScan: () => Promise<WirelessAdbSnapshot>;
+  wirelessAdbGrantSecureSettings: (serial?: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export type { PairedDeviceRecord, PendingPairRequest };

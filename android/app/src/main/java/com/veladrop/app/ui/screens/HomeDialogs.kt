@@ -307,6 +307,9 @@ internal fun HomeSettingsDialog(
     onCheckForUpdates: () -> Unit = {},
     onDownloadOrInstallUpdate: () -> Unit = {},
     onSaveSettings: (deviceName: String, token: String, lan: String, ts: String) -> Unit,
+    wirelessAdbOptIn: Boolean = false,
+    onToggleWirelessAdbOptIn: (Boolean) -> Unit = {},
+    onNotifyWirelessAdbPcScan: () -> Unit = {},
     onSimulateIncomingPreview: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -637,6 +640,11 @@ internal fun HomeSettingsDialog(
             }
 
             Spacer(Modifier.height(2.dp))
+            WirelessAdbSettingsSection(
+                enabled = wirelessAdbOptIn,
+                onToggleEnabled = onToggleWirelessAdbOptIn,
+                onNotifyPcScan = onNotifyWirelessAdbPcScan,
+            )
             QuietGlassButton(
                 text = "Preview Celestial Incoming Portal",
                 iconTint = palette.accentSoft,

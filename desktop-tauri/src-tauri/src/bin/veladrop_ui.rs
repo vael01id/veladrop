@@ -1120,6 +1120,108 @@ async fn vela_dismiss_tab_handoff(
         .await
 }
 
+#[tauri::command]
+async fn vela_set_wireless_adb_enabled(
+    client: State<'_, Arc<UiBridgeClient>>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_wireless_adb_enabled",
+            serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_set_wireless_adb_auto_connect(
+    client: State<'_, Arc<UiBridgeClient>>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_set_wireless_adb_auto_connect",
+            serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_wireless_adb_start_qr(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_wireless_adb_start_qr", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_wireless_adb_cancel_qr(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_wireless_adb_cancel_qr", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_wireless_adb_pair_code(
+    client: State<'_, Arc<UiBridgeClient>>,
+    address: String,
+    code: String,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_wireless_adb_pair_code",
+            serde_json::json!({ "address": address, "code": code }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_wireless_adb_connect(
+    client: State<'_, Arc<UiBridgeClient>>,
+    address: Option<String>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_wireless_adb_connect",
+            serde_json::json!({ "address": address }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn vela_wireless_adb_disconnect(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_wireless_adb_disconnect", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_wireless_adb_scan(
+    client: State<'_, Arc<UiBridgeClient>>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw("vela_wireless_adb_scan", serde_json::json!({}))
+        .await
+}
+
+#[tauri::command]
+async fn vela_wireless_adb_grant_secure_settings(
+    client: State<'_, Arc<UiBridgeClient>>,
+    serial: Option<String>,
+) -> Result<serde_json::Value, String> {
+    client
+        .rpc_raw(
+            "vela_wireless_adb_grant_secure_settings",
+            serde_json::json!({ "serial": serial }),
+        )
+        .await
+}
+
 #[cfg(target_os = "linux")]
 fn main() {
     let (client, read_stream) = match UiBridgeClient::connect() {
@@ -1222,6 +1324,15 @@ fn main() {
             vela_regenerate_tab_handoff_token,
             vela_open_tab_handoff,
             vela_dismiss_tab_handoff,
+            vela_set_wireless_adb_enabled,
+            vela_set_wireless_adb_auto_connect,
+            vela_wireless_adb_start_qr,
+            vela_wireless_adb_cancel_qr,
+            vela_wireless_adb_pair_code,
+            vela_wireless_adb_connect,
+            vela_wireless_adb_disconnect,
+            vela_wireless_adb_scan,
+            vela_wireless_adb_grant_secure_settings,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();

@@ -156,6 +156,7 @@ class MainActivity : ComponentActivity() {
                 var soundEnabled by remember { mutableStateOf(app.config.soundEnabled) }
                 var soundVolume by remember { mutableIntStateOf(app.config.soundVolume) }
                 var clipboardSoundEnabled by remember { mutableStateOf(app.config.clipboardSoundEnabled) }
+                var wirelessAdbOptIn by remember { mutableStateOf(app.config.wirelessAdbOptIn) }
 
                 val pairedPeers = remember(allDevices, activeTargetId) {
                     val sorted = VelaRepository.sortPairedTargetDevices(allDevices, app.config.deviceId)
@@ -452,6 +453,32 @@ class MainActivity : ComponentActivity() {
                                 .onFailure { err ->
                                     app.showToast(err.message ?: "Tab handoff failed")
                                 }
+                        }
+                    },
+                    wirelessAdbOptIn = wirelessAdbOptIn,
+                    onToggleWirelessAdbOptIn = { enabled ->
+                        wirelessAdbOptIn = enabled
+                        app.config.wirelessAdbOptIn = enabled
+                    },
+                    onNotifyWirelessAdbPcScan = {
+                        val targetPc = pairedPeers.firstOrNull {
+                            it.kind.equals("pc", ignoreCase = true) && it.online
+                        } ?: pairedPeers.firstOrNull { it.kind.equals("pc", ignoreCase = true) }
+                        if (targetPc == null) {
+                            app.showToast("No paired PC online")
+                        } else {
+                            app.appScope.launch {
+                                val lanIp = com.veladrop.app.net.NetworkUtils.getLocalLanIp().orEmpty()
+                                app.continuityClient.sendWirelessAdbHint(
+                                    target = targetPc,
+                                    ip = lanIp,
+                                    fromId = app.config.deviceId,
+                                ).onSuccess {
+                                    app.showToast("Notified ${targetPc.name} to scan Wireless ADB")
+                                }.onFailure { err ->
+                                    app.showToast(err.message ?: "Could not reach ${targetPc.name}")
+                                }
+                            }
                         }
                     },
                     onSimulateIncomingPreview = {

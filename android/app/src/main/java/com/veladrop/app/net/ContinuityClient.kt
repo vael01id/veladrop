@@ -98,6 +98,22 @@ class ContinuityClient(
         ).map { Unit }
     }
 
+    suspend fun sendWirelessAdbHint(
+        target: DeviceRecord,
+        ip: String = "",
+        port: Int = 0,
+        fromId: String = "",
+    ): Result<Unit> {
+        val body = json.encodeToString(
+            WirelessAdbHintPayload(ip = ip, port = port, fromId = fromId),
+        )
+        return transferEngine.postAuthenticatedJson(
+            target,
+            ProtocolConstants.PATH_CONTINUITY_ADB_HINT,
+            body,
+        ).map { Unit }
+    }
+
     fun openTrackpadSession(
         target: DeviceRecord,
         onError: (String) -> Unit = {},

@@ -1238,6 +1238,63 @@ async fn dispatch_rpc(
         "vela_dismiss_tab_handoff" => {
             Ok(serde_json::to_value(core.dismiss_remote_tab_handoff()).unwrap())
         }
+        "vela_set_wireless_adb_enabled" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_wireless_adb_enabled(a.enabled)).unwrap())
+        }
+        "vela_set_wireless_adb_auto_connect" => {
+            #[derive(Deserialize)]
+            struct A {
+                enabled: bool,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.set_wireless_adb_auto_connect(a.enabled)).unwrap())
+        }
+        "vela_wireless_adb_start_qr" => match core.wireless_adb_start_qr() {
+            Ok(session) => Ok(serde_json::to_value(session).unwrap()),
+            Err(err) => Err(err),
+        },
+        "vela_wireless_adb_cancel_qr" => {
+            Ok(serde_json::to_value(core.wireless_adb_cancel_qr()).unwrap())
+        }
+        "vela_wireless_adb_pair_code" => {
+            #[derive(Deserialize)]
+            struct A {
+                address: String,
+                code: String,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.wireless_adb_pair_code(&a.address, &a.code).await).unwrap())
+        }
+        "vela_wireless_adb_connect" => {
+            #[derive(Deserialize)]
+            struct A {
+                address: Option<String>,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(core.wireless_adb_connect(a.address.as_deref()).await).unwrap())
+        }
+        "vela_wireless_adb_disconnect" => {
+            Ok(serde_json::to_value(core.wireless_adb_disconnect().await).unwrap())
+        }
+        "vela_wireless_adb_scan" => {
+            Ok(serde_json::to_value(core.wireless_adb_scan()).unwrap())
+        }
+        "vela_wireless_adb_grant_secure_settings" => {
+            #[derive(Deserialize)]
+            struct A {
+                serial: Option<String>,
+            }
+            let a: A = parse_args(args)?;
+            Ok(serde_json::to_value(
+                core.wireless_adb_grant_secure_settings(a.serial.as_deref()).await,
+            )
+            .unwrap())
+        }
         "vela_set_auto_check_updates" => {
             #[derive(Deserialize)]
             struct A {

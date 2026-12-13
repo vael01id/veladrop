@@ -22,6 +22,7 @@ pub mod tls;
 pub mod updater;
 pub mod webdrop;
 pub mod win32_native;
+pub mod wireless_adb;
 
 #[cfg(test)]
 mod tests;
@@ -145,6 +146,15 @@ pub fn run() {
             vela_regenerate_tab_handoff_token,
             vela_open_tab_handoff,
             vela_dismiss_tab_handoff,
+            vela_set_wireless_adb_enabled,
+            vela_set_wireless_adb_auto_connect,
+            vela_wireless_adb_start_qr,
+            vela_wireless_adb_cancel_qr,
+            vela_wireless_adb_pair_code,
+            vela_wireless_adb_connect,
+            vela_wireless_adb_disconnect,
+            vela_wireless_adb_scan,
+            vela_wireless_adb_grant_secure_settings,
         ])
         .setup(move |app| {
             let core_state = app.state::<Arc<VelaCore>>();

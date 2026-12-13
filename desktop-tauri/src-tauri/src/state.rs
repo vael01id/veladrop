@@ -70,6 +70,7 @@ pub struct AppRuntimeState {
     pub last_drop_dedupe: Option<(u64, Vec<String>)>,
     pub mirrored_notifications: Vec<crate::continuity::MirroredNotification>,
     pub tab_handoff: crate::tab_handoff::TabHandoffSnapshot,
+    pub wireless_adb: crate::wireless_adb::WirelessAdbSnapshot,
 }
 
 impl AppRuntimeState {
@@ -134,6 +135,7 @@ impl AppRuntimeState {
                 }
                 th
             },
+            wireless_adb: self.wireless_adb.clone(),
         }
     }
 

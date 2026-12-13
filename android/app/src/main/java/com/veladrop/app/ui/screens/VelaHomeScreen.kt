@@ -207,6 +207,9 @@ fun VelaHomeScreen(
     onOpenTabHandoff: (com.veladrop.app.net.RemoteTabHandoff) -> Unit = {},
     onDismissTabHandoff: () -> Unit = {},
     onSendTabHandoff: (DeviceRecord, String, String) -> Unit = { _, _, _ -> },
+    wirelessAdbOptIn: Boolean = false,
+    onToggleWirelessAdbOptIn: (Boolean) -> Unit = {},
+    onNotifyWirelessAdbPcScan: () -> Unit = {},
     onSimulateIncomingPreview: () -> Unit,
 ) {
     val palette = HmosTheme.colors
@@ -1261,6 +1264,9 @@ fun VelaHomeScreen(
             onCheckForUpdates = onCheckForUpdates,
             onDownloadOrInstallUpdate = onDownloadOrInstallUpdate,
             onSaveSettings = onSaveSettings,
+            wirelessAdbOptIn = wirelessAdbOptIn,
+            onToggleWirelessAdbOptIn = onToggleWirelessAdbOptIn,
+            onNotifyWirelessAdbPcScan = onNotifyWirelessAdbPcScan,
             onSimulateIncomingPreview = onSimulateIncomingPreview,
             onDismiss = { showSettings = false },
         )

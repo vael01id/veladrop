@@ -49,6 +49,8 @@ fn make_test_config(dir: &PathBuf) -> DesktopConfig {
         clipboard_sound_enabled: false,
         tab_handoff_enabled: true,
         tab_handoff_token: "test-tab-handoff-token-1234567890".to_string(),
+        wireless_adb_enabled: false,
+        wireless_adb_auto_connect: true,
         last_update_check_at: None,
         dismissed_update_version: None,
         active_target_id: None,
@@ -2459,6 +2461,110 @@ async fn tab_handoff_local_endpoint_enforces_token_cors_and_peer_sync() {
 
     core.dismiss_remote_tab_handoff();
     assert!(core.get_snapshot().tab_handoff.remote_tab.is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wireless_adb_mdns_query_parser_and_validation() {
+    use crate::wireless_adb::*;
+    use std::net::Ipv4Addr;
+
+    // 1. Validate PTR query encoding
+    let q = build_mdns_ptr_query(ADB_CONNECT_SERVICE);
+    assert!(q.len() > 20);
+    assert_eq!(q[5], 1); // QDCOUNT = 1
+    assert_eq!(&q[q.len() - 4..], &[0x00, 0x0C, 0x00, 0x01]); // PTR IN
+
+    // 2. Construct synthetic mDNS response with SRV + A record for _adb-tls-connect._tcp.local
+    let mut pkt: Vec<u8> = Vec::new();
+    // Header: QR=1 (0x8400), QD=0, AN=2, NS=0, AR=0
+    pkt.extend_from_slice(&[0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00]);
+    // RR1: SRV adb-12345._adb-tls-connect._tcp.local -> port 41923 target phone.local
+    for lbl in ["adb-12345", "_adb-tls-connect", "_tcp", "local"] {
+        pkt.push(lbl.len() as u8);
+        pkt.extend_from_slice(lbl.as_bytes());
+    }
+    pkt.push(0);
+    pkt.extend_from_slice(&33u16.to_be_bytes()); // SRV
+    pkt.extend_from_slice(&1u16.to_be_bytes());  // IN
+    pkt.extend_from_slice(&120u32.to_be_bytes()); // TTL
+    let mut rdata = Vec::new();
+    rdata.extend_from_slice(&0u16.to_be_bytes()); // priority
+    rdata.extend_from_slice(&0u16.to_be_bytes()); // weight
+    rdata.extend_from_slice(&41923u16.to_be_bytes()); // port
+    for lbl in ["phone", "local"] {
+        rdata.push(lbl.len() as u8);
+        rdata.extend_from_slice(lbl.as_bytes());
+    }
+    rdata.push(0);
+    pkt.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    pkt.extend_from_slice(&rdata);
+
+    // RR2: A phone.local -> 192.168.1.77
+    for lbl in ["phone", "local"] {
+        pkt.push(lbl.len() as u8);
+        pkt.extend_from_slice(lbl.as_bytes());
+    }
+    pkt.push(0);
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // A
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // IN
+    pkt.extend_from_slice(&120u32.to_be_bytes()); // TTL
+    pkt.extend_from_slice(&4u16.to_be_bytes());
+    pkt.extend_from_slice(&[192, 168, 1, 77]);
+
+    let parsed = parse_mdns_response(&pkt, Ipv4Addr::new(192, 168, 1, 99));
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].instance_name, "adb-12345");
+    assert_eq!(parsed[0].service_kind, "connect");
+    assert_eq!(parsed[0].ip, Ipv4Addr::new(192, 168, 1, 77));
+    assert_eq!(parsed[0].port, 41923);
+
+    // 3. Cyclic compression pointer guard must never loop or panic
+    let cyclic = [0x00, 0x00, 0x84, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x0C];
+    assert!(parse_mdns_response(&cyclic, Ipv4Addr::new(192, 168, 1, 2)).is_empty());
+
+    // 4. QR payload & input validators
+    let qr = generate_qr_session();
+    assert!(qr.payload.starts_with("WIFI:T:ADB;S:studio-"));
+    assert!(qr.payload.ends_with(";;"));
+    assert!(qr.qr_svg.contains("<svg"));
+    assert_eq!(validate_pairing_code("123 456"), Some("123456".to_string()));
+    assert_eq!(validate_pairing_code("12345"), None);
+    assert_eq!(
+        validate_adb_address("192.168.1.50:37891"),
+        Some((Ipv4Addr::new(192, 168, 1, 50), 37891))
+    );
+    assert_eq!(validate_adb_address("192.168.1.50:0"), None);
+    assert_eq!(
+        parse_connected_wireless_devices("List of devices attached\n192.168.1.50:41235\tdevice\nABCD1234\tdevice\n"),
+        vec!["192.168.1.50:41235".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn wireless_adb_is_hidden_disabled_by_default_and_accepts_tls_hint() {
+    let dir = temp_test_dir("wireless-adb");
+    let cfg = make_test_config(&dir);
+    let (core, _rx) = crate::core::VelaCore::initialize_from_config(cfg);
+    let snap = core.get_snapshot();
+    assert!(!snap.wireless_adb.enabled);
+    assert_eq!(snap.wireless_adb.status, "disabled");
+
+    // Disabled manager ignores hints (0 MB idle)
+    core.handle_receiver_event(ReceiverEvent::WirelessAdbHint {
+        payload: crate::wireless_adb::WirelessAdbHintPayload {
+            ip: "192.168.1.88".to_string(),
+            port: 43210,
+            from_id: "phone-1".to_string(),
+        },
+    })
+    .await;
+    assert!(core.get_snapshot().wireless_adb.discovered_connect.is_empty());
+
+    // Cleanly toggle off after checking opt-in persistence
+    core.set_wireless_adb_auto_connect(false);
+    assert!(!core.get_snapshot().wireless_adb.auto_connect);
 
     let _ = fs::remove_dir_all(&dir);
 }
