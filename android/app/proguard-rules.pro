@@ -38,6 +38,14 @@
 -keep class com.veladrop.app.net.WebDropAuthResponse$** { *; }
 -keep class com.veladrop.app.net.WebDropFilesResponse { *; }
 -keep class com.veladrop.app.net.WebDropFilesResponse$** { *; }
+-keep class com.veladrop.app.net.WirelessAdbHintPayload { *; }
+-keep class com.veladrop.app.net.WirelessAdbHintPayload$** { *; }
+-keep class com.veladrop.app.net.TabHandoffPayload { *; }
+-keep class com.veladrop.app.net.TabHandoffPayload$** { *; }
+-keep class com.veladrop.app.net.RemoteTabHandoff { *; }
+-keep class com.veladrop.app.net.WebcamStreamConfig { *; }
+-keep class com.veladrop.app.net.WebcamStreamStats { *; }
+-keep class com.veladrop.app.service.VelaNotificationListenerService { *; }
 
 # Manifest entry points (Activities, Services, Tiles, NFC HCE, BootReceiver)
 -keep class com.veladrop.app.VelaApp { *; }

@@ -326,9 +326,10 @@ class ContinuityWebcamStreamer(
                         "KFRM" -> requestSyncFrame()
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
                 if (running.get() && !stopping.get()) {
-                    stop(null)
+                    Log.w(TAG, "Reverse command stream closed: ${e.message}")
+                    stop("PC closed webcam stream (${e.javaClass.simpleName})")
                 }
             }
         }, "VelaWebcamCmd").apply {

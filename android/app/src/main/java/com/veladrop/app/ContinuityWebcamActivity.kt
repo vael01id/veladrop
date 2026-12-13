@@ -232,6 +232,27 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                             )
+                            if (errorText != null) {
+                                Spacer(Modifier.height(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0x26E2E8F0))
+                                        .clickable {
+                                            errorText = null
+                                            statusText = "Reconnecting..."
+                                            ensurePermissionAndStart()
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                ) {
+                                    Text(
+                                        text = "Retry",
+                                        color = Color(0xFFF1F5F9),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -563,7 +584,12 @@ class ContinuityWebcamActivity : ComponentActivity() {
             bitrateKbps: Int = 8000,
             facing: String = "back",
         ): Intent = Intent(context, ContinuityWebcamActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val flags = if (context is android.app.Activity) {
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            } else {
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            addFlags(flags)
             putExtra(EXTRA_TARGET_ID, targetId)
             putExtra(EXTRA_TARGET_NAME, targetName)
             putExtra(EXTRA_SESSION_ID, sessionId)

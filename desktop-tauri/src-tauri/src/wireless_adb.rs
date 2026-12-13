@@ -1053,19 +1053,41 @@ impl WirelessAdbManager {
         self.emit_change();
 
         let res = run_adb_command(&adb, &["connect", &target], 8_000).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
         self.refresh_connected_devices(&adb).await;
         match res {
             Ok(out) if out.to_ascii_lowercase().contains("connected to") => {
-                {
+                let actually_online = {
                     let mut g = self.inner.write().unwrap();
-                    g.status = "connected".to_string();
-                    g.status_detail = Some(format!("Connected: {target}"));
-                    g.last_error = None;
-                }
+                    if !g.connected_devices.is_empty() {
+                        g.status = "connected".to_string();
+                        g.status_detail = Some(format!("Connected: {}", g.connected_devices[0]));
+                        g.last_error = None;
+                        true
+                    } else {
+                        g.status = "error".to_string();
+                        g.status_detail = Some(format!("Not authorized or offline: {target}"));
+                        g.last_error = Some(
+                            "ADB connected to port, but device is offline/unauthorized. Pair via QR or 6-digit code first."
+                                .to_string(),
+                        );
+                        false
+                    }
+                };
                 self.emit_change();
-                OkResult {
-                    ok: true,
-                    error: None,
+                if actually_online {
+                    OkResult {
+                        ok: true,
+                        error: None,
+                    }
+                } else {
+                    OkResult {
+                        ok: false,
+                        error: Some(
+                            "Device is offline or unauthorized in adb devices. Pair via QR or 6-digit code first."
+                                .to_string(),
+                        ),
+                    }
                 }
             }
             Ok(out) => {
@@ -1194,9 +1216,19 @@ impl WirelessAdbManager {
             let connected = parse_connected_wireless_devices(&out);
             let mut g = self.inner.write().unwrap();
             g.connected_devices = connected;
-            if g.enabled && !g.connected_devices.is_empty() && g.qr_session.is_none() {
-                g.status = "connected".to_string();
-                g.status_detail = Some(format!("Connected: {}", g.connected_devices[0]));
+            if g.enabled && g.qr_session.is_none() {
+                if !g.connected_devices.is_empty() {
+                    g.status = "connected".to_string();
+                    g.status_detail = Some(format!("Connected: {}", g.connected_devices[0]));
+                    g.last_error = None;
+                } else if g.status == "connected" {
+                    g.status = if g.discovered_connect.is_empty() {
+                        "scanning".to_string()
+                    } else {
+                        "ready".to_string()
+                    };
+                    g.status_detail = Some("Waiting for phone Wireless ADB".to_string());
+                }
             }
         }
     }
