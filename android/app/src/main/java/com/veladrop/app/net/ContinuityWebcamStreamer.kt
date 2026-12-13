@@ -56,6 +56,8 @@ data class WebcamStreamStats(
     val previewHeight: Int = height,
     val sensorOrientation: Int = 90,
     val statusHint: String? = null,
+    val torchAvailable: Boolean = false,
+    val torchOn: Boolean = false,
 )
 
 /**
@@ -76,9 +78,14 @@ class ContinuityWebcamStreamer(
     private val switching = AtomicBoolean(false)
     private val encoderOnlyFallback = AtomicBoolean(false)
     private val resendConfigOnNextFrame = AtomicBoolean(false)
+    private val torchEnabled = AtomicBoolean(false)
     private val sessionOpenMs = AtomicLong(0L)
     private val framesSinceOpen = AtomicInteger(0)
     private val fallbackStage = AtomicInteger(0)
+
+    @Volatile private var activeTargets: List<Surface> = emptyList()
+    @Volatile private var activeEnableStab: Boolean = false
+    @Volatile private var activeUsePreviewTemplate: Boolean = false
 
     private data class ReconfigureRequest(
         val facing: String,
@@ -228,6 +235,29 @@ class ContinuityWebcamStreamer(
         notifyStats(actualFps)
     }
 
+    fun toggleTorch() {
+        if (!running.get() || stopping.get()) return
+        val profile = activeProfile ?: return
+        if (!profile.hasFlash || currentFacing == "front") return
+        val next = !torchEnabled.get()
+        torchEnabled.set(next)
+        cameraHandler?.post {
+            if (stopping.get()) return@post
+            val session = captureSession ?: return@post
+            val cam = cameraDevice ?: return@post
+            val targets = activeTargets.filter { it.isValid }
+            if (targets.isEmpty()) return@post
+            runCatching {
+                applyRepeatingRequestLocked(session, cam, targets, activeEnableStab, activeUsePreviewTemplate)
+            }.onFailure { err ->
+                Log.w(TAG, "Torch toggle failed: ${err.message}")
+                torchEnabled.set(false)
+            }
+            notifyStats(actualFps)
+        }
+        notifyStats(actualFps)
+    }
+
     fun requestSyncFrame() {
         resendConfigOnNextFrame.set(true)
         cachedConfigNal?.let { cfgNal ->
@@ -255,6 +285,7 @@ class ContinuityWebcamStreamer(
     fun stop(reasonError: String? = null) {
         if (!stopping.compareAndSet(false, true)) return
         running.set(false)
+        torchEnabled.set(false)
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             try {
                 sendEosBestEffort()
@@ -358,6 +389,9 @@ class ContinuityWebcamStreamer(
 
             val selected = selectCameraProfile(req.facing, req.width, req.height, req.fps)
             currentFacing = req.facing
+            if (currentFacing == "front" || !selected.hasFlash) {
+                torchEnabled.set(false)
+            }
             activeProfile = selected
             actualWidth = selected.encodeSize.width
             actualHeight = selected.encodeSize.height
@@ -569,6 +603,7 @@ class ContinuityWebcamStreamer(
         val sensorOrientation: Int,
         val supportsContinuousVideoAf: Boolean,
         val supportsVideoStab: Boolean,
+        val hasFlash: Boolean,
     )
 
     private fun selectCameraProfile(
@@ -605,6 +640,7 @@ class ContinuityWebcamStreamer(
         val supportsAf = afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
         val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: IntArray(0)
         val supportsStab = stabModes.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+        val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
         return CameraProfile(
             cameraId = chosenId,
@@ -615,6 +651,7 @@ class ContinuityWebcamStreamer(
             sensorOrientation = sensor,
             supportsContinuousVideoAf = supportsAf,
             supportsVideoStab = supportsStab,
+            hasFlash = hasFlash,
         )
     }
 
@@ -772,31 +809,11 @@ class ContinuityWebcamStreamer(
                             return
                         }
                         captureSession = session
+                        activeTargets = targets
+                        activeEnableStab = enableStab
+                        activeUsePreviewTemplate = usePreviewTemplate
                         runCatching {
-                            val template = if (usePreviewTemplate) {
-                                CameraDevice.TEMPLATE_PREVIEW
-                            } else {
-                                CameraDevice.TEMPLATE_RECORD
-                            }
-                            val req = cam.createCaptureRequest(template).apply {
-                                targets.forEach { addTarget(it) }
-                                if (profile?.supportsContinuousVideoAf == true) {
-                                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                                }
-                                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosenFps)
-                                if (enableStab && profile?.supportsVideoStab == true) {
-                                    set(
-                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON,
-                                    )
-                                } else {
-                                    set(
-                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
-                                    )
-                                }
-                            }
-                            session.setRepeatingRequest(req.build(), null, handler)
+                            applyRepeatingRequestLocked(session, cam, targets, enableStab, usePreviewTemplate)
                             sessionOpenMs.set(System.currentTimeMillis())
                         }.onFailure { err ->
                             Log.w(TAG, "setRepeatingRequest failed: ${err.message}")
@@ -855,7 +872,53 @@ class ContinuityWebcamStreamer(
         }
     }
 
+    private fun applyRepeatingRequestLocked(
+        session: CameraCaptureSession,
+        cam: CameraDevice,
+        targets: List<Surface>,
+        enableStab: Boolean,
+        usePreviewTemplate: Boolean,
+    ) {
+        val handler = cameraHandler ?: return
+        val profile = activeProfile
+        val chosenFps = if (usePreviewTemplate) {
+            profile?.safe30FpsRange ?: Range(15, 30)
+        } else {
+            profile?.fpsRange ?: Range(15, actualFps.coerceIn(15, 30))
+        }
+        val template = if (usePreviewTemplate) {
+            CameraDevice.TEMPLATE_PREVIEW
+        } else {
+            CameraDevice.TEMPLATE_RECORD
+        }
+        val useTorch = torchEnabled.get() && (profile?.hasFlash == true) && currentFacing != "front"
+        val req = cam.createCaptureRequest(template).apply {
+            targets.forEach { addTarget(it) }
+            if (profile?.supportsContinuousVideoAf == true) {
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            }
+            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosenFps)
+            set(
+                CaptureRequest.FLASH_MODE,
+                if (useTorch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF,
+            )
+            if (enableStab && profile?.supportsVideoStab == true) {
+                set(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON,
+                )
+            } else {
+                set(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                )
+            }
+        }
+        session.setRepeatingRequest(req.build(), null, handler)
+    }
+
     private fun closeCameraOnly() {
+        activeTargets = emptyList()
         runCatching { captureSession?.stopRepeating() }
         runCatching { captureSession?.close() }
         captureSession = null
@@ -1048,7 +1111,9 @@ class ContinuityWebcamStreamer(
     }
 
     private fun notifyStats(measuredFps: Int) {
-        val pSize = activeProfile?.previewSize
+        val profile = activeProfile
+        val pSize = profile?.previewSize
+        val canTorch = (profile?.hasFlash == true) && currentFacing != "front"
         onStats(
             WebcamStreamStats(
                 streaming = running.get() && !stopping.get(),
@@ -1061,6 +1126,8 @@ class ContinuityWebcamStreamer(
                 previewHeight = pSize?.height ?: actualHeight,
                 sensorOrientation = sensorOrientation,
                 statusHint = statusHint,
+                torchAvailable = canTorch,
+                torchOn = canTorch && torchEnabled.get(),
             ),
         )
     }

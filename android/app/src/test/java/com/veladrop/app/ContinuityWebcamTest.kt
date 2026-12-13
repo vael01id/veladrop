@@ -63,7 +63,13 @@ class ContinuityWebcamTest {
         assertNotNull(landscapeFront)
         assertEquals(-90f, landscapeFront!!.rotationDegrees, 0.01f)
         assertEquals(2400f / 1280f, landscapeFront.uniformScale, 0.001f)
-        assertTrue(landscapeFront.mirrorHorizontal)
+        assertFalse(landscapeFront.mirrorHorizontal)
+
+        // Gravity orientation hysteresis mapping (CW device degrees -> Surface.ROTATION_*)
+        assertEquals(Surface.ROTATION_0, ContinuityWebcamActivity.mapSensorDegreesToSurfaceRotation(0))
+        assertEquals(Surface.ROTATION_270, ContinuityWebcamActivity.mapSensorDegreesToSurfaceRotation(90))
+        assertEquals(Surface.ROTATION_180, ContinuityWebcamActivity.mapSensorDegreesToSurfaceRotation(180))
+        assertEquals(Surface.ROTATION_90, ContinuityWebcamActivity.mapSensorDegreesToSurfaceRotation(270))
     }
 
     @Test

@@ -8,8 +8,12 @@ import android.content.res.Configuration
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
@@ -40,6 +44,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -94,6 +100,10 @@ class ContinuityWebcamActivity : ComponentActivity() {
     private val previewViewWidth = AtomicInteger(0)
     private val previewViewHeight = AtomicInteger(0)
     private val cachedDisplayRotation = AtomicInteger(Surface.ROTATION_0)
+    private val cachedPhysicalRotation = AtomicInteger(Surface.ROTATION_0)
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var orientationListener: OrientationEventListener? = null
 
     private var statusText by mutableStateOf("Connecting...")
     private var errorText by mutableStateOf<String?>(null)
@@ -119,6 +129,8 @@ class ContinuityWebcamActivity : ComponentActivity() {
         )
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         refreshCachedDisplayRotation()
+        cachedPhysicalRotation.set(cachedDisplayRotation.get())
+        registerOrientationTrackers()
         activeInstance = WeakReference(this)
         parseIntentExtras(intent)
 
@@ -311,11 +323,11 @@ class ContinuityWebcamActivity : ComponentActivity() {
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 20.dp)
+                            .padding(horizontal = 14.dp, vertical = 20.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .background(Color(0xD90F1218))
                             .border(1.dp, Color(0x29E2E8F0), RoundedCornerShape(20.dp))
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
@@ -324,7 +336,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0x1AE2E8F0))
                                 .clickable { streamer?.switchCamera() }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 11.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
@@ -333,8 +345,47 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                 tint = Color(0xFFF1F5F9),
                                 modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text("Flip", color = Color(0xFFF1F5F9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+
+                        val canTorch = liveStats?.torchAvailable == true
+                        val torchOn = liveStats?.torchOn == true
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    when {
+                                        torchOn -> Color(0xFFF1F5F9)
+                                        canTorch -> Color(0x1AE2E8F0)
+                                        else -> Color(0x0DE2E8F0)
+                                    },
+                                )
+                                .clickable(enabled = canTorch) { streamer?.toggleTorch() }
+                                .padding(horizontal = 11.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                                contentDescription = "Toggle torch",
+                                tint = when {
+                                    torchOn -> Color(0xFF0B0D11)
+                                    canTorch -> Color(0xFFF1F5F9)
+                                    else -> Color(0xFF64748B)
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Torch",
+                                color = when {
+                                    torchOn -> Color(0xFF0B0D11)
+                                    canTorch -> Color(0xFFF1F5F9)
+                                    else -> Color(0xFF64748B)
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
                         }
 
                         Row(
@@ -342,7 +393,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0x1AE2E8F0))
                                 .clickable { streamer?.rotate90() }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 11.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
@@ -351,7 +402,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                 tint = Color(0xFFF1F5F9),
                                 modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text("Rotate", color = Color(0xFFF1F5F9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
 
@@ -360,7 +411,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0xFFF1F5F9))
                                 .clickable { stopAndFinish() }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
@@ -369,7 +420,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                                 tint = Color(0xFF0B0D11),
                                 modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text("Stop", color = Color(0xFF0B0D11), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -382,6 +433,13 @@ class ContinuityWebcamActivity : ComponentActivity() {
                 ensurePermissionAndStart()
             }
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        refreshCachedDisplayRotation()
+        cachedPhysicalRotation.set(cachedDisplayRotation.get())
+        previewTextureView?.post { applyPreviewTransform() }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -419,6 +477,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
         val vh = previewViewHeight.get().takeIf { it > 0 } ?: tv.height
         if (vw <= 0 || vh <= 0) return
 
+        refreshCachedDisplayRotation()
         val stats = liveStats
         val pw = stats?.previewWidth?.takeIf { it > 0 } ?: reqWidth.coerceAtMost(1280)
         val ph = stats?.previewHeight?.takeIf { it > 0 } ?: reqHeight.coerceAtMost(720)
@@ -459,12 +518,52 @@ class ContinuityWebcamActivity : ComponentActivity() {
     private fun refreshCachedDisplayRotation() {
         val rot = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display?.rotation ?: Surface.ROTATION_0
+                display?.rotation ?: windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
             } else {
                 windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
             }
         }.getOrDefault(Surface.ROTATION_0)
         cachedDisplayRotation.set(rot)
+    }
+
+    private fun registerOrientationTrackers() {
+        val dm = runCatching { getSystemService(Context.DISPLAY_SERVICE) as DisplayManager }.getOrNull()
+        if (dm != null) {
+            val dl = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) {
+                    refreshCachedDisplayRotation()
+                    previewTextureView?.post { applyPreviewTransform() }
+                }
+            }
+            runCatching { dm.registerDisplayListener(dl, Handler(Looper.getMainLooper())) }
+            displayManager = dm
+            displayListener = dl
+        }
+
+        val ol = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                val mapped = mapSensorDegreesToSurfaceRotation(orientation) ?: return
+                cachedPhysicalRotation.set(mapped)
+            }
+        }
+        if (ol.canDetectOrientation()) {
+            ol.enable()
+            orientationListener = ol
+        }
+    }
+
+    private fun unregisterOrientationTrackers() {
+        displayListener?.let { dl ->
+            runCatching { displayManager?.unregisterDisplayListener(dl) }
+        }
+        displayListener = null
+        displayManager = null
+        orientationListener?.let { ol ->
+            runCatching { ol.disable() }
+        }
+        orientationListener = null
     }
 
     private fun ensurePermissionAndStart() {
@@ -565,7 +664,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
                         bitrateKbps = reqBitrateKbps,
                         initialFacing = reqFacing,
                     ),
-                    displayRotationProvider = { cachedDisplayRotation.get() },
+                    displayRotationProvider = { cachedPhysicalRotation.get() },
                     onStats = { stats ->
                         runOnUiThread {
                             if (!isFinishing && !isDestroyed) {
@@ -633,6 +732,7 @@ class ContinuityWebcamActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        unregisterOrientationTrackers()
         val target = if (!notifiedPcStop) resolveTargetDevice() else null
         notifiedPcStop = true
         val activeStreamer = streamer
@@ -713,8 +813,23 @@ class ContinuityWebcamActivity : ComponentActivity() {
                 naturalHeight = naturalH,
                 rotationDegrees = rotationDeg,
                 uniformScale = uniformScale,
-                mirrorHorizontal = isFront,
+                // Camera2 SurfaceTexture already mirrors front camera natively via HAL transform.
+                mirrorHorizontal = false,
             )
+        }
+
+        fun mapSensorDegreesToSurfaceRotation(orientationDeg: Int): Int? {
+            if (orientationDeg == OrientationEventListener.ORIENTATION_UNKNOWN || orientationDeg < 0) {
+                return null
+            }
+            val norm = ((orientationDeg % 360) + 360) % 360
+            return when {
+                norm <= 30 || norm >= 330 -> Surface.ROTATION_0
+                norm in 60..120 -> Surface.ROTATION_270
+                norm in 150..210 -> Surface.ROTATION_180
+                norm in 240..300 -> Surface.ROTATION_90
+                else -> null
+            }
         }
 
         fun createIntent(
