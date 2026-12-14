@@ -558,11 +558,15 @@ impl UniversalControlManager {
             return snap;
         };
 
-        // Already armed on this serial and bridge is still alive?
+        // Already armed on this serial and agent bridge is still alive?
         {
             let rt = self.runtime.lock().unwrap();
             if rt.target_serial.as_deref() == Some(serial.as_str())
-                && rt.control.as_ref().map(|c| c.is_alive()).unwrap_or(false)
+                && rt
+                    .control
+                    .as_ref()
+                    .map(|c| c.is_alive() && c.has_agent())
+                    .unwrap_or(false)
                 && rt.hook.is_some()
             {
                 return self.snapshot();
@@ -579,7 +583,7 @@ impl UniversalControlManager {
             return snap;
         };
 
-        let ctrl = match AdbControlBridge::connect(&adb_path, &serial).await {
+        let ctrl = match AdbControlBridge::connect_agent_required(&adb_path, &serial).await {
             Ok(c) => c,
             Err(e) => {
                 let mut snap = self.snapshot();

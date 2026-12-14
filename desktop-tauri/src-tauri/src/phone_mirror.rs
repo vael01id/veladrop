@@ -505,7 +505,7 @@ fn spawn_adb_command(adb_path: &str) -> tokio::process::Command {
 
 pub async fn resolve_vela_apk_path(adb_path: &str, serial: &str) -> Option<String> {
     let out = tokio::time::timeout(
-        Duration::from_millis(2500),
+        Duration::from_millis(6000),
         spawn_adb_command(adb_path)
             .args(["-s", serial, "shell", "pm", "path", "com.veladrop.app"])
             .stdin(Stdio::null())
@@ -599,6 +599,32 @@ impl AdbControlBridge {
         Self::connect_shell_fallback(adb_path, serial).await
     }
 
+    /// Connects strictly to VelaAdbAgent (--control) with retry; never falls back to bare
+    /// `adb shell` where cursor/UHID movement is a no-op.
+    pub async fn connect_agent_required(adb_path: &str, serial: &str) -> Result<Arc<Self>, String> {
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+            match resolve_vela_apk_path(adb_path, serial).await {
+                Some(apk_path) => match Self::connect_agent(adb_path, serial, &apk_path).await {
+                    Ok(bridge) => return Ok(bridge),
+                    Err(e) => last_err = e,
+                },
+                None => {
+                    last_err =
+                        "Could not locate Vela APK on phone via ADB (install Vela on phone)".to_string();
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    pub fn has_agent(&self) -> bool {
+        self.use_agent
+    }
+
     async fn connect_agent(
         adb_path: &str,
         serial: &str,
@@ -626,11 +652,22 @@ impl AdbControlBridge {
 
         let mut reader = BufReader::new(stdout);
         let mut first_line = String::new();
-        let read_res =
-            tokio::time::timeout(Duration::from_millis(2800), reader.read_line(&mut first_line))
-                .await
-                .map_err(|_| "VelaAdbAgent startup timed out".to_string())?
-                .map_err(|e| format!("VelaAdbAgent read failed: {e}"))?;
+        let read_res = match tokio::time::timeout(
+            Duration::from_millis(6000),
+            reader.read_line(&mut first_line),
+        )
+        .await
+        {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => {
+                let _ = child.kill().await;
+                return Err(format!("VelaAdbAgent read failed: {e}"));
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err("VelaAdbAgent startup timed out".to_string());
+            }
+        };
 
         if read_res == 0 {
             let _ = child.kill().await;
