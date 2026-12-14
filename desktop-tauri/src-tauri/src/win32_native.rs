@@ -93,6 +93,8 @@ impl UniversalControlHookHandle {
         self.anchor_x.store(anchor_x, Ordering::SeqCst);
         self.anchor_y.store(anchor_y, Ordering::SeqCst);
         self.capturing.store(active, Ordering::SeqCst);
+        #[cfg(windows)]
+        imp::notify_uc_shield(active, anchor_x, anchor_y);
     }
 
     pub fn is_capturing(&self) -> bool {
@@ -221,19 +223,19 @@ mod imp {
         CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         EnumChildWindows, GetCursorPos, GetGUIThreadInfo, GetMessageW, GetSystemMetrics,
         GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW,
-        PostQuitMessage, PostThreadMessageW, RegisterClassExW, SetCursorPos,
+        PostQuitMessage, PostThreadMessageW, RegisterClassExW, SetCursor, SetCursorPos,
         SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
         ShowWindow, SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, KillTimer,
-        GUITHREADINFO, GUI_INMOVESIZE, GWLP_USERDATA, GWL_EXSTYLE, HHOOK, HWND_MESSAGE,
+        GUITHREADINFO, GUI_INMOVESIZE, GWLP_USERDATA, GWL_EXSTYLE, HCURSOR, HHOOK, HTCLIENT,
         HWND_NOTOPMOST, HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA, MA_NOACTIVATE, MSG,
         MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
         SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
         SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_INPUT,
         WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_QUIT,
-        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
-        WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST,
+        WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+        WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
@@ -242,6 +244,8 @@ mod imp {
     const WM_PROBE_SHOW: u32 = WM_APP + 1;
     const WM_PROBE_HIDE: u32 = WM_APP + 2;
     const WM_PROBE_STOP: u32 = WM_APP + 3;
+    const WM_UC_SHIELD_SHOW: u32 = WM_APP + 10;
+    const WM_UC_SHIELD_HIDE: u32 = WM_APP + 11;
 
     fn to_wide_null(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -2286,10 +2290,30 @@ mod imp {
         anchor_x: Arc<std::sync::atomic::AtomicI32>,
         anchor_y: Arc<std::sync::atomic::AtomicI32>,
         raw_input_active: Arc<AtomicBool>,
+        shield_hwnd: Arc<std::sync::atomic::AtomicIsize>,
         tx: mpsc::Sender<UniversalControlNativeEvent>,
     }
 
     static UC_HOOK_CTX: Mutex<Option<Arc<UcHookContext>>> = Mutex::new(None);
+
+    pub(super) fn notify_uc_shield(active: bool, x: i32, y: i32) {
+        if let Ok(guard) = UC_HOOK_CTX.lock() {
+            if let Some(ctx) = guard.as_ref() {
+                let raw = ctx.shield_hwnd.load(Ordering::Acquire);
+                if raw != 0 {
+                    let hwnd = HWND(raw as *mut _);
+                    let msg = if active {
+                        WM_UC_SHIELD_SHOW
+                    } else {
+                        WM_UC_SHIELD_HIDE
+                    };
+                    unsafe {
+                        let _ = PostMessageW(hwnd, msg, WPARAM(x as isize as usize), LPARAM(y as isize));
+                    }
+                }
+            }
+        }
+    }
 
     fn is_point_near_primary_edge(pt: POINT) -> bool {
         unsafe {
@@ -2318,43 +2342,90 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if msg == WM_INPUT {
-            if let Ok(guard) = UC_HOOK_CTX.try_lock() {
-                if let Some(ctx) = guard.as_ref() {
-                    if ctx.capturing.load(Ordering::Acquire) {
-                        let mut cur = POINT::default();
-                        let pinned_at_edge =
-                            GetCursorPos(&mut cur).is_ok() && is_point_near_primary_edge(cur);
-                        if pinned_at_edge {
-                            let mut raw = RAWINPUT::default();
-                            let mut size = size_of::<RAWINPUT>() as u32;
-                            let res = GetRawInputData(
-                                HRAWINPUT(lparam.0 as *mut _),
-                                RID_INPUT,
-                                Some(&mut raw as *mut _ as *mut _),
-                                &mut size,
-                                size_of::<RAWINPUTHEADER>() as u32,
-                            );
-                            if res != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
-                                let mouse = raw.data.mouse;
-                                // MOUSE_MOVE_ABSOLUTE == 0x01
-                                let is_abs = (mouse.usFlags.0 & 0x01) != 0;
-                                if !is_abs && (mouse.lLastX != 0 || mouse.lLastY != 0) {
-                                    ctx.raw_input_active.store(true, Ordering::Relaxed);
-                                    let _ = ctx.tx.send(UniversalControlNativeEvent::MoveDelta {
-                                        dx: mouse.lLastX,
-                                        dy: mouse.lLastY,
-                                    });
+        match msg {
+            WM_SETCURSOR => {
+                let _ = SetCursor(HCURSOR::default());
+                return LRESULT(1);
+            }
+            WM_MOUSEACTIVATE => {
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+            WM_NCHITTEST => {
+                return LRESULT(HTCLIENT as isize);
+            }
+            WM_UC_SHIELD_SHOW => {
+                let ax = wparam.0 as isize as i32;
+                let ay = lparam.0 as i32;
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    ax - 32,
+                    ay - 32,
+                    64,
+                    64,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                );
+                // 1px hop forces win32k to re-hit-test VelaUcCursorShield and fire WM_SETCURSOR(NULL)
+                let _ = SetCursorPos(ax - 1, ay);
+                let _ = SetCursorPos(ax, ay);
+                let _ = SetCursor(HCURSOR::default());
+                return LRESULT(0);
+            }
+            WM_UC_SHIELD_HIDE => {
+                let px = wparam.0 as isize as i32;
+                let py = lparam.0 as i32;
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                if px != 0 || py != 0 {
+                    let _ = SetCursorPos(px, py);
+                } else {
+                    let mut cur = POINT::default();
+                    if GetCursorPos(&mut cur).is_ok() {
+                        let _ = SetCursorPos(cur.x, cur.y);
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_INPUT => {
+                if let Ok(guard) = UC_HOOK_CTX.try_lock() {
+                    if let Some(ctx) = guard.as_ref() {
+                        if ctx.capturing.load(Ordering::Acquire) {
+                            let mut cur = POINT::default();
+                            let pinned_at_edge =
+                                GetCursorPos(&mut cur).is_ok() && is_point_near_primary_edge(cur);
+                            if pinned_at_edge {
+                                let mut raw = RAWINPUT::default();
+                                let mut size = size_of::<RAWINPUT>() as u32;
+                                let res = GetRawInputData(
+                                    HRAWINPUT(lparam.0 as *mut _),
+                                    RID_INPUT,
+                                    Some(&mut raw as *mut _ as *mut _),
+                                    &mut size,
+                                    size_of::<RAWINPUTHEADER>() as u32,
+                                );
+                                if res != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
+                                    let mouse = raw.data.mouse;
+                                    // MOUSE_MOVE_ABSOLUTE == 0x01
+                                    let is_abs = (mouse.usFlags.0 & 0x01) != 0;
+                                    if !is_abs && (mouse.lLastX != 0 || mouse.lLastY != 0) {
+                                        ctx.raw_input_active.store(true, Ordering::Relaxed);
+                                        let _ = ctx.tx.send(
+                                            UniversalControlNativeEvent::MoveDelta {
+                                                dx: mouse.lLastX,
+                                                dy: mouse.lLastY,
+                                            },
+                                        );
+                                    }
                                 }
+                            } else {
+                                ctx.raw_input_active.store(false, Ordering::Relaxed);
                             }
                         } else {
                             ctx.raw_input_active.store(false, Ordering::Relaxed);
                         }
-                    } else {
-                        ctx.raw_input_active.store(false, Ordering::Relaxed);
                     }
                 }
             }
+            _ => {}
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
@@ -2509,6 +2580,15 @@ mod imp {
                                 || (vk == VK_ESCAPE.0 as u32 && ctrl);
                             if is_emergency {
                                 ctx.capturing.store(false, Ordering::SeqCst);
+                                let sh = ctx.shield_hwnd.load(Ordering::Acquire);
+                                if sh != 0 {
+                                    let _ = PostMessageW(
+                                        HWND(sh as *mut _),
+                                        WM_UC_SHIELD_HIDE,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    );
+                                }
                                 let _ = ctx.tx.send(UniversalControlNativeEvent::EmergencyRelease);
                                 return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
                             }
@@ -2574,11 +2654,13 @@ mod imp {
                 }
             });
 
+        let shield_hwnd_slot = Arc::new(std::sync::atomic::AtomicIsize::new(0));
         let ctx = Arc::new(UcHookContext {
             capturing: capturing.clone(),
             anchor_x: anchor_x.clone(),
             anchor_y: anchor_y.clone(),
             raw_input_active: Arc::new(AtomicBool::new(false)),
+            shield_hwnd: shield_hwnd_slot.clone(),
             tx,
         });
         let stop_hook = stop_flag.clone();
@@ -2591,30 +2673,35 @@ mod imp {
                     tid_slot.store(GetCurrentThreadId(), Ordering::SeqCst);
                     *UC_HOOK_CTX.lock().unwrap() = Some(ctx);
 
-                    let raw_cls = to_wide_null("VelaUcRawInputSink");
+                    let raw_cls = to_wide_null("VelaUcCursorShield");
                     let wc = WNDCLASSEXW {
                         cbSize: size_of::<WNDCLASSEXW>() as u32,
                         lpfnWndProc: Some(uc_raw_input_wnd_proc),
                         lpszClassName: PCWSTR(raw_cls.as_ptr()),
+                        hbrBackground: HBRUSH(COLOR_WINDOW.0 as isize as *mut _),
                         ..Default::default()
                     };
                     let _ = RegisterClassExW(&wc);
                     let raw_hwnd = CreateWindowExW(
-                        Default::default(),
+                        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                         PCWSTR(raw_cls.as_ptr()),
                         PCWSTR::null(),
-                        Default::default(),
+                        WS_POPUP,
                         0,
                         0,
-                        0,
-                        0,
-                        HWND_MESSAGE,
+                        64,
+                        64,
+                        None,
                         None,
                         None,
                         None,
                     )
                     .ok();
                     if let Some(hwnd) = raw_hwnd {
+                        // Alpha=1 is visually invisible while still receiving WM_SETCURSOR (hiding PC arrow)
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        shield_hwnd_slot.store(hwnd.0 as isize, Ordering::Release);
                         let rid = [RAWINPUTDEVICE {
                             usUsagePage: 0x01,
                             usUsage: 0x02,
@@ -2675,6 +2762,7 @@ mod imp {
                     if let Some(h) = kh {
                         let _ = UnhookWindowsHookEx(h);
                     }
+                    shield_hwnd_slot.store(0, Ordering::Release);
                     if let Some(hwnd) = raw_hwnd {
                         let _ = DestroyWindow(hwnd);
                     }

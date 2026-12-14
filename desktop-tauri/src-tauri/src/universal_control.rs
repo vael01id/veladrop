@@ -421,7 +421,6 @@ impl UniversalControlManager {
             }
         };
         if let Some(EdgeTransition::ReturnToPc { pc_x, pc_y }) = ret {
-            win32_native::set_cursor_pos(pc_x, pc_y);
             let rt = self.runtime.lock().unwrap();
             if let Some(h) = rt.hook.as_ref() {
                 h.set_capturing(false, pc_x, pc_y);
@@ -429,6 +428,8 @@ impl UniversalControlManager {
             if let Some(ctrl) = rt.control.as_ref() {
                 ctrl.uhid_close();
             }
+            drop(rt);
+            win32_native::set_cursor_pos(pc_x, pc_y);
         }
         let mut snap = self.snapshot();
         snap.active = false;
@@ -473,8 +474,10 @@ impl UniversalControlManager {
             eng.phone_y = eng.phone_h * 0.5;
             (eng.phone_x, eng.phone_y)
         };
-        win32_native::set_cursor_pos(anchor_x, anchor_y);
+        // Hook shows invisible cursor shield at anchor before parking cursor there (zero center flash)
         hook.set_capturing(true, anchor_x, anchor_y);
+        #[cfg(not(windows))]
+        win32_native::set_cursor_pos(anchor_x, anchor_y);
         ctrl.wake();
         if ctrl.uhid_available {
             ctrl.uhid_open();
@@ -640,10 +643,12 @@ impl UniversalControlManager {
                     phone_y,
                 } = transition
                 {
-                    win32_native::set_cursor_pos(anchor_x, anchor_y);
+                    // Hook shows invisible cursor shield at anchor before parking cursor there (zero center flash)
                     if let Some(h) = self.runtime.lock().unwrap().hook.as_ref() {
                         h.set_capturing(true, anchor_x, anchor_y);
                     }
+                    #[cfg(not(windows))]
+                    win32_native::set_cursor_pos(anchor_x, anchor_y);
                     ctrl.wake();
                     if ctrl.uhid_available {
                         ctrl.uhid_open();
@@ -705,10 +710,11 @@ impl UniversalControlManager {
                 match transition {
                     EdgeTransition::ReturnToPc { pc_x, pc_y } => {
                         ctrl.uhid_close();
-                        win32_native::set_cursor_pos(pc_x, pc_y);
                         if let Some(h) = self.runtime.lock().unwrap().hook.as_ref() {
                             h.set_capturing(false, pc_x, pc_y);
                         }
+                        #[cfg(not(windows))]
+                        win32_native::set_cursor_pos(pc_x, pc_y);
                         let mut snap = self.snapshot();
                         snap.active = false;
                         snap.status = "armed".to_string();
