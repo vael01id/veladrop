@@ -2666,6 +2666,7 @@ mod imp {
         let stop_hook = stop_flag.clone();
         let tid_slot = thread_id.clone();
         let ctx_timer = ctx.clone();
+        let ctx_cleanup = ctx.clone();
         let _ = thread::Builder::new()
             .name("vela-uc-hook".to_string())
             .spawn(move || {
@@ -2766,7 +2767,16 @@ mod imp {
                     if let Some(hwnd) = raw_hwnd {
                         let _ = DestroyWindow(hwnd);
                     }
-                    *UC_HOOK_CTX.lock().unwrap() = None;
+                    {
+                        let mut guard = UC_HOOK_CTX.lock().unwrap();
+                        if guard
+                            .as_ref()
+                            .map(|cur| Arc::ptr_eq(cur, &ctx_cleanup))
+                            .unwrap_or(false)
+                        {
+                            *guard = None;
+                        }
+                    }
                     tid_slot.store(0, Ordering::SeqCst);
                 }
             });

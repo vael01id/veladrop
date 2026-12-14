@@ -334,6 +334,7 @@ pub struct UniversalControlManager {
     snapshot: RwLock<UniversalControlSnapshot>,
     engine: Arc<Mutex<UniversalControlEngine>>,
     runtime: Mutex<RuntimeSlot>,
+    sync_lock: tokio::sync::Mutex<()>,
     on_change: Arc<dyn Fn(UniversalControlSnapshot) + Send + Sync>,
 }
 
@@ -364,6 +365,7 @@ impl UniversalControlManager {
                 target_serial: None,
                 target_name: None,
             }),
+            sync_lock: tokio::sync::Mutex::new(()),
             on_change: Arc::new(on_change),
         })
     }
@@ -430,6 +432,15 @@ impl UniversalControlManager {
             }
             drop(rt);
             win32_native::set_cursor_pos(pc_x, pc_y);
+        } else {
+            // Ensure no orphaned UHID pointer or shield remains if release is called idempotently
+            let rt = self.runtime.lock().unwrap();
+            if let Some(h) = rt.hook.as_ref() {
+                h.set_capturing(false, 0, 0);
+            }
+            if let Some(ctrl) = rt.control.as_ref() {
+                ctrl.uhid_close();
+            }
         }
         let mut snap = self.snapshot();
         snap.active = false;
@@ -529,6 +540,7 @@ impl UniversalControlManager {
         connected_serial: Option<String>,
         target_name: Option<String>,
     ) -> UniversalControlSnapshot {
+        let _sync_guard = self.sync_lock.lock().await;
         let cur = self.snapshot();
         if !cur.enabled {
             return cur;
