@@ -2889,14 +2889,14 @@ async fn universal_control_engine_edge_dwell_hysteresis_and_zero_idle() {
         let (ux, _) = eng.scale_uhid_delta(1, 0);
         sub_sum += ux;
     }
-    assert!(sub_sum >= 4 && sub_sum <= 5, "expected ~4.5 UHID units for 10px at 1.0x, got {sub_sum}");
+    assert!(sub_sum >= 5 && sub_sum <= 6, "expected ~5.4 UHID units for 10px at 1.0x, got {sub_sum}");
 
     // Push left past 0.0 AFTER enter grace period, interspersed with vertical-only jitter (dx=0, dy=3)
     // Vertical jitter at edge must NOT wipe return hysteresis!
     let t_after_grace = t0 + Duration::from_millis(EDGE_DWELL_MS + ENTER_GRACE_MS + 100);
     assert_eq!(eng.on_move_delta(-200, 0, mon, t_after_grace), EdgeTransition::None);
     assert_eq!(
-        eng.on_move_delta(-90, 2, mon, t_after_grace + Duration::from_millis(20)),
+        eng.on_move_delta(-60, 2, mon, t_after_grace + Duration::from_millis(20)),
         EdgeTransition::None
     );
     // Vertical-only sample while pinned at edge
@@ -2904,7 +2904,7 @@ async fn universal_control_engine_edge_dwell_hysteresis_and_zero_idle() {
         eng.on_move_delta(0, 4, mon, t_after_grace + Duration::from_millis(30)),
         EdgeTransition::None
     );
-    let ret = eng.on_move_delta(-30, -2, mon, t_after_grace + Duration::from_millis(40));
+    let ret = eng.on_move_delta(-40, -2, mon, t_after_grace + Duration::from_millis(40));
     match ret {
         EdgeTransition::ReturnToPc { pc_x, .. } => {
             assert!(pc_x <= 1920 - 40, "cursor must be nudged cleanly inward from edge, got {pc_x}");

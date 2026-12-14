@@ -14,13 +14,14 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_UC_EDGE: &str = "right";
 pub const DEFAULT_UC_SENSITIVITY: f32 = 1.0;
-/// Android InputFlinger/CursorInputMapper multiplies raw UHID mouse counts by ~2.0-2.5x
-/// on high-DPI phones; scaling UHID deltas by 0.45x makes 1.0x sensitivity ~1:1 with PC.
-pub const UHID_OUTPUT_SCALE: f32 = 0.45;
+/// Android InputFlinger/CursorInputMapper multiplies raw UHID mouse counts by ~2.04x
+/// at low speed on high-DPI phones. Using 0.54 keeps 1.0x speed ~1.1x (natural ~1:1 feel)
+/// while guaranteeing the real Android cursor reaches the return edge before engine.phone_x.
+pub const UHID_OUTPUT_SCALE: f32 = 0.54;
 pub const EDGE_DWELL_MS: u64 = 150;
 pub const ENTER_GRACE_MS: u64 = 220;
 pub const RETURN_COOLDOWN_MS: u64 = 550;
-pub const RETURN_HYSTERESIS_PX: f32 = 32.0;
+pub const RETURN_HYSTERESIS_PX: f32 = 42.0;
 pub const VERTICAL_DEADZONE_RATIO: f32 = 0.08;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +220,7 @@ impl UniversalControlEngine {
                 let y_ratio =
                     ((pt_y - monitor.y) as f32 / (monitor.height.max(1) as f32)).clamp(0.02, 0.98);
                 self.phone_y = y_ratio * self.phone_h;
-                let entry_inset = (self.phone_w * 0.14).clamp(80.0, 220.0);
+                let entry_inset = (self.phone_w * 0.10).clamp(80.0, 140.0);
                 self.phone_x = match self.edge {
                     UniversalControlEdge::Right => entry_inset,
                     UniversalControlEdge::Left => (self.phone_w - entry_inset).max(0.0),
@@ -668,31 +669,27 @@ impl UniversalControlManager {
                     ctrl.wake();
                     if ctrl.uhid_available {
                         ctrl.uhid_open();
-                        // Align native Android UHID pointer with engine (phone_x, phone_y)
-                        let (edge, pw, ph) = {
+                        // Slam real Android cursor cleanly to entry edge, then tiny inward nudge
+                        // (small nudge avoids Android VelocityControl flinging cursor to mid-screen)
+                        let (edge, ph) = {
                             let eng = self.engine.lock().unwrap();
-                            (eng.edge, eng.phone_w, eng.phone_h)
+                            (eng.edge, eng.phone_h)
                         };
                         let slam_x = match edge {
                             UniversalControlEdge::Right => -900,
                             UniversalControlEdge::Left => 900,
                         };
-                        let inset_px = match edge {
-                            UniversalControlEdge::Right => phone_x,
-                            UniversalControlEdge::Left => (pw - phone_x).max(0.0),
-                        };
-                        let step_in = ((inset_px * UHID_OUTPUT_SCALE).round() as i32).clamp(16, 120);
-                        let step_y = (((phone_y - ph * 0.5) * UHID_OUTPUT_SCALE).round() as i32)
-                            .clamp(-127, 127);
-                        ctrl.uhid_move(0, slam_x, 0, 0);
+                        let step_y = (((phone_y - ph * 0.5) * 0.35).round() as i32)
+                            .clamp(-120, 120);
+                        ctrl.uhid_move(0, slam_x, step_y, 0);
                         ctrl.uhid_move(
                             0,
                             if edge == UniversalControlEdge::Right {
-                                step_in
+                                12
                             } else {
-                                -step_in
+                                -12
                             },
-                            step_y,
+                            0,
                             0,
                         );
                     } else {

@@ -2624,31 +2624,48 @@ mod imp {
         let _ = thread::Builder::new()
             .name("vela-uc-dispatch".to_string())
             .spawn(move || {
-                let mut pending: Option<UniversalControlNativeEvent> = None;
+                const MOVE_PACING: Duration = Duration::from_millis(8);
+                let mut acc_dx: i32 = 0;
+                let mut acc_dy: i32 = 0;
+                let mut last_flush = std::time::Instant::now() - MOVE_PACING;
                 while !stop_dispatch.load(Ordering::Relaxed) {
-                    let next_ev = match pending.take() {
-                        Some(ev) => Ok(ev),
-                        None => rx.recv_timeout(Duration::from_millis(80)),
+                    let wait = if acc_dx != 0 || acc_dy != 0 {
+                        MOVE_PACING.saturating_sub(last_flush.elapsed())
+                    } else {
+                        Duration::from_millis(80)
                     };
-                    match next_ev {
-                        Ok(UniversalControlNativeEvent::MoveDelta { mut dx, mut dy }) => {
-                            // Coalesce back-to-back queued mouse deltas (1000Hz mice) so Wi-Fi ADB never backs up
-                            while let Ok(more) = rx.try_recv() {
-                                match more {
-                                    UniversalControlNativeEvent::MoveDelta { dx: mdx, dy: mdy } => {
-                                        dx = dx.saturating_add(mdx);
-                                        dy = dy.saturating_add(mdy);
-                                    }
-                                    other => {
-                                        pending = Some(other);
-                                        break;
-                                    }
-                                }
+                    match rx.recv_timeout(wait) {
+                        Ok(UniversalControlNativeEvent::MoveDelta { dx, dy }) => {
+                            acc_dx = acc_dx.saturating_add(dx);
+                            acc_dy = acc_dy.saturating_add(dy);
+                            if last_flush.elapsed() >= MOVE_PACING {
+                                let (fx, fy) = (acc_dx, acc_dy);
+                                acc_dx = 0;
+                                acc_dy = 0;
+                                last_flush = std::time::Instant::now();
+                                on_event(UniversalControlNativeEvent::MoveDelta { dx: fx, dy: fy });
                             }
-                            on_event(UniversalControlNativeEvent::MoveDelta { dx, dy });
                         }
-                        Ok(ev) => on_event(ev),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Ok(ev) => {
+                            // Flush accumulated motion immediately before clicks/scrolls/keys (0ms click lag)
+                            if acc_dx != 0 || acc_dy != 0 {
+                                let (fx, fy) = (acc_dx, acc_dy);
+                                acc_dx = 0;
+                                acc_dy = 0;
+                                last_flush = std::time::Instant::now();
+                                on_event(UniversalControlNativeEvent::MoveDelta { dx: fx, dy: fy });
+                            }
+                            on_event(ev);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if acc_dx != 0 || acc_dy != 0 {
+                                let (fx, fy) = (acc_dx, acc_dy);
+                                acc_dx = 0;
+                                acc_dy = 0;
+                                last_flush = std::time::Instant::now();
+                                on_event(UniversalControlNativeEvent::MoveDelta { dx: fx, dy: fy });
+                            }
+                        }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }

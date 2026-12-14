@@ -693,10 +693,25 @@ impl AdbControlBridge {
 
         tokio::spawn(async move {
             let mut stdin = stdin;
+            let mut batch = String::with_capacity(256);
             while let Some(line) = rx.recv().await {
-                let quit = line == "QUIT";
-                if stdin.write_all(line.as_bytes()).await.is_err()
-                    || stdin.write_all(b"\n").await.is_err()
+                batch.clear();
+                let mut quit = line == "QUIT";
+                batch.push_str(&line);
+                batch.push('\n');
+                while !quit && batch.len() < 4096 {
+                    match rx.try_recv() {
+                        Ok(next_line) => {
+                            if next_line == "QUIT" {
+                                quit = true;
+                            }
+                            batch.push_str(&next_line);
+                            batch.push('\n');
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if stdin.write_all(batch.as_bytes()).await.is_err()
                     || stdin.flush().await.is_err()
                 {
                     break;
