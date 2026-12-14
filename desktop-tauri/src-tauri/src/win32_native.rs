@@ -194,6 +194,10 @@ mod imp {
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::Input::{
+        GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
+        RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEMOUSE,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL,
@@ -220,15 +224,16 @@ mod imp {
         PostQuitMessage, PostThreadMessageW, RegisterClassExW, SetCursorPos,
         SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
         ShowWindow, SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, KillTimer,
-        GUITHREADINFO, GUI_INMOVESIZE, GWLP_USERDATA, GWL_EXSTYLE, HHOOK, HWND_NOTOPMOST,
-        HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, SM_CXSCREEN,
-        SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN,
-        WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_QUIT, WM_RBUTTONDOWN,
-        WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
-        WS_EX_LAYERED,
+        GUITHREADINFO, GUI_INMOVESIZE, GWLP_USERDATA, GWL_EXSTYLE, HHOOK, HWND_MESSAGE,
+        HWND_NOTOPMOST, HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA, MA_NOACTIVATE, MSG,
+        MSLLHOOKSTRUCT, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
+        SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_INPUT,
+        WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_QUIT,
+        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
+        WS_EX_APPWINDOW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
@@ -2280,10 +2285,79 @@ mod imp {
         capturing: Arc<AtomicBool>,
         anchor_x: Arc<std::sync::atomic::AtomicI32>,
         anchor_y: Arc<std::sync::atomic::AtomicI32>,
+        raw_input_active: Arc<AtomicBool>,
         tx: mpsc::Sender<UniversalControlNativeEvent>,
     }
 
     static UC_HOOK_CTX: Mutex<Option<Arc<UcHookContext>>> = Mutex::new(None);
+
+    fn is_point_near_primary_edge(pt: POINT) -> bool {
+        unsafe {
+            let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let (left, top, right, bottom) = if !hmon.is_invalid() {
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut info).as_bool() {
+                    let rc = info.rcMonitor;
+                    (rc.left, rc.top, rc.right, rc.bottom)
+                } else {
+                    (0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+                }
+            } else {
+                (0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+            };
+            pt.x <= left + 4 || pt.x >= right - 5 || pt.y <= top + 4 || pt.y >= bottom - 5
+        }
+    }
+
+    unsafe extern "system" fn uc_raw_input_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_INPUT {
+            if let Ok(guard) = UC_HOOK_CTX.try_lock() {
+                if let Some(ctx) = guard.as_ref() {
+                    if ctx.capturing.load(Ordering::Acquire) {
+                        let mut cur = POINT::default();
+                        let pinned_at_edge =
+                            GetCursorPos(&mut cur).is_ok() && is_point_near_primary_edge(cur);
+                        if pinned_at_edge {
+                            let mut raw = RAWINPUT::default();
+                            let mut size = size_of::<RAWINPUT>() as u32;
+                            let res = GetRawInputData(
+                                HRAWINPUT(lparam.0 as *mut _),
+                                RID_INPUT,
+                                Some(&mut raw as *mut _ as *mut _),
+                                &mut size,
+                                size_of::<RAWINPUTHEADER>() as u32,
+                            );
+                            if res != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
+                                let mouse = raw.data.mouse;
+                                // MOUSE_MOVE_ABSOLUTE == 0x01
+                                let is_abs = (mouse.usFlags.0 & 0x01) != 0;
+                                if !is_abs && (mouse.lLastX != 0 || mouse.lLastY != 0) {
+                                    ctx.raw_input_active.store(true, Ordering::Relaxed);
+                                    let _ = ctx.tx.send(UniversalControlNativeEvent::MoveDelta {
+                                        dx: mouse.lLastX,
+                                        dy: mouse.lLastY,
+                                    });
+                                }
+                            }
+                        } else {
+                            ctx.raw_input_active.store(false, Ordering::Relaxed);
+                        }
+                    } else {
+                        ctx.raw_input_active.store(false, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
 
     unsafe extern "system" fn uc_mouse_hook_proc(
         code: i32,
@@ -2295,7 +2369,7 @@ mod imp {
                 if let Some(ctx) = guard.as_ref() {
                     let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
                     let msg = wparam.0 as u32;
-                    let is_capturing = ctx.capturing.load(Ordering::Relaxed);
+                    let is_capturing = ctx.capturing.load(Ordering::Acquire);
                     if !is_capturing {
                         if msg == WM_MOUSEMOVE {
                             let ldown =
@@ -2309,14 +2383,34 @@ mod imp {
                     } else {
                         match msg {
                             WM_MOUSEMOVE => {
-                                let ax = ctx.anchor_x.load(Ordering::Relaxed);
-                                let ay = ctx.anchor_y.load(Ordering::Relaxed);
-                                let dx = info.pt.x - ax;
-                                let dy = info.pt.y - ay;
-                                if dx != 0 || dy != 0 {
-                                    let _ = ctx
-                                        .tx
-                                        .send(UniversalControlNativeEvent::MoveDelta { dx, dy });
+                                // Use live GetCursorPos as reference so anchor races or UIPI
+                                // failures never produce stale huge jumps (>350px) that drop motion.
+                                let mut cur = POINT::default();
+                                let has_cur = GetCursorPos(&mut cur).is_ok();
+                                let (ax, ay) = if has_cur {
+                                    (cur.x, cur.y)
+                                } else {
+                                    (
+                                        ctx.anchor_x.load(Ordering::Relaxed),
+                                        ctx.anchor_y.load(Ordering::Relaxed),
+                                    )
+                                };
+                                let pinned = has_cur && is_point_near_primary_edge(cur);
+                                if pinned {
+                                    let target_x = ctx.anchor_x.load(Ordering::Relaxed);
+                                    let target_y = ctx.anchor_y.load(Ordering::Relaxed);
+                                    let _ = SetCursorPos(target_x, target_y);
+                                }
+                                // When pinned at a screen edge (e.g. elevated window blocked SetCursorPos),
+                                // Raw Input WM_INPUT takes over unclamped deltas for physical mice.
+                                if !(pinned && ctx.raw_input_active.load(Ordering::Relaxed)) {
+                                    let dx = info.pt.x - ax;
+                                    let dy = info.pt.y - ay;
+                                    if dx != 0 || dy != 0 {
+                                        let _ = ctx
+                                            .tx
+                                            .send(UniversalControlNativeEvent::MoveDelta { dx, dy });
+                                    }
                                 }
                                 return LRESULT(1);
                             }
@@ -2450,8 +2544,29 @@ mod imp {
         let _ = thread::Builder::new()
             .name("vela-uc-dispatch".to_string())
             .spawn(move || {
+                let mut pending: Option<UniversalControlNativeEvent> = None;
                 while !stop_dispatch.load(Ordering::Relaxed) {
-                    match rx.recv_timeout(Duration::from_millis(80)) {
+                    let next_ev = match pending.take() {
+                        Some(ev) => Ok(ev),
+                        None => rx.recv_timeout(Duration::from_millis(80)),
+                    };
+                    match next_ev {
+                        Ok(UniversalControlNativeEvent::MoveDelta { mut dx, mut dy }) => {
+                            // Coalesce back-to-back queued mouse deltas (1000Hz mice) so Wi-Fi ADB never backs up
+                            while let Ok(more) = rx.try_recv() {
+                                match more {
+                                    UniversalControlNativeEvent::MoveDelta { dx: mdx, dy: mdy } => {
+                                        dx = dx.saturating_add(mdx);
+                                        dy = dy.saturating_add(mdy);
+                                    }
+                                    other => {
+                                        pending = Some(other);
+                                        break;
+                                    }
+                                }
+                            }
+                            on_event(UniversalControlNativeEvent::MoveDelta { dx, dy });
+                        }
                         Ok(ev) => on_event(ev),
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -2463,6 +2578,7 @@ mod imp {
             capturing: capturing.clone(),
             anchor_x: anchor_x.clone(),
             anchor_y: anchor_y.clone(),
+            raw_input_active: Arc::new(AtomicBool::new(false)),
             tx,
         });
         let stop_hook = stop_flag.clone();
@@ -2474,6 +2590,42 @@ mod imp {
                 unsafe {
                     tid_slot.store(GetCurrentThreadId(), Ordering::SeqCst);
                     *UC_HOOK_CTX.lock().unwrap() = Some(ctx);
+
+                    let raw_cls = to_wide_null("VelaUcRawInputSink");
+                    let wc = WNDCLASSEXW {
+                        cbSize: size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(uc_raw_input_wnd_proc),
+                        lpszClassName: PCWSTR(raw_cls.as_ptr()),
+                        ..Default::default()
+                    };
+                    let _ = RegisterClassExW(&wc);
+                    let raw_hwnd = CreateWindowExW(
+                        Default::default(),
+                        PCWSTR(raw_cls.as_ptr()),
+                        PCWSTR::null(),
+                        Default::default(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        HWND_MESSAGE,
+                        None,
+                        None,
+                        None,
+                    )
+                    .ok();
+                    if let Some(hwnd) = raw_hwnd {
+                        let rid = [RAWINPUTDEVICE {
+                            usUsagePage: 0x01,
+                            usUsage: 0x02,
+                            dwFlags: RIDEV_INPUTSINK,
+                            hwndTarget: hwnd,
+                        }];
+                        let _ = RegisterRawInputDevices(
+                            &rid,
+                            size_of::<RAWINPUTDEVICE>() as u32,
+                        );
+                    }
 
                     let mh = SetWindowsHookExW(
                         WH_MOUSE_LL,
@@ -2495,7 +2647,7 @@ mod imp {
                     while !stop_hook.load(Ordering::Relaxed)
                         && GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool()
                     {
-                        if msg.message == WM_TIMER && !ctx_timer.capturing.load(Ordering::Relaxed) {
+                        if msg.message == WM_TIMER && !ctx_timer.capturing.load(Ordering::Acquire) {
                             let mut pt = POINT::default();
                             if GetCursorPos(&mut pt).is_ok() {
                                 let ldown =
@@ -2522,6 +2674,9 @@ mod imp {
                     }
                     if let Some(h) = kh {
                         let _ = UnhookWindowsHookEx(h);
+                    }
+                    if let Some(hwnd) = raw_hwnd {
+                        let _ = DestroyWindow(hwnd);
                     }
                     *UC_HOOK_CTX.lock().unwrap() = None;
                     tid_slot.store(0, Ordering::SeqCst);

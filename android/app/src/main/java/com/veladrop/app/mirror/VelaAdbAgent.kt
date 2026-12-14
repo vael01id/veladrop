@@ -958,8 +958,9 @@ object VelaAdbAgent {
                 Os.write(opened, arr, 0, arr.size)
                 fd = opened
                 // Wait briefly for kernel UHID_START + Android PointerChoreographer to attach
-                val readBuf = ByteArray(64)
-                val deadline = SystemClock.uptimeMillis() + 350L
+                // Linux uhid_char_read requires full struct uhid_event size (4376 bytes)
+                val readBuf = ByteArray(4376)
+                val deadline = SystemClock.uptimeMillis() + 300L
                 while (SystemClock.uptimeMillis() < deadline) {
                     try {
                         val n = Os.read(opened, readBuf, 0, readBuf.size)
@@ -970,13 +971,13 @@ object VelaAdbAgent {
                     } catch (_: Throwable) {
                     }
                     try {
-                        Thread.sleep(20)
+                        Thread.sleep(15)
                     } catch (_: Throwable) {
                         break
                     }
                 }
                 try {
-                    Thread.sleep(120)
+                    Thread.sleep(50)
                 } catch (_: Throwable) {
                 }
                 // Wake PointerChoreographer so the Android arrow cursor renders immediately

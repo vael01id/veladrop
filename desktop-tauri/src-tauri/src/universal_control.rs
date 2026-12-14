@@ -14,10 +14,13 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_UC_EDGE: &str = "right";
 pub const DEFAULT_UC_SENSITIVITY: f32 = 1.0;
+/// Android InputFlinger/CursorInputMapper multiplies raw UHID mouse counts by ~2.0-2.5x
+/// on high-DPI phones; scaling UHID deltas by 0.45x makes 1.0x sensitivity ~1:1 with PC.
+pub const UHID_OUTPUT_SCALE: f32 = 0.45;
 pub const EDGE_DWELL_MS: u64 = 150;
-pub const ENTER_GRACE_MS: u64 = 600;
-pub const RETURN_COOLDOWN_MS: u64 = 450;
-pub const RETURN_HYSTERESIS_PX: f32 = 45.0;
+pub const ENTER_GRACE_MS: u64 = 220;
+pub const RETURN_COOLDOWN_MS: u64 = 550;
+pub const RETURN_HYSTERESIS_PX: f32 = 32.0;
 pub const VERTICAL_DEADZONE_RATIO: f32 = 0.08;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +49,7 @@ pub fn clamp_uc_sensitivity(raw: f32) -> f32 {
     if !raw.is_finite() {
         return DEFAULT_UC_SENSITIVITY;
     }
-    raw.clamp(0.5, 2.5)
+    raw.clamp(0.3, 2.5)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +131,8 @@ pub struct UniversalControlEngine {
     entered_at: Option<Instant>,
     cooldown_until: Option<Instant>,
     return_accum: f32,
+    uhid_rem_x: f32,
+    uhid_rem_y: f32,
 }
 
 impl UniversalControlEngine {
@@ -145,7 +150,20 @@ impl UniversalControlEngine {
             entered_at: None,
             cooldown_until: None,
             return_accum: 0.0,
+            uhid_rem_x: 0.0,
+            uhid_rem_y: 0.0,
         }
+    }
+
+    pub fn scale_uhid_delta(&mut self, dx: i32, dy: i32) -> (i32, i32) {
+        let factor = self.sensitivity * UHID_OUTPUT_SCALE;
+        self.uhid_rem_x += (dx as f32) * factor;
+        self.uhid_rem_y += (dy as f32) * factor;
+        let out_x = self.uhid_rem_x.trunc() as i32;
+        let out_y = self.uhid_rem_y.trunc() as i32;
+        self.uhid_rem_x -= out_x as f32;
+        self.uhid_rem_y -= out_y as f32;
+        (out_x, out_y)
     }
 
     pub fn is_at_trigger_edge(
@@ -194,14 +212,17 @@ impl UniversalControlEngine {
                 self.active = true;
                 self.entered_at = Some(now);
                 self.return_accum = 0.0;
+                self.uhid_rem_x = 0.0;
+                self.uhid_rem_y = 0.0;
                 self.buttons = 0;
 
                 let y_ratio =
                     ((pt_y - monitor.y) as f32 / (monitor.height.max(1) as f32)).clamp(0.02, 0.98);
                 self.phone_y = y_ratio * self.phone_h;
+                let entry_inset = (self.phone_w * 0.14).clamp(80.0, 220.0);
                 self.phone_x = match self.edge {
-                    UniversalControlEdge::Right => (self.phone_w * 0.25).max(80.0),
-                    UniversalControlEdge::Left => (self.phone_w * 0.75).min((self.phone_w - 80.0).max(0.0)),
+                    UniversalControlEdge::Right => entry_inset,
+                    UniversalControlEdge::Left => (self.phone_w - entry_inset).max(0.0),
                 };
                 return EdgeTransition::EnterPhone {
                     // Anchor at monitor center so WH_MOUSE_LL dx/dy is never clamped by screen edges
@@ -245,31 +266,35 @@ impl UniversalControlEngine {
 
         match self.edge {
             UniversalControlEdge::Right => {
-                if next_x < 0.0 && self.buttons == 0 {
+                if next_x <= 0.0 && self.buttons == 0 {
                     self.phone_x = 0.0;
-                    if !in_grace {
+                    if !in_grace && sdx < 0.0 {
                         self.return_accum += -next_x;
                         if self.return_accum >= RETURN_HYSTERESIS_PX {
                             return self.disengage(monitor, now);
                         }
                     }
                 } else {
-                    self.return_accum = 0.0;
+                    if next_x > 4.0 {
+                        self.return_accum = 0.0;
+                    }
                     self.phone_x = next_x.clamp(0.0, (self.phone_w - 1.0).max(0.0));
                 }
             }
             UniversalControlEdge::Left => {
                 let max_x = (self.phone_w - 1.0).max(0.0);
-                if next_x > max_x && self.buttons == 0 {
+                if next_x >= max_x && self.buttons == 0 {
                     self.phone_x = max_x;
-                    if !in_grace {
+                    if !in_grace && sdx > 0.0 {
                         self.return_accum += next_x - max_x;
                         if self.return_accum >= RETURN_HYSTERESIS_PX {
                             return self.disengage(monitor, now);
                         }
                     }
                 } else {
-                    self.return_accum = 0.0;
+                    if next_x < max_x - 4.0 {
+                        self.return_accum = 0.0;
+                    }
                     self.phone_x = next_x.clamp(0.0, max_x);
                 }
             }
@@ -282,14 +307,17 @@ impl UniversalControlEngine {
         self.entered_at = None;
         self.buttons = 0;
         self.return_accum = 0.0;
+        self.uhid_rem_x = 0.0;
+        self.uhid_rem_y = 0.0;
         self.dwell_started = None;
         self.cooldown_until = Some(now + Duration::from_millis(RETURN_COOLDOWN_MS));
 
         let y_ratio = (self.phone_y / self.phone_h.max(1.0)).clamp(0.05, 0.95);
         let pc_y = monitor.y + (y_ratio * (monitor.height as f32)).round() as i32;
+        let inset = 48.min((monitor.width / 4).max(18));
         let pc_x = match self.edge {
-            UniversalControlEdge::Right => monitor.x + monitor.width - 18,
-            UniversalControlEdge::Left => monitor.x + 18,
+            UniversalControlEdge::Right => monitor.x + monitor.width - inset,
+            UniversalControlEdge::Left => monitor.x + inset,
         };
         EdgeTransition::ReturnToPc { pc_x, pc_y }
     }
@@ -393,6 +421,7 @@ impl UniversalControlManager {
             }
         };
         if let Some(EdgeTransition::ReturnToPc { pc_x, pc_y }) = ret {
+            win32_native::set_cursor_pos(pc_x, pc_y);
             let rt = self.runtime.lock().unwrap();
             if let Some(h) = rt.hook.as_ref() {
                 h.set_capturing(false, pc_x, pc_y);
@@ -400,8 +429,6 @@ impl UniversalControlManager {
             if let Some(ctrl) = rt.control.as_ref() {
                 ctrl.uhid_close();
             }
-            drop(rt);
-            win32_native::set_cursor_pos(pc_x, pc_y);
         }
         let mut snap = self.snapshot();
         snap.active = false;
@@ -428,6 +455,9 @@ impl UniversalControlManager {
         let Some(ctrl) = rt.control.as_ref() else {
             return Err("ADB control bridge is not ready.".to_string());
         };
+        if !ctrl.is_alive() {
+            return Err("ADB control bridge disconnected. Reconnect Wireless ADB.".to_string());
+        }
         let mon = win32_native::primary_monitor_bounds();
         let anchor_x = mon.x + mon.width / 2;
         let anchor_y = mon.y + mon.height / 2;
@@ -436,6 +466,9 @@ impl UniversalControlManager {
             eng.active = true;
             eng.entered_at = Some(Instant::now());
             eng.buttons = 0;
+            eng.return_accum = 0.0;
+            eng.uhid_rem_x = 0.0;
+            eng.uhid_rem_y = 0.0;
             eng.phone_x = eng.phone_w * 0.5;
             eng.phone_y = eng.phone_h * 0.5;
             (eng.phone_x, eng.phone_y)
@@ -592,6 +625,9 @@ impl UniversalControlManager {
                 y,
                 lbutton_down,
             } => {
+                if !ctrl.is_alive() {
+                    return;
+                }
                 let transition = self
                     .engine
                     .lock()
@@ -611,14 +647,33 @@ impl UniversalControlManager {
                     ctrl.wake();
                     if ctrl.uhid_available {
                         ctrl.uhid_open();
-                        // Nudge hardware pointer toward entry side so cursor matches crossing edge
-                        let edge = self.engine.lock().unwrap().edge;
-                        let nudge_x = match edge {
-                            UniversalControlEdge::Right => -1200,
-                            UniversalControlEdge::Left => 1200,
+                        // Align native Android UHID pointer with engine (phone_x, phone_y)
+                        let (edge, pw, ph) = {
+                            let eng = self.engine.lock().unwrap();
+                            (eng.edge, eng.phone_w, eng.phone_h)
                         };
-                        ctrl.uhid_move(0, nudge_x, 0, 0);
-                        ctrl.uhid_move(0, if edge == UniversalControlEdge::Right { 12 } else { -12 }, 0, 0);
+                        let slam_x = match edge {
+                            UniversalControlEdge::Right => -900,
+                            UniversalControlEdge::Left => 900,
+                        };
+                        let inset_px = match edge {
+                            UniversalControlEdge::Right => phone_x,
+                            UniversalControlEdge::Left => (pw - phone_x).max(0.0),
+                        };
+                        let step_in = ((inset_px * UHID_OUTPUT_SCALE).round() as i32).clamp(16, 120);
+                        let step_y = (((phone_y - ph * 0.5) * UHID_OUTPUT_SCALE).round() as i32)
+                            .clamp(-127, 127);
+                        ctrl.uhid_move(0, slam_x, 0, 0);
+                        ctrl.uhid_move(
+                            0,
+                            if edge == UniversalControlEdge::Right {
+                                step_in
+                            } else {
+                                -step_in
+                            },
+                            step_y,
+                            0,
+                        );
                     } else {
                         ctrl.move_cursor(phone_x, phone_y, 0);
                     }
@@ -633,18 +688,27 @@ impl UniversalControlManager {
                 }
             }
             UniversalControlNativeEvent::MoveDelta { dx, dy } => {
-                let (transition, px, py, btns, sens) = {
+                if !ctrl.is_alive() {
+                    let _ = self.release_control();
+                    return;
+                }
+                let (transition, px, py, btns, uhid_dx, uhid_dy) = {
                     let mut eng = self.engine.lock().unwrap();
                     let t = eng.on_move_delta(dx, dy, monitor, now);
-                    (t, eng.phone_x, eng.phone_y, eng.buttons, eng.sensitivity)
+                    let (ux, uy) = if dx.abs() <= 350 && dy.abs() <= 350 && eng.active {
+                        eng.scale_uhid_delta(dx, dy)
+                    } else {
+                        (0, 0)
+                    };
+                    (t, eng.phone_x, eng.phone_y, eng.buttons, ux, uy)
                 };
                 match transition {
                     EdgeTransition::ReturnToPc { pc_x, pc_y } => {
                         ctrl.uhid_close();
+                        win32_native::set_cursor_pos(pc_x, pc_y);
                         if let Some(h) = self.runtime.lock().unwrap().hook.as_ref() {
                             h.set_capturing(false, pc_x, pc_y);
                         }
-                        win32_native::set_cursor_pos(pc_x, pc_y);
                         let mut snap = self.snapshot();
                         snap.active = false;
                         snap.status = "armed".to_string();
@@ -657,10 +721,8 @@ impl UniversalControlManager {
                     _ => {
                         if dx.abs() <= 350 && dy.abs() <= 350 {
                             if ctrl.uhid_available {
-                                let sdx = ((dx as f32) * sens).round() as i32;
-                                let sdy = ((dy as f32) * sens).round() as i32;
-                                if sdx != 0 || sdy != 0 {
-                                    ctrl.uhid_move(btns, sdx, sdy, 0);
+                                if uhid_dx != 0 || uhid_dy != 0 {
+                                    ctrl.uhid_move(btns, uhid_dx, uhid_dy, 0);
                                 }
                             } else {
                                 ctrl.move_cursor(px, py, btns);

@@ -33,7 +33,7 @@ export function UniversalControlSettingsSection({ universalControl, wirelessAdb 
   const edge = universalControl?.edge === 'left' ? 'left' : 'right';
   const sensitivity = universalControl?.sensitivity ?? 1.0;
   const adbConnected = (wirelessAdb?.connectedDevices?.length ?? 0) > 0;
-  const speedPct = Math.round(((sensitivity - 0.5) / 2.0) * 100);
+  const speedPct = Math.round(((sensitivity - 0.3) / 2.2) * 100);
 
   const handleToggle = async () => {
     if (busy) return;
@@ -116,7 +116,7 @@ export function UniversalControlSettingsSection({ universalControl, wirelessAdb 
             </div>
             <input
               type="range"
-              min={0.5}
+              min={0.3}
               max={2.5}
               step={0.1}
               value={sensitivity}

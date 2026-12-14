@@ -2876,23 +2876,38 @@ async fn universal_control_engine_edge_dwell_hysteresis_and_zero_idle() {
     assert!(eng.active);
 
     // Move right onto phone screen
+    let entered_x = eng.phone_x;
     assert_eq!(
         eng.on_move_delta(120, 40, mon, t0 + Duration::from_millis(300)),
         EdgeTransition::None
     );
-    assert!((eng.phone_x - 390.0).abs() < 0.5);
+    assert!((eng.phone_x - (entered_x + 120.0)).abs() < 0.5);
 
-    // Push left past 0.0 AFTER enter grace period -> accumulates return hysteresis -> returns to PC
+    // Sub-pixel UHID scaling preserves slow 1px moves via fractional accumulator
+    let mut sub_sum = 0;
+    for _ in 0..10 {
+        let (ux, _) = eng.scale_uhid_delta(1, 0);
+        sub_sum += ux;
+    }
+    assert!(sub_sum >= 4 && sub_sum <= 5, "expected ~4.5 UHID units for 10px at 1.0x, got {sub_sum}");
+
+    // Push left past 0.0 AFTER enter grace period, interspersed with vertical-only jitter (dx=0, dy=3)
+    // Vertical jitter at edge must NOT wipe return hysteresis!
     let t_after_grace = t0 + Duration::from_millis(EDGE_DWELL_MS + ENTER_GRACE_MS + 100);
     assert_eq!(eng.on_move_delta(-200, 0, mon, t_after_grace), EdgeTransition::None);
     assert_eq!(
-        eng.on_move_delta(-210, 0, mon, t_after_grace + Duration::from_millis(20)),
+        eng.on_move_delta(-90, 2, mon, t_after_grace + Duration::from_millis(20)),
         EdgeTransition::None
     );
-    let ret = eng.on_move_delta(-40, 0, mon, t_after_grace + Duration::from_millis(40));
+    // Vertical-only sample while pinned at edge
+    assert_eq!(
+        eng.on_move_delta(0, 4, mon, t_after_grace + Duration::from_millis(30)),
+        EdgeTransition::None
+    );
+    let ret = eng.on_move_delta(-30, -2, mon, t_after_grace + Duration::from_millis(40));
     match ret {
         EdgeTransition::ReturnToPc { pc_x, .. } => {
-            assert!(pc_x < 1919, "cursor must be nudged inward from edge");
+            assert!(pc_x <= 1920 - 40, "cursor must be nudged cleanly inward from edge, got {pc_x}");
         }
         other => panic!("expected ReturnToPc, got {other:?}"),
     }
