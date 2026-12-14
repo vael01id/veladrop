@@ -76,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -187,7 +188,12 @@ class RemoteDesktopActivity : ComponentActivity() {
     private var cursorNormX by mutableFloatStateOf(0.5f)
     private var cursorNormY by mutableFloatStateOf(0.5f)
     private var cursorVisible by mutableStateOf(false)
-    private var showCursorOverlay by mutableStateOf(false)
+    // Trackpad defaults cursor overlay ON (visible pointer); Touch defaults OFF (tap-ring feedback).
+    private var showCursorOverlay by mutableStateOf(true)
+    private var tapRippleNormX by mutableFloatStateOf(-1f)
+    private var tapRippleNormY by mutableFloatStateOf(-1f)
+    private var tapRippleRightClick by mutableStateOf(false)
+    private var tapRippleSeq by mutableIntStateOf(0)
 
     private var zoomScale by mutableFloatStateOf(1f)
     private var panX by mutableFloatStateOf(0f)
@@ -666,18 +672,28 @@ class RemoteDesktopActivity : ComponentActivity() {
                         .fillMaxSize()
                         .pointerInput(controlMode, displayMode, containerW, containerH, vidBoxW, vidBoxH) {
                             val dpScale = this.density.coerceAtLeast(1f)
-                            val tapSlopPx = 10f * dpScale
-                            val dragThresholdPx = 7f * dpScale
+                            val tapSlopPx = 12f * dpScale
+                            val dragThresholdPx = 8f * dpScale
                             val pinchSpanSlopPx = 14f * dpScale
                             val scrollMoveSlopPx = 10f * dpScale
+                            val longPressMs = 420L
+                            val tapMaxMs = 380L
                             // When cursor overlay is ON in Touch mode, hover cursor tip 36dp above
                             // the fingertip so the thumb never covers the pointer target.
                             fun aimY(rawY: Float): Float =
                                 if (showCursorOverlay) (rawY - 36f * dpScale).coerceAtLeast(0f) else rawY
 
+                            fun showTapRipple(nx: Int, ny: Int, isRight: Boolean) {
+                                tapRippleNormX = nx / 65535f
+                                tapRippleNormY = ny / 65535f
+                                tapRippleRightClick = isRight
+                                tapRippleSeq += 1
+                            }
+
                             var lastTapTimeMs = 0L
                             var pendingDoubleTapDrag = false
                             var isDraggingButton = false
+                            var isPanningOneFinger = false
                             var dragStartTimeMs = 0L
                             var pressStartX = 0f
                             var pressStartY = 0f
@@ -698,7 +714,45 @@ class RemoteDesktopActivity : ComponentActivity() {
 
                             awaitPointerEventScope {
                                 while (true) {
-                                    val event = awaitPointerEvent()
+                                    // While 1 finger is held still in Touch mode, wake at longPressMs
+                                    // so right-click fires cleanly without needing to wiggle the finger.
+                                    val awaitLongPress = controlMode == RemoteControlMode.DIRECT_TOUCH &&
+                                        maxPointers == 1 &&
+                                        !isDraggingButton &&
+                                        !isPanningOneFinger &&
+                                        !pendingDoubleTapDrag &&
+                                        !longPressTriggered &&
+                                        totalTravel < tapSlopPx &&
+                                        dragStartTimeMs > 0L
+
+                                    val event = if (awaitLongPress) {
+                                        val remaining = (longPressMs - (System.currentTimeMillis() - dragStartTimeMs))
+                                            .coerceAtLeast(1L)
+                                        withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                                    } else {
+                                        awaitPointerEvent()
+                                    }
+
+                                    if (event == null) {
+                                        // Long-press timeout elapsed with finger still -> Right-click (Chrome RD Touch UX)
+                                        if (awaitLongPress && !longPressTriggered) {
+                                            longPressTriggered = true
+                                            val (nx, ny) = mapOuterTouchToNormalized(
+                                                pressStartX, aimY(pressStartY), containerW, containerH, vidBoxW, vidBoxH,
+                                            )
+                                            cursorNormX = nx / 65535f
+                                            cursorNormY = ny / 65535f
+                                            cursorVisible = true
+                                            showTapRipple(nx, ny, isRight = true)
+                                            remoteClient?.sendMoveAbs(nx, ny)
+                                            remoteClient?.sendButton(
+                                                RemoteDesktopClient.BTN_RIGHT,
+                                                RemoteDesktopClient.BTN_ACT_TAP,
+                                            )
+                                        }
+                                        continue
+                                    }
+
                                     val active = event.changes.filter { it.pressed }
                                     val count = active.size
 
@@ -713,7 +767,8 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 totalTravel = 0f
                                                 maxPointers = 1
                                                 longPressTriggered = false
-                                                pendingDoubleTapDrag = (now - lastTapTimeMs) < 260L
+                                                isPanningOneFinger = false
+                                                pendingDoubleTapDrag = (now - lastTapTimeMs) < 280L
                                                 twoFingerMode = TwoFingerGesture.UNDECIDED
                                                 lastCentroidX = p.x
                                                 lastCentroidY = p.y
@@ -722,6 +777,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                             } else if (count >= 2) {
                                                 maxPointers = maxOf(maxPointers, count)
                                                 pendingDoubleTapDrag = false
+                                                isPanningOneFinger = false
                                                 if (isDraggingButton) {
                                                     isDraggingButton = false
                                                     remoteClient?.sendButton(
@@ -767,8 +823,6 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     val dxDp = dx / dpScale
                                                     val dyDp = dy / dpScale
                                                     val speedDp = hypot(dxDp, dyDp)
-                                                    // Chrome Remote Desktop style continuous precision acceleration,
-                                                    // scaled finer when zoomed in so tiny UI targets are effortless.
                                                     val zoomDamp = 1f / sqrt(zoomScale.coerceAtLeast(1f))
                                                     val gain = (1.15f + (speedDp / 14f).coerceIn(0f, 1.35f)) * zoomDamp
                                                     remX += dxDp * gain
@@ -780,25 +834,15 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                         remY -= iy
                                                         remoteClient?.sendMoveRel(ix, iy)
                                                     }
-                                                } else {
-                                                    val elapsed = System.currentTimeMillis() - dragStartTimeMs
+                                                } else if (!longPressTriggered) {
+                                                    // Chrome Remote Desktop Direct Touch mode:
+                                                    // - Zoomed/Fill/Keyboard: 1-finger drag pans viewport (double-tap-hold drags left button)
+                                                    // - Unzoomed Fit/Full: 1-finger drag clicks & drags with Left button held (windows, text, sliders)
                                                     val canOneFingerPan =
                                                         zoomScale > 1.05f || displayMode == RemoteDisplayMode.FILL || keyboardOpen
-                                                    if (!isDraggingButton && !pendingDoubleTapDrag && !longPressTriggered && totalTravel < tapSlopPx && elapsed >= 450L) {
-                                                        longPressTriggered = true
-                                                        val (nx, ny) = mapOuterTouchToNormalized(
-                                                            p.x, aimY(p.y), containerW, containerH, vidBoxW, vidBoxH,
-                                                        )
-                                                        cursorNormX = nx / 65535f
-                                                        cursorNormY = ny / 65535f
-                                                        cursorVisible = true
-                                                        remoteClient?.sendMoveAbs(nx, ny)
-                                                        remoteClient?.sendButton(
-                                                            RemoteDesktopClient.BTN_RIGHT,
-                                                            RemoteDesktopClient.BTN_ACT_TAP,
-                                                        )
-                                                    } else if (!longPressTriggered) {
-                                                        if (pendingDoubleTapDrag && !isDraggingButton && totalTravel > dragThresholdPx) {
+                                                    val startDragThreshold = if (pendingDoubleTapDrag) dragThresholdPx else tapSlopPx
+                                                    if (!isDraggingButton && !isPanningOneFinger && totalTravel > startDragThreshold) {
+                                                        if (pendingDoubleTapDrag || !canOneFingerPan) {
                                                             isDraggingButton = true
                                                             pendingDoubleTapDrag = false
                                                             val (snx, sny) = mapOuterTouchToNormalized(
@@ -812,33 +856,25 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                                 RemoteDesktopClient.BTN_LEFT,
                                                                 RemoteDesktopClient.BTN_ACT_DOWN,
                                                             )
+                                                        } else {
+                                                            isPanningOneFinger = true
                                                         }
-                                                        if (isDraggingButton) {
-                                                            val (nx, ny) = mapOuterTouchToNormalized(
-                                                                p.x, aimY(p.y), containerW, containerH, vidBoxW, vidBoxH,
-                                                            )
-                                                            cursorNormX = nx / 65535f
-                                                            cursorNormY = ny / 65535f
-                                                            cursorVisible = true
-                                                            remoteClient?.sendMoveAbs(nx, ny)
-                                                        } else if (canOneFingerPan && totalTravel > tapSlopPx) {
-                                                            // Pan zoomed viewport smoothly without clicking.
-                                                            val (clampedX, clampedY) = clampPan(
-                                                                panX + dx, panY + dy, zoomScale,
-                                                                containerW, containerH, vidBoxW, vidBoxH,
-                                                            )
-                                                            panX = clampedX
-                                                            panY = clampedY
-                                                        } else if (!canOneFingerPan && totalTravel > tapSlopPx) {
-                                                            // Hover cursor cleanly without holding left click (36dp above thumb when Cursor ON).
-                                                            val (nx, ny) = mapOuterTouchToNormalized(
-                                                                p.x, aimY(p.y), containerW, containerH, vidBoxW, vidBoxH,
-                                                            )
-                                                            cursorNormX = nx / 65535f
-                                                            cursorNormY = ny / 65535f
-                                                            cursorVisible = true
-                                                            remoteClient?.sendMoveAbs(nx, ny)
-                                                        }
+                                                    }
+                                                    if (isDraggingButton) {
+                                                        val (nx, ny) = mapOuterTouchToNormalized(
+                                                            p.x, aimY(p.y), containerW, containerH, vidBoxW, vidBoxH,
+                                                        )
+                                                        cursorNormX = nx / 65535f
+                                                        cursorNormY = ny / 65535f
+                                                        cursorVisible = true
+                                                        remoteClient?.sendMoveAbs(nx, ny)
+                                                    } else if (isPanningOneFinger) {
+                                                        val (clampedX, clampedY) = clampPan(
+                                                            panX + dx, panY + dy, zoomScale,
+                                                            containerW, containerH, vidBoxW, vidBoxH,
+                                                        )
+                                                        panX = clampedX
+                                                        panY = clampedY
                                                     }
                                                 }
                                             } else if (count >= 2) {
@@ -857,11 +893,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     if (spanDelta > pinchSpanSlopPx) {
                                                         twoFingerMode = TwoFingerGesture.PINCH_PAN
                                                     } else if (moveDelta > scrollMoveSlopPx && spanDelta < pinchSpanSlopPx) {
-                                                        twoFingerMode = if (zoomScale > 1.05f && controlMode == RemoteControlMode.DIRECT_TOUCH) {
-                                                            TwoFingerGesture.PINCH_PAN
-                                                        } else {
-                                                            TwoFingerGesture.SCROLL
-                                                        }
+                                                        twoFingerMode = TwoFingerGesture.SCROLL
                                                     }
                                                 }
 
@@ -907,15 +939,28 @@ class RemoteDesktopActivity : ComponentActivity() {
                                         PointerEventType.Release -> {
                                             if (count == 0) {
                                                 val elapsed = System.currentTimeMillis() - dragStartTimeMs
+                                                dragStartTimeMs = 0L
                                                 pendingDoubleTapDrag = false
+                                                isPanningOneFinger = false
                                                 if (isDraggingButton) {
                                                     isDraggingButton = false
                                                     remoteClient?.sendButton(
                                                         RemoteDesktopClient.BTN_LEFT,
                                                         RemoteDesktopClient.BTN_ACT_UP,
                                                     )
-                                                } else if (!longPressTriggered && totalTravel < tapSlopPx && elapsed < 300L) {
-                                                    if (maxPointers >= 2) {
+                                                } else if (!longPressTriggered && totalTravel < tapSlopPx && elapsed < tapMaxMs) {
+                                                    if (maxPointers >= 3) {
+                                                        keyboardOpen = !keyboardOpen
+                                                    } else if (maxPointers == 2) {
+                                                        if (controlMode == RemoteControlMode.DIRECT_TOUCH) {
+                                                            val (nx, ny) = mapOuterTouchToNormalized(
+                                                                initialTwoCx, aimY(initialTwoCy), containerW, containerH, vidBoxW, vidBoxH,
+                                                            )
+                                                            cursorNormX = nx / 65535f
+                                                            cursorNormY = ny / 65535f
+                                                            showTapRipple(nx, ny, isRight = true)
+                                                            remoteClient?.sendMoveAbs(nx, ny)
+                                                        }
                                                         remoteClient?.sendButton(
                                                             RemoteDesktopClient.BTN_RIGHT,
                                                             RemoteDesktopClient.BTN_ACT_TAP,
@@ -928,6 +973,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                             cursorNormX = nx / 65535f
                                                             cursorNormY = ny / 65535f
                                                             cursorVisible = true
+                                                            showTapRipple(nx, ny, isRight = false)
                                                             remoteClient?.sendMoveAbs(nx, ny)
                                                         }
                                                         lastTapTimeMs = System.currentTimeMillis()
@@ -996,7 +1042,37 @@ class RemoteDesktopActivity : ComponentActivity() {
                             },
                         )
 
-                        // Live monochrome Windows-style pointer cursor overlay (default OFF; toggle in dock).
+                        // Brief monochrome tap feedback ring in Direct Touch mode (Chrome RD style).
+                        if (tapRippleSeq > 0 && tapRippleNormX >= 0f && stats?.connected == true) {
+                            val rippleProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+                            LaunchedEffect(tapRippleSeq) {
+                                rippleProgress.snapTo(0f)
+                                rippleProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = androidx.compose.animation.core.tween(durationMillis = 260),
+                                )
+                            }
+                            val p = rippleProgress.value
+                            if (p < 0.99f) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val rx = tapRippleNormX.coerceIn(0f, 1f) * size.width
+                                    val ry = tapRippleNormY.coerceIn(0f, 1f) * size.height
+                                    val invZ = 1f / sqrt(zoomScale.coerceAtLeast(1f))
+                                    val d = this.density
+                                    val maxR = (if (tapRippleRightClick) 26f else 18f) * d * invZ
+                                    val curR = (5f * d * invZ) + (maxR * p)
+                                    val alpha = (1f - p).coerceIn(0f, 1f) * 0.85f
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = alpha),
+                                        radius = curR,
+                                        center = androidx.compose.ui.geometry.Offset(rx, ry),
+                                        style = Stroke(width = (2f * d * invZ).coerceAtLeast(1.2f)),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Live monochrome Windows-style pointer cursor overlay (auto-ON in Trackpad, auto-OFF in Touch).
                         if (showCursorOverlay && cursorVisible && stats?.connected == true) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val cx = cursorNormX.coerceIn(0f, 1f) * size.width
@@ -1112,10 +1188,12 @@ class RemoteDesktopActivity : ComponentActivity() {
                                     label = if (controlMode == RemoteControlMode.TRACKPAD) "Trackpad" else "Touch",
                                     active = controlMode == RemoteControlMode.DIRECT_TOUCH,
                                     onClick = {
-                                        controlMode = if (controlMode == RemoteControlMode.TRACKPAD) {
-                                            RemoteControlMode.DIRECT_TOUCH
+                                        if (controlMode == RemoteControlMode.TRACKPAD) {
+                                            controlMode = RemoteControlMode.DIRECT_TOUCH
+                                            showCursorOverlay = false
                                         } else {
-                                            RemoteControlMode.TRACKPAD
+                                            controlMode = RemoteControlMode.TRACKPAD
+                                            showCursorOverlay = true
                                         }
                                     },
                                 )
