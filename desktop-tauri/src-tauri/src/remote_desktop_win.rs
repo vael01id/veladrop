@@ -194,8 +194,11 @@ pub fn set_monitor_privacy(enable: bool) {
             None,
         );
         if !enable {
-            // Wake display reliably when restoring.
-            let wake = [make_mouse_input(0, 0, 0, MOUSEEVENTF_MOVE)];
+            // Wake display reliably when restoring (+1/-1 micro-nudge forces DWM frame publish).
+            let wake = [
+                make_mouse_input(1, 0, 0, MOUSEEVENTF_MOVE),
+                make_mouse_input(-1, 0, 0, MOUSEEVENTF_MOVE),
+            ];
             let _ = SendInput(&wake, size_of::<INPUT>() as i32);
         }
     }
@@ -1455,9 +1458,13 @@ pub fn run_capture_loop(
             CaptureOutcome::Timeout => {
                 if !has_last_frame {
                     init_timeout_streak = init_timeout_streak.saturating_add(1);
-                    if init_timeout_streak == 1 || init_timeout_streak % 4 == 0 {
-                        // Zero-pixel move nudges Windows DWM to publish the initial static desktop frame immediately.
-                        let nudge = [make_mouse_input(0, 0, 0, MOUSEEVENTF_MOVE)];
+                    if init_timeout_streak == 1 || init_timeout_streak % 3 == 0 {
+                        // +1/-1 pixel micro-nudge forces Windows 11 DWM to composite frame #1 immediately
+                        // on static desktops while keeping the cursor on the exact same pixel.
+                        let nudge = [
+                            make_mouse_input(1, 0, 0, MOUSEEVENTF_MOVE),
+                            make_mouse_input(-1, 0, 0, MOUSEEVENTF_MOVE),
+                        ];
                         unsafe {
                             let _ = SendInput(&nudge, size_of::<INPUT>() as i32);
                         }
@@ -1490,8 +1497,8 @@ pub fn run_capture_loop(
             Ok(chunks) => {
                 if chunks.is_empty() && enc.hw_encode {
                     hw_empty_streak += 1;
-                    if hw_empty_streak >= 15 {
-                        // Hardware MFT stalled; seamlessly fall back to software MFT.
+                    if hw_empty_streak >= 8 {
+                        // Hardware MFT stalled; seamlessly fall back to software MFT quickly.
                         hw_disabled = true;
                         encoder = None;
                         control.force_keyframe.store(true, Ordering::SeqCst);

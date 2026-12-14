@@ -61,6 +61,8 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.NearMe
+import androidx.compose.material.icons.rounded.NearMeDisabled
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
@@ -185,6 +187,7 @@ class RemoteDesktopActivity : ComponentActivity() {
     private var cursorNormX by mutableFloatStateOf(0.5f)
     private var cursorNormY by mutableFloatStateOf(0.5f)
     private var cursorVisible by mutableStateOf(false)
+    private var showCursorOverlay by mutableStateOf(false)
 
     private var zoomScale by mutableFloatStateOf(1f)
     private var panX by mutableFloatStateOf(0f)
@@ -667,6 +670,10 @@ class RemoteDesktopActivity : ComponentActivity() {
                             val dragThresholdPx = 7f * dpScale
                             val pinchSpanSlopPx = 14f * dpScale
                             val scrollMoveSlopPx = 10f * dpScale
+                            // When cursor overlay is ON in Touch mode, hover cursor tip 36dp above
+                            // the fingertip so the thumb never covers the pointer target.
+                            fun aimY(rawY: Float): Float =
+                                if (showCursorOverlay) (rawY - 36f * dpScale).coerceAtLeast(0f) else rawY
 
                             var lastTapTimeMs = 0L
                             var pendingDoubleTapDrag = false
@@ -780,7 +787,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     if (!isDraggingButton && !pendingDoubleTapDrag && !longPressTriggered && totalTravel < tapSlopPx && elapsed >= 450L) {
                                                         longPressTriggered = true
                                                         val (nx, ny) = mapOuterTouchToNormalized(
-                                                            p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
+                                                            p.x, aimY(p.y), containerW, containerH, vidBoxW, vidBoxH,
                                                         )
                                                         cursorNormX = nx / 65535f
                                                         cursorNormY = ny / 65535f
@@ -795,7 +802,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                             isDraggingButton = true
                                                             pendingDoubleTapDrag = false
                                                             val (snx, sny) = mapOuterTouchToNormalized(
-                                                                pressStartX, pressStartY, containerW, containerH, vidBoxW, vidBoxH,
+                                                                pressStartX, aimY(pressStartY), containerW, containerH, vidBoxW, vidBoxH,
                                                             )
                                                             cursorNormX = snx / 65535f
                                                             cursorNormY = sny / 65535f
@@ -808,7 +815,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                         }
                                                         if (isDraggingButton) {
                                                             val (nx, ny) = mapOuterTouchToNormalized(
-                                                                p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
+                                                                p.x, aimY(p.y), containerW, containerH, vidBoxW, vidBoxH,
                                                             )
                                                             cursorNormX = nx / 65535f
                                                             cursorNormY = ny / 65535f
@@ -823,9 +830,9 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                             panX = clampedX
                                                             panY = clampedY
                                                         } else if (!canOneFingerPan && totalTravel > tapSlopPx) {
-                                                            // Hover cursor cleanly without holding left click.
+                                                            // Hover cursor cleanly without holding left click (36dp above thumb when Cursor ON).
                                                             val (nx, ny) = mapOuterTouchToNormalized(
-                                                                p.x, p.y, containerW, containerH, vidBoxW, vidBoxH,
+                                                                p.x, aimY(p.y), containerW, containerH, vidBoxW, vidBoxH,
                                                             )
                                                             cursorNormX = nx / 65535f
                                                             cursorNormY = ny / 65535f
@@ -916,7 +923,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                     } else {
                                                         if (controlMode == RemoteControlMode.DIRECT_TOUCH) {
                                                             val (nx, ny) = mapOuterTouchToNormalized(
-                                                                pressStartX, pressStartY, containerW, containerH, vidBoxW, vidBoxH,
+                                                                pressStartX, aimY(pressStartY), containerW, containerH, vidBoxW, vidBoxH,
                                                             )
                                                             cursorNormX = nx / 65535f
                                                             cursorNormY = ny / 65535f
@@ -989,8 +996,8 @@ class RemoteDesktopActivity : ComponentActivity() {
                             },
                         )
 
-                        // Live monochrome Windows-style pointer cursor overlay (DXGI hides HW cursor).
-                        if (cursorVisible && stats?.connected == true) {
+                        // Live monochrome Windows-style pointer cursor overlay (default OFF; toggle in dock).
+                        if (showCursorOverlay && cursorVisible && stats?.connected == true) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val cx = cursorNormX.coerceIn(0f, 1f) * size.width
                                 val cy = cursorNormY.coerceIn(0f, 1f) * size.height
@@ -1111,6 +1118,12 @@ class RemoteDesktopActivity : ComponentActivity() {
                                             RemoteControlMode.TRACKPAD
                                         }
                                     },
+                                )
+                                DockActionChip(
+                                    icon = if (showCursorOverlay) Icons.Rounded.NearMe else Icons.Rounded.NearMeDisabled,
+                                    label = "Cursor",
+                                    active = showCursorOverlay,
+                                    onClick = { showCursorOverlay = !showCursorOverlay },
                                 )
                                 DockActionChip(
                                     icon = Icons.Rounded.Keyboard,
