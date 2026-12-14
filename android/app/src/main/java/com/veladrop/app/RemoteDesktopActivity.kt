@@ -672,12 +672,15 @@ class RemoteDesktopActivity : ComponentActivity() {
                         .fillMaxSize()
                         .pointerInput(controlMode, displayMode, containerW, containerH, vidBoxW, vidBoxH) {
                             val dpScale = this.density.coerceAtLeast(1f)
-                            val tapSlopPx = 12f * dpScale
-                            val dragThresholdPx = 8f * dpScale
-                            val pinchSpanSlopPx = 14f * dpScale
+                            val tapSlopPx = 20f * dpScale
+                            val twoFingerTapSlopPx = 26f * dpScale
+                            val trackpadMoveDeadzonePx = 4f * dpScale
+                            val dragThresholdPx = 10f * dpScale
+                            val pinchSpanSlopPx = 22f * dpScale
                             val scrollMoveSlopPx = 10f * dpScale
                             val longPressMs = 420L
-                            val tapMaxMs = 380L
+                            val tapMaxMs = 500L
+                            val wheelStep = 120
                             // When cursor overlay is ON in Touch mode, hover cursor tip 36dp above
                             // the fingertip so the thumb never covers the pointer target.
                             fun aimY(rawY: Float): Float =
@@ -694,10 +697,12 @@ class RemoteDesktopActivity : ComponentActivity() {
                             var pendingDoubleTapDrag = false
                             var isDraggingButton = false
                             var isPanningOneFinger = false
+                            var hasStartedTrackpadMove = false
                             var dragStartTimeMs = 0L
                             var pressStartX = 0f
                             var pressStartY = 0f
-                            var totalTravel = 0f
+                            var maxDistFromStart = 0f
+                            var twoFingerMaxDist = 0f
                             var maxPointers = 0
                             var longPressTriggered = false
                             var lastCentroidX = 0f
@@ -722,7 +727,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                         !isPanningOneFinger &&
                                         !pendingDoubleTapDrag &&
                                         !longPressTriggered &&
-                                        totalTravel < tapSlopPx &&
+                                        maxDistFromStart < tapSlopPx &&
                                         dragStartTimeMs > 0L
 
                                     val event = if (awaitLongPress) {
@@ -764,11 +769,13 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 dragStartTimeMs = now
                                                 pressStartX = p.x
                                                 pressStartY = p.y
-                                                totalTravel = 0f
+                                                maxDistFromStart = 0f
+                                                twoFingerMaxDist = 0f
                                                 maxPointers = 1
                                                 longPressTriggered = false
                                                 isPanningOneFinger = false
-                                                pendingDoubleTapDrag = (now - lastTapTimeMs) < 280L
+                                                hasStartedTrackpadMove = false
+                                                pendingDoubleTapDrag = (now - lastTapTimeMs) < 300L
                                                 twoFingerMode = TwoFingerGesture.UNDECIDED
                                                 lastCentroidX = p.x
                                                 lastCentroidY = p.y
@@ -796,6 +803,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 initialTwoCy = cy
                                                 initialSpan = span
                                                 lastSpan = span
+                                                twoFingerMaxDist = 0f
                                                 twoFingerMode = TwoFingerGesture.UNDECIDED
                                                 remScrollX = 0f
                                                 remScrollY = 0f
@@ -809,39 +817,49 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 val dy = p.y - lastCentroidY
                                                 lastCentroidX = p.x
                                                 lastCentroidY = p.y
-                                                totalTravel += hypot(dx, dy)
+                                                val distFromStart = hypot(p.x - pressStartX, p.y - pressStartY)
+                                                if (distFromStart > maxDistFromStart) {
+                                                    maxDistFromStart = distFromStart
+                                                }
 
                                                 if (controlMode == RemoteControlMode.TRACKPAD) {
-                                                    if (pendingDoubleTapDrag && !isDraggingButton && totalTravel > dragThresholdPx) {
+                                                    if (pendingDoubleTapDrag && !isDraggingButton && maxDistFromStart > dragThresholdPx) {
                                                         isDraggingButton = true
                                                         pendingDoubleTapDrag = false
+                                                        hasStartedTrackpadMove = true
                                                         remoteClient?.sendButton(
                                                             RemoteDesktopClient.BTN_LEFT,
                                                             RemoteDesktopClient.BTN_ACT_DOWN,
                                                         )
                                                     }
-                                                    val dxDp = dx / dpScale
-                                                    val dyDp = dy / dpScale
-                                                    val speedDp = hypot(dxDp, dyDp)
-                                                    val zoomDamp = 1f / sqrt(zoomScale.coerceAtLeast(1f))
-                                                    val gain = (1.15f + (speedDp / 14f).coerceIn(0f, 1.35f)) * zoomDamp
-                                                    remX += dxDp * gain
-                                                    remY += dyDp * gain
-                                                    val ix = remX.roundToInt()
-                                                    val iy = remY.roundToInt()
-                                                    if (ix != 0 || iy != 0) {
-                                                        remX -= ix
-                                                        remY -= iy
-                                                        remoteClient?.sendMoveRel(ix, iy)
+                                                    // Small 4dp deadzone prevents thumb tap jitter from shifting cursor off target
+                                                    if (!hasStartedTrackpadMove && maxDistFromStart >= trackpadMoveDeadzonePx) {
+                                                        hasStartedTrackpadMove = true
+                                                    }
+                                                    if (hasStartedTrackpadMove) {
+                                                        val dxDp = dx / dpScale
+                                                        val dyDp = dy / dpScale
+                                                        val speedDp = hypot(dxDp, dyDp)
+                                                        val zoomDamp = 1f / sqrt(zoomScale.coerceAtLeast(1f))
+                                                        val gain = (1.2f + (speedDp / 13f).coerceIn(0f, 1.4f)) * zoomDamp
+                                                        remX += dxDp * gain
+                                                        remY += dyDp * gain
+                                                        val ix = remX.roundToInt()
+                                                        val iy = remY.roundToInt()
+                                                        if (ix != 0 || iy != 0) {
+                                                            remX -= ix
+                                                            remY -= iy
+                                                            remoteClient?.sendMoveRel(ix, iy)
+                                                        }
                                                     }
                                                 } else if (!longPressTriggered) {
                                                     // Chrome Remote Desktop Direct Touch mode:
                                                     // - Zoomed/Fill/Keyboard: 1-finger drag pans viewport (double-tap-hold drags left button)
-                                                    // - Unzoomed Fit/Full: 1-finger drag clicks & drags with Left button held (windows, text, sliders)
+                                                    // - Unzoomed Fit/Full: 1-finger drag clicks & drags with Left button held
                                                     val canOneFingerPan =
                                                         zoomScale > 1.05f || displayMode == RemoteDisplayMode.FILL || keyboardOpen
-                                                    val startDragThreshold = if (pendingDoubleTapDrag) dragThresholdPx else tapSlopPx
-                                                    if (!isDraggingButton && !isPanningOneFinger && totalTravel > startDragThreshold) {
+                                                    val startDragThreshold = if (pendingDoubleTapDrag) dragThresholdPx else tapSlopPx * 0.75f
+                                                    if (!isDraggingButton && !isPanningOneFinger && maxDistFromStart > startDragThreshold) {
                                                         if (pendingDoubleTapDrag || !canOneFingerPan) {
                                                             isDraggingButton = true
                                                             pendingDoubleTapDrag = false
@@ -885,14 +903,17 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 val span = hypot(p1.x - p0.x, p1.y - p0.y).coerceAtLeast(1f)
                                                 val dx = cx - lastCentroidX
                                                 val dy = cy - lastCentroidY
-                                                totalTravel += hypot(dx, dy) + abs(span - lastSpan)
+                                                val spanDelta = abs(span - initialSpan)
+                                                val moveDelta = hypot(cx - initialTwoCx, cy - initialTwoCy)
+                                                val twoDist = max(moveDelta, spanDelta)
+                                                if (twoDist > twoFingerMaxDist) {
+                                                    twoFingerMaxDist = twoDist
+                                                }
 
                                                 if (twoFingerMode == TwoFingerGesture.UNDECIDED) {
-                                                    val spanDelta = abs(span - initialSpan)
-                                                    val moveDelta = hypot(cx - initialTwoCx, cy - initialTwoCy)
-                                                    if (spanDelta > pinchSpanSlopPx) {
+                                                    if (spanDelta > pinchSpanSlopPx && spanDelta > moveDelta * 0.85f) {
                                                         twoFingerMode = TwoFingerGesture.PINCH_PAN
-                                                    } else if (moveDelta > scrollMoveSlopPx && spanDelta < pinchSpanSlopPx) {
+                                                    } else if (moveDelta > scrollMoveSlopPx) {
                                                         twoFingerMode = TwoFingerGesture.SCROLL
                                                     }
                                                 }
@@ -916,11 +937,15 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                         panY = clampedY
                                                     }
                                                     TwoFingerGesture.SCROLL -> {
-                                                        remScrollX += (dx / dpScale) * 2.4f
-                                                        remScrollY += (dy / dpScale) * 3.2f
-                                                        val sx = remScrollX.roundToInt()
-                                                        val sy = remScrollY.roundToInt()
-                                                        if (sx != 0 || sy != 0) {
+                                                        // Emit real Windows WHEEL_DELTA (±120) notches so EVERY app
+                                                        // (Explorer, Chrome, Discord, Settings, games) scrolls crisply.
+                                                        remScrollX -= (dx / dpScale) * 9.0f
+                                                        remScrollY += (dy / dpScale) * 9.5f
+                                                        val stepsX = (remScrollX / wheelStep).toInt()
+                                                        val stepsY = (remScrollY / wheelStep).toInt()
+                                                        if (stepsX != 0 || stepsY != 0) {
+                                                            val sx = stepsX * wheelStep
+                                                            val sy = stepsY * wheelStep
                                                             remScrollX -= sx
                                                             remScrollY -= sy
                                                             remoteClient?.sendScroll(sx, sy)
@@ -942,16 +967,17 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                 dragStartTimeMs = 0L
                                                 pendingDoubleTapDrag = false
                                                 isPanningOneFinger = false
+                                                hasStartedTrackpadMove = false
                                                 if (isDraggingButton) {
                                                     isDraggingButton = false
                                                     remoteClient?.sendButton(
                                                         RemoteDesktopClient.BTN_LEFT,
                                                         RemoteDesktopClient.BTN_ACT_UP,
                                                     )
-                                                } else if (!longPressTriggered && totalTravel < tapSlopPx && elapsed < tapMaxMs) {
-                                                    if (maxPointers >= 3) {
+                                                } else if (!longPressTriggered && elapsed < tapMaxMs) {
+                                                    if (maxPointers >= 3 && twoFingerMaxDist < twoFingerTapSlopPx) {
                                                         keyboardOpen = !keyboardOpen
-                                                    } else if (maxPointers == 2) {
+                                                    } else if (maxPointers == 2 && twoFingerMode == TwoFingerGesture.UNDECIDED && twoFingerMaxDist < twoFingerTapSlopPx) {
                                                         if (controlMode == RemoteControlMode.DIRECT_TOUCH) {
                                                             val (nx, ny) = mapOuterTouchToNormalized(
                                                                 initialTwoCx, aimY(initialTwoCy), containerW, containerH, vidBoxW, vidBoxH,
@@ -965,7 +991,7 @@ class RemoteDesktopActivity : ComponentActivity() {
                                                             RemoteDesktopClient.BTN_RIGHT,
                                                             RemoteDesktopClient.BTN_ACT_TAP,
                                                         )
-                                                    } else {
+                                                    } else if (maxPointers == 1 && maxDistFromStart < tapSlopPx) {
                                                         if (controlMode == RemoteControlMode.DIRECT_TOUCH) {
                                                             val (nx, ny) = mapOuterTouchToNormalized(
                                                                 pressStartX, aimY(pressStartY), containerW, containerH, vidBoxW, vidBoxH,
